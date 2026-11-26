@@ -1,27 +1,68 @@
+import { suggestClientDisplayName } from "../src/display-name.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
-import { ClientHello } from "../../shared/src/wire/index.ts";
-import { ClientDispatcher, ClientTransport, parseBootstrap, type FrameHandler, type TransportOptions } from "../src/index.ts";
+import { importPrivateKey } from "@reach-mcp/shared/identity";
+import { generateIdentityKey, newNonce, verifyClientAuth } from "@reach-mcp/shared/identity";
+import { ClientHello } from "@reach-mcp/shared/wire";
+import { clientNonceOf, SERVER_KEY, serverProof } from "./proof-fixture.ts";
+import { signTrustRotation } from "@reach-mcp/shared/identity";
+import { ClientDispatcher, ClientTransport, loadBootstrap, parseBootstrap, type FrameHandler, type TransportOptions } from "../src/index.ts";
 
-const CRED = "cred-marker-" + "Wt41pLm";
+const KEY = generateIdentityKey();
+/** The Client private key: the secret that must never appear in any state, error, URL or frame. */
+const CRED = KEY.privateKey;
 const root = mkdtempSync(path.join(tmpdir(), "reach-transport-"));
 
-type Seen = { headers: Record<string, string | string[] | undefined>; url: string; frames: unknown[] };
+type Seen = { headers: Record<string, string | string[] | undefined>; url: string; frames: unknown[]; nonce: string; begin: { client_nonce?: string } | null };
 type Harness = { port: number; seen: Seen[]; sockets: ServerSocket[]; close(): Promise<void> };
 
-async function server(onConnection: (socket: ServerSocket, seen: Seen) => void, autoPong = true): Promise<Harness> {
+const entries = new WeakMap<ServerSocket, Seen>();
+/** The signed proof for one connection of the test server, over the Client's nonce from its hello and the challenge this server sent. */
+const proofOf = (s: ServerSocket, outcome: string) => {
+  const entry = entries.get(s) as Seen;
+  return serverProof(outcome, clientNonceOf(entry.frames), entry.nonce);
+};
+
+/** What the test server answers to `auth_begin` (the Client's nonce-only first frame): by default a valid signed server_auth; `null` sends nothing; a function builds the frame. */
+type AuthReply = "valid" | null | ((s: ServerSocket, entry: Seen) => object);
+async function server(onConnection: (socket: ServerSocket, seen: Seen) => void, autoPong = true, challenge = true, authReply: AuthReply = "valid"): Promise<Harness> {
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1", autoPong });
   const seen: Seen[] = [];
   const sockets: ServerSocket[] = [];
   wss.on("connection", (socket, req) => {
-    const entry: Seen = { headers: req.headers, url: req.url ?? "", frames: [] };
+    const entry: Seen = { headers: req.headers, url: req.url ?? "", frames: [], nonce: newNonce(), begin: null };
     seen.push(entry);
     sockets.push(socket);
-    socket.on("message", (data) => entry.frames.push(JSON.parse(data.toString())));
+    entries.set(socket, entry);
+    // The nonce-only first frame is answered here and never shown to a test's own message handlers or to `frames`: those start at the hello, as before.
+    const isBegin = (data: unknown) => (JSON.parse(String(data)) as { kind?: string }).kind === "auth_begin";
+    const rawOn = socket.on.bind(socket);
+    const rawOnce = socket.once.bind(socket);
+    rawOn("message", (data) => {
+      if (isBegin(data)) {
+        entry.begin = JSON.parse(data.toString()) as { client_nonce?: string };
+        const reply = authReply === "valid" ? { kind: "server_auth", proof: serverProof("auth", String(entry.begin.client_nonce), entry.nonce) } : authReply === null ? null : authReply(socket, entry);
+        if (reply) socket.send(JSON.stringify(reply));
+        return;
+      }
+      entry.frames.push(JSON.parse(data.toString()));
+    });
+    const filtered = (fn: (...a: never[]) => void) => (data: unknown, ...rest: unknown[]) => (isBegin(data) ? undefined : (fn as (...a: unknown[]) => void)(data, ...rest));
+    (socket as unknown as { on: unknown }).on = (event: string, fn: (...a: never[]) => void) => (event === "message" ? rawOn("message", filtered(fn)) : rawOn(event as "close", fn as () => void));
+    (socket as unknown as { once: unknown }).once = (event: string, fn: (...a: never[]) => void) => {
+      if (event !== "message") return rawOnce(event as "close", fn as () => void);
+      let done = false;
+      return rawOn("message", (data, ...rest) => {
+        if (done || isBegin(data)) return;
+        done = true;
+        (fn as (...a: unknown[]) => void)(data, ...rest);
+      });
+    };
+    if (challenge) socket.send(JSON.stringify({ kind: "challenge", nonce: entry.nonce }));
     onConnection(socket, entry);
   });
   await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
@@ -38,7 +79,7 @@ async function server(onConnection: (socket: ServerSocket, seen: Seen) => void, 
 }
 
 const boot = (port: number, id = "laptop-1") =>
-  parseBootstrap(`REACH_SERVER_URL=ws://127.0.0.1:${port}/ws\nREACH_CLIENT_ID=${id}\nREACH_CLIENT_CREDENTIAL=${CRED}\nREACH_ROOTS=${JSON.stringify([root])}`, { allowInsecureWs: true });
+  parseBootstrap(`REACH_SERVER_URL=ws://127.0.0.1:${port}/ws\nREACH_CLIENT_ID=${id}\nREACH_CLIENT_IDENTITY_KEY=${CRED}\nREACH_SERVER_TRUST_KEY=${SERVER_KEY.publicKey}\nREACH_ROOTS=${JSON.stringify([root])}`, { allowInsecureWs: true });
 
 /** Manual clock and timers so backoff and heartbeat are deterministic. */
 function clock() {
@@ -71,13 +112,13 @@ const until = async (cond: () => boolean, what: string) => {
   for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
   assert.ok(cond(), `timed out: ${what}`);
 };
-const welcome = (s: ServerSocket) => s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true }));
-const reject = (code: string) => (s: ServerSocket) => s.send(JSON.stringify({ kind: "reject", error: { code, message: "refused" } }));
+const welcome = (s: ServerSocket) => s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, proof: proofOf(s, "welcome") }));
+const reject = (code: string) => (s: ServerSocket) => s.send(JSON.stringify({ kind: "reject", error: { code, message: "refused" }, proof: proofOf(s, `reject:${code}`) }));
 const opts = (c: ReturnType<typeof clock>, extra: Partial<TransportOptions> = {}): TransportOptions => ({
   build: "build-1", now: c.now, schedule: c.schedule, random: () => 0.5, backoff: { initialMs: 100, maxMs: 400, jitter: 0.2 }, heartbeat: { intervalMs: 50, staleMs: 120 }, ...extra,
 });
 
-test("auth: bearer header on the upgrade, no credential in the URL, exactly one valid hello, connected only after welcome", async () => {
+test("auth: no credential on the upgrade or in the URL, one hello signed over the server's challenge, connected only after welcome", async () => {
   const srv = await server((s) => s.once("message", () => welcome(s)));
   const c = clock();
   const t = new ClientTransport(boot(srv.port), opts(c));
@@ -85,15 +126,50 @@ test("auth: bearer header on the upgrade, no credential in the URL, exactly one 
   await until(() => srv.seen[0]?.frames.length === 1, "hello");
   await until(() => t.snapshot().state === "connected", "connected");
   const seen = srv.seen[0]!;
-  assert.equal(seen.headers.authorization, `Bearer ${CRED}`);
+  assert.equal(seen.headers.authorization, undefined, "nothing secret rides on the upgrade");
   assert.ok(!seen.url.includes(CRED) && !seen.url.includes("?"));
   assert.equal(seen.headers["sec-websocket-extensions"], undefined, "permessage-deflate is not offered");
   assert.equal(seen.headers["sec-websocket-protocol"], undefined, "no subprotocol");
-  assert.equal(ClientHello.safeParse(seen.frames[0]).success, true);
-  assert.deepEqual(seen.frames[0], { kind: "hello", client_id: "laptop-1", credential: CRED, client_build: "build-1" });
+  const hello = ClientHello.parse(seen.frames[0]);
+  assert.deepEqual([hello.client_id, hello.client_build, hello.public_key], ["laptop-1", "build-1", KEY.publicKey]);
+  assert.equal(verifyClientAuth(hello.public_key, seen.nonce, hello.client_nonce!, "laptop-1", hello.signature), true, "the signature proves possession over this connection's challenge");
+  assert.equal(hello.display_name, suggestClientDisplayName(), "the hello carries the hostname suggestion, never part of the signed identity");
+  assert.ok(!JSON.stringify(seen.frames).includes(CRED), "the private key never travels");
   assert.ok(!JSON.stringify(t.snapshot()).includes(CRED));
   t.stop();
   await srv.close();
+});
+
+test("reconnect answers a new challenge: the earlier signature is not reusable", async () => {
+  const srv = await server((s) => s.once("message", () => welcome(s)));
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c));
+  t.start();
+  await until(() => t.snapshot().state === "connected", "connected");
+  srv.sockets[0]!.terminate();
+  await until(() => t.snapshot().state === "backoff", "backoff");
+  c.advance(100);
+  await until(() => srv.seen.length === 2 && t.snapshot().state === "connected", "reconnected");
+  const [first, second] = srv.seen.map((x) => ClientHello.parse(x.frames[0]));
+  assert.notEqual(srv.seen[0]!.nonce, srv.seen[1]!.nonce);
+  assert.notEqual(first!.signature, second!.signature);
+  assert.equal(second!.client_id, first!.client_id, "the same Client identity reconnects, nothing is re-enrolled");
+  assert.equal(second!.public_key, first!.public_key, "the same public key is presented again");
+  assert.equal(verifyClientAuth(second!.public_key, srv.seen[1]!.nonce, second!.client_nonce!, "laptop-1", first!.signature), false, "the old signature fails on the new challenge");
+  t.stop();
+  await srv.close();
+});
+
+test("a welcome before the challenge was answered, and a second challenge, close the socket", async () => {
+  for (const frames of [[{ kind: "welcome", server_build: "srv-1", compatible: true }], [{ kind: "challenge", nonce: newNonce() }]]) {
+    const srv = await server((s) => { for (const f of frames) s.send(JSON.stringify(f)); }, true, frames[0]!.kind === "challenge");
+    const t = new ClientTransport(boot(srv.port), opts(clock()));
+    t.start();
+    await until(() => t.snapshot().state === "backoff", "protocol violation closed the socket");
+    assert.equal(t.snapshot().lastError?.code, "BAD_REQUEST");
+    t.stop();
+    await srv.close();
+  }
 });
 
 test("open alone is handshaking, not connected", async () => {
@@ -127,15 +203,18 @@ for (const code of ["AUTH_FAILED", "DUPLICATE_CLIENT", "INCOMPATIBLE_BUILD"]) {
   test(`${code} reject is terminal: no reconnect, safe error kept`, async () => {
     const srv = await server((s) => s.once("message", () => reject(code)(s)));
     const c = clock();
-    const t = new ClientTransport(boot(srv.port), opts(c));
+    const terminal: unknown[] = [];
+    const t = new ClientTransport(boot(srv.port), opts(c, { onTerminal: (error) => terminal.push(error) }));
     t.start();
     await until(() => t.snapshot().state === "terminal_error", "terminal");
     assert.equal(t.snapshot().lastError?.code, code);
+    assert.deepEqual(terminal, [{ code, message: "refused" }], "the owner is told exactly once, with the safe error");
     assert.deepEqual(c.pending(), [], "no heartbeat or retry timer");
     c.advance(60_000);
     assert.equal(srv.seen.length, 1);
     t.start();
     assert.equal(srv.seen.length, 1, "start does not leave terminal_error");
+    assert.equal(terminal.length, 1, "start does not tell the owner again");
     t.stop();
     await srv.close();
   });
@@ -163,7 +242,7 @@ test("malformed and early frames fail closed without echoing the payload, then r
 });
 
 test("a frame after the welcome is refused: request handling belongs to a later task", async () => {
-  const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "welcome", server_build: "x", compatible: true })); }));
+  const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "welcome", server_build: "x", compatible: true, proof: proofOf(s, "welcome") })); }));
   const t = new ClientTransport(boot(srv.port), opts(clock()));
   t.start();
   await until(() => t.snapshot().state === "backoff", "backoff after unexpected frame");
@@ -195,8 +274,9 @@ test("backoff grows to the cap, jitter is injected, and the counter resets only 
   c.advance(c.pending()[0]!);
   await until(() => t.snapshot().state === "connected", "connected");
   assert.equal(t.snapshot().attempts, 0);
-  assert.deepEqual(srv.seen.at(-1)!.frames[0], { kind: "hello", client_id: "laptop-1", credential: CRED, client_build: "build-1" }, "same identity and build after reconnecting");
-  assert.ok(srv.seen.every((s) => s.headers.authorization === `Bearer ${CRED}`), "same credential on every attempt");
+  const last = ClientHello.parse(srv.seen.at(-1)!.frames[0]);
+  assert.deepEqual([last.client_id, last.client_build, last.public_key], ["laptop-1", "build-1", KEY.publicKey], "same identity and build after reconnecting");
+  assert.ok(srv.seen.every((s) => s.headers.authorization === undefined), "no credential header on any attempt");
   t.stop();
   await srv.close();
 });
@@ -344,7 +424,8 @@ writeFileSync(path.join(readyProject, "a.txt"), "alpha\n");
 const policyFrame = (...policies: object[]) => ({ kind: "policy_sync", policies });
 const goodPolicy = { project_id: "p1", physical_root: readyProject, mode: "read_only" };
 const request = (id: string, operation: object, project_id = "p1") => ({ kind: "request", request_id: id, project_id, operation });
-const responsesOf = (seen: Seen) => seen.frames.slice(1) as { request_id: string; ok: boolean; result?: { op: string }; error?: { code: string } }[];
+const outcomesOf = (seen: Seen) => (seen.frames as { kind: string }[]).filter((f) => f.kind === "policy_result");
+const responsesOf = (seen: Seen) => (seen.frames as { kind: string }[]).filter((f) => f.kind === "response") as unknown as { request_id: string; ok: boolean; result?: { op: string }; error?: { code: string } }[];
 
 /** A server that welcomes and then sends the given frames. */
 const welcomingServer = (frames: () => unknown[]) =>
@@ -355,7 +436,8 @@ test("admitted: policy_sync then requests execute and each response carries its 
   const dispatcher = new ClientDispatcher({ anchors: [root] });
   const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));
   t.start();
-  await until(() => srv.seen[0]?.frames.length === 5, "four responses");
+  await until(() => srv.seen[0]?.frames.length === 6, "the policy outcome and four responses");
+  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }]);
   const byId = Object.fromEntries(responsesOf(srv.seen[0]!).map((r) => [r.request_id, r]));
   assert.equal(byId.a?.result?.op, "fs_list");
   assert.equal(byId.b?.result?.op, "fs_read");
@@ -387,6 +469,44 @@ test("admitted: slow and fast requests never cross their responses", async () =>
   await srv.close();
 });
 
+test("admitted: a project root inside the local anchor keeps the session, a root wider than the anchor drops it (the reach-mcp-dev flapping)", async () => {
+  const anchored = new ClientDispatcher({ anchors: [readyProject] });
+  const inside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: readyProject, mode: "read_only" })]);
+  const ok = new ClientTransport(boot(inside.port), opts(clock(), { handler: anchored }));
+  ok.start();
+  await until(() => anchored.projects().includes("reach"), "the in-anchor policy was applied");
+  assert.equal(ok.snapshot().state, "connected", "no drop, no reconnect loop");
+  assert.equal(inside.seen.length, 1, "one connection only");
+  ok.stop();
+  await inside.close();
+
+  const wider = new ClientDispatcher({ anchors: [readyProject] });
+  const outside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: path.dirname(readyProject), mode: "read_only" })]);
+  const bad = new ClientTransport(boot(outside.port), opts(clock(), { handler: wider }));
+  bad.start();
+  await until(() => bad.snapshot().state === "backoff", "the wider root is refused and the session dropped");
+  assert.deepEqual(wider.projects(), [], "nothing was applied");
+  bad.stop();
+  await outside.close();
+});
+
+test("admitted: a handler that throws anything else is reported INTERNAL without its text, then the Client reconnects; later frames are ignored", async () => {
+  let handled = 0;
+  const handler: FrameHandler = { applyPolicy: () => { throw new Error("leak /etc/secret"); }, handle: () => (handled++, Promise.reject(new Error("never"))) };
+  const srv = await welcomingServer(() => [policyFrame(goodPolicy), request("late", { op: "fs_list" })]);
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c, { handler }));
+  t.start();
+  await until(() => t.snapshot().state === "backoff", "dropped");
+  await until(() => outcomesOf(srv.seen[0]!).length === 1, "refusal received");
+  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "refused", reason: "INTERNAL" }]);
+  assert.equal(handled, 0);
+  c.advance(100);
+  await until(() => srv.seen.length === 2, "reconnect stays enabled");
+  t.stop();
+  await srv.close();
+});
+
 test("admitted: a refused snapshot drops the connection and keeps the last good snapshot; a malformed frame fails closed without echo", async () => {
   const escape = { project_id: "bad", physical_root: path.dirname(root), mode: "read_only" };
   const srv = await welcomingServer(() => [policyFrame(goodPolicy), policyFrame(goodPolicy, escape)]);
@@ -396,6 +516,8 @@ test("admitted: a refused snapshot drops the connection and keeps the last good 
   await until(() => t.snapshot().state === "backoff", "dropped after the refused snapshot");
   assert.equal(t.snapshot().lastError?.message, "policy snapshot refused");
   assert.deepEqual(dispatcher.projects(), ["p1"], "the previous snapshot is untouched");
+  await until(() => outcomesOf(srv.seen[0]!).length === 2, "the refusal was written before the close");
+  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }, { kind: "policy_result", state: "refused", reason: "OUTSIDE_ROOT", project_id: "bad" }]);
   t.stop();
   await srv.close();
 
@@ -446,4 +568,339 @@ test("admitted: a result finishing after the socket was replaced is never sent o
   assert.equal(calls, 1, "the request was not replayed after reconnecting");
   t.stop();
   await srv.close();
+});
+
+test("Pending and Disabled refusals are not terminal: the Client keeps the ordinary backoff and connects once a human enables it, with no manual step", async () => {
+  let enabled = false;
+  const srv = await server((s) => s.once("message", () => (enabled ? welcome(s) : reject("PENDING_APPROVAL")(s))));
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c));
+  t.start();
+  await until(() => t.snapshot().state === "backoff", "backoff after Pending");
+  assert.equal(t.snapshot().lastError?.code, "PENDING_APPROVAL");
+  enabled = true;
+  c.advance(c.pending()[0]!);
+  await until(() => t.snapshot().state === "connected", "connected after Enable");
+  t.stop();
+  await srv.close();
+  const refused = await server((s) => s.once("message", () => reject("CLIENT_DISABLED")(s)));
+  const d = new ClientTransport(boot(refused.port), opts(clock()));
+  d.start();
+  await until(() => d.snapshot().state === "backoff", "a Disabled Client waits and retries");
+  assert.equal(d.snapshot().lastError?.code, "CLIENT_DISABLED");
+  d.stop();
+  await refused.close();
+});
+
+test("rotate_key: the Client answers with only a candidate public key, keeps the valid key until the Server commits, then reconnects proving the new key", async () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-rotate-")), "bootstrap.env");
+  writeFileSync(file, `REACH_SERVER_URL=ws://127.0.0.1:1/ws\nREACH_CLIENT_ID=laptop-1\nREACH_CLIENT_IDENTITY_KEY=${CRED}\nREACH_SERVER_TRUST_KEY=${SERVER_KEY.publicKey}\nREACH_ROOTS=${JSON.stringify([root])}\n`, { mode: 0o600 });
+  let connections = 0;
+  let committedAfter = "";
+  const srv = await server((s) =>
+    s.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as { kind: string };
+      if (frame.kind === "hello") {
+        welcome(s);
+        if (connections++ === 0) s.send(JSON.stringify({ kind: "rotate_key", rotation_id: "rot-1" }));
+      }
+      if (frame.kind === "rotated") committedAfter = readFileSync(file, "utf8");
+    }),
+  );
+  writeFileSync(file, readFileSync(file, "utf8").replace("127.0.0.1:1", `127.0.0.1:${srv.port}`));
+  const bootstrap = loadBootstrap(file, { allowInsecureWs: true });
+  const c = clock();
+  const t = new ClientTransport(bootstrap, opts(c, { handler: new ClientDispatcher({ anchors: [root] }) }));
+  t.start();
+  await until(() => srv.seen[0]?.frames.length === 2, "the rotated answer");
+  const answer = srv.seen[0]!.frames[1] as { kind: string; rotation_id: string; public_key: string };
+  assert.deepEqual(Object.keys(answer).sort(), ["kind", "public_key", "rotation_id"], "nothing but the public key travels");
+  assert.deepEqual([answer.kind, answer.rotation_id], ["rotated", "rot-1"]);
+  assert.notEqual(answer.public_key, KEY.publicKey, "a different pair was generated");
+  assert.equal(bootstrap.publicKey(), KEY.publicKey, "the valid key is still the identity until the Server commits");
+  assert.ok(committedAfter.includes(CRED), "and the file still holds it");
+  srv.sockets[0]!.send(JSON.stringify({ kind: "rotate_committed", rotation_id: "rot-1" }));
+  await until(() => bootstrap.publicKey() === answer.public_key, "the Client makes the committed key its own");
+  const stored = readFileSync(file, "utf8");
+  assert.ok(!JSON.stringify(srv.seen[0]!.frames).includes(/REACH_CLIENT_IDENTITY_KEY=(\S+)/.exec(stored)![1]!), "the new private key never travels");
+  assert.ok(!stored.includes(CRED), "the old private key is replaced in the file");
+  srv.sockets[0]!.terminate();
+  await until(() => t.snapshot().state === "backoff", "retry armed");
+  c.advance(c.pending()[0]!);
+  await until(() => srv.seen[1]?.frames.length === 1, "the Client reconnects and sends its hello after the verified server_auth");
+  const hello = ClientHello.parse(srv.seen[1]!.frames[0]);
+  assert.equal(hello.public_key, answer.public_key);
+  assert.equal(verifyClientAuth(hello.public_key, srv.seen[1]!.nonce, hello.client_nonce!, "laptop-1", hello.signature), true, "the reconnect proves the new key");
+  t.stop();
+  await srv.close();
+});
+
+test("rotate_committed for a rotation that was never asked fails closed and keeps the identity", async () => {
+  const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "rotate_committed", rotation_id: "rot-0" })); }));
+  const bootstrap = boot(srv.port);
+  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }) }));
+  t.start();
+  await until(() => t.snapshot().lastError?.message === "unexpected rotation commit", "commit refused");
+  assert.equal(bootstrap.publicKey(), KEY.publicKey);
+  t.stop();
+  await srv.close();
+});
+
+test("rotate_key without a writable bootstrap fails closed without echoing anything and keeps the old identity", async () => {
+  const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "rotate_key", rotation_id: "rot-9" })); }));
+  const bootstrap = boot(srv.port);
+  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }) }));
+  t.start();
+  await until(() => t.snapshot().lastError?.message === "key rotation failed", "rotation refused");
+  assert.equal(bootstrap.publicKey(), KEY.publicKey, "the identity was not replaced");
+  assert.ok(!srv.seen[0]!.frames.some((f) => (f as { kind: string }).kind === "rotated"));
+  t.stop();
+  await srv.close();
+});
+
+test("transient loss and Pending/Disabled refusals never tell the owner of a terminal error", async () => {
+  const terminal: unknown[] = [];
+  for (const code of ["PENDING_APPROVAL", "CLIENT_DISABLED"]) {
+    const srv = await server((s) => s.once("message", () => reject(code)(s)));
+    const c = clock();
+    const t = new ClientTransport(boot(srv.port), opts(c, { onTerminal: (error) => terminal.push(error) }));
+    t.start();
+    await until(() => t.snapshot().state === "backoff", `${code} backs off`);
+    t.stop();
+    await srv.close();
+  }
+  const srv = await server((s) => s.once("message", () => welcome(s)));
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c, { onTerminal: (error) => terminal.push(error) }));
+  t.start();
+  await until(() => t.snapshot().state === "connected", "connected");
+  srv.sockets[0]!.terminate();
+  await until(() => t.snapshot().state === "backoff", "lost connection backs off");
+  t.stop();
+  await srv.close();
+  assert.deepEqual(terminal, []);
+});
+
+test("live runtime from the Server: the welcome and a later policy snapshot replace the heartbeat and backoff, re-arming one heartbeat and never two", async () => {
+  const live = { heartbeat_interval_ms: 7_000, stale_ms: 20_000, reconnect_initial_ms: 250, reconnect_max_ms: 5_000, reconnect_jitter: 0 };
+  const later = { ...live, heartbeat_interval_ms: 9_000 };
+  const srv = await server((s) => s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, runtime: live, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), runtime: later })); }));
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher({ anchors: [root] }) }));
+  try {
+    t.start();
+    await until(() => t.snapshot().state === "connected" && c.pending().length === 1 && c.pending()[0] === 9_000, "the later heartbeat interval replaced the first");
+    assert.deepEqual(c.pending(), [9_000], "exactly one heartbeat timer");
+    for (const s of srv.sockets) s.terminate();
+    await until(() => t.snapshot().state === "backoff", "backoff after loss");
+    assert.deepEqual(c.pending(), [250], "the next retry uses the Server's reconnect_initial_ms with no jitter");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
+// ---- ADR-0005: the Client authenticates the Server before it believes anything ----
+const frameWith = (kind: "welcome" | "reject", proof?: object) => (kind === "welcome" ? { kind, server_build: "srv-1", compatible: true, ...(proof ? { proof } : {}) } : { kind, error: { code: "AUTH_FAILED", message: "refused" }, ...(proof ? { proof } : {}) });
+const unpinnedBoot = (port: number, file?: string) => {
+  const text = `REACH_SERVER_URL=ws://127.0.0.1:${port}/ws\nREACH_CLIENT_ID=laptop-1\nREACH_CLIENT_IDENTITY_KEY=${CRED}\nREACH_ROOTS=${JSON.stringify([root])}\n`;
+  if (file) writeFileSync(file, text, { mode: 0o600 });
+  return file ? loadBootstrap(file, { allowInsecureWs: true }) : parseBootstrap(text, { allowInsecureWs: true });
+};
+
+test("server authentication: a pinned Client refuses a missing, wrong-key, other-nonce or other-outcome proof BEFORE it accepts anything, and is not terminal", async () => {
+  const other = generateIdentityKey();
+  const cases: [string, (s: ServerSocket, entry: Seen) => object][] = [
+    ["no proof", () => frameWith("welcome")],
+    ["wrong key", (s) => frameWith("welcome", serverProof("welcome", clientNonceOf(entries.get(s)!.frames), entries.get(s)!.nonce, { key: other }))],
+    ["another client nonce (a replayed answer)", (s) => frameWith("welcome", serverProof("welcome", newNonce(), entries.get(s)!.nonce))],
+    ["another challenge", (s) => frameWith("welcome", serverProof("welcome", clientNonceOf(entries.get(s)!.frames), newNonce()))],
+    ["a welcome signature on a reject", (s) => frameWith("reject", serverProof("welcome", clientNonceOf(entries.get(s)!.frames), entries.get(s)!.nonce))],
+    ["an unsigned terminal reject", () => frameWith("reject")],
+  ];
+  for (const [name, answer] of cases) {
+    let applied = 0;
+    const handler: FrameHandler = { applyPolicy: () => void applied++, handle: () => Promise.reject(new Error("never")) };
+    const srv = await server((s, entry) => s.once("message", () => { s.send(JSON.stringify(answer(s, entry))); s.send(JSON.stringify(policyFrame())); }));
+    const c = clock();
+    const terminal: string[] = [];
+    const t = new ClientTransport(boot(srv.port), opts(c, { handler, onTerminal: (e) => terminal.push(e.code) }));
+    try {
+      t.start();
+      await until(() => t.snapshot().state === "backoff", `${name}: closed and retried`);
+      assert.equal(t.snapshot().state, "backoff", `${name}: never connected`);
+      assert.match(t.snapshot().lastError?.message ?? "", /^(server authentication failed|invalid handshake reply)$/, `${name}: closed with a fixed, non-echoing reason`);
+      assert.equal(applied, 0, `${name}: no policy was applied`);
+      assert.deepEqual(terminal, [], `${name}: an unauthenticated refusal can never make the Client give up`);
+    } finally {
+      t.stop();
+      await srv.close();
+    }
+  }
+});
+
+test("server authentication: a signed terminal reject is believed and stops the Client", async () => {
+  const srv = await server((s) => s.once("message", () => reject("AUTH_FAILED")(s)));
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c));
+  try {
+    t.start();
+    await until(() => t.snapshot().state === "terminal_error", "terminal");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
+test("migration: a Client from before pinning pins the key of a valid proof exactly once, writes it, and is strict afterwards", async () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-pin-")), "bootstrap.env");
+  const srv = await server((s) => s.once("message", () => welcome(s)));
+  const c = clock();
+  const pins: string[] = [];
+  const b = unpinnedBoot(srv.port, file);
+  assert.equal(b.trust().serverKey, null);
+  const t = new ClientTransport(b, opts(c, { onPin: (e) => pins.push(e) }));
+  try {
+    t.start();
+    await until(() => t.snapshot().state === "connected", "connected and pinned");
+    assert.deepEqual(pins, ["first"]);
+    assert.equal(b.trust().serverKey, SERVER_KEY.publicKey);
+    assert.match(readFileSync(file, "utf8"), new RegExp(`^REACH_SERVER_TRUST_KEY=${SERVER_KEY.publicKey}$`, "m"), "written to the bootstrap file");
+    assert.equal(statSync(file).mode & 0o077, 0, "still private");
+    assert.equal(loadBootstrap(file, { allowInsecureWs: true }).trust().serverKey, SERVER_KEY.publicKey, "a restart keeps the pin");
+    srv.sockets[0]!.terminate();
+    await until(() => t.snapshot().state === "backoff", "backoff");
+    pins.length = 0;
+    c.advance(100);
+    await until(() => srv.seen.length === 2 && t.snapshot().state === "connected", "reconnected with the same key");
+    assert.deepEqual(pins, [], "the same key is not pinned again");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+  const impostor = generateIdentityKey();
+  const evil = await server((s, entry) => s.once("message", () => s.send(JSON.stringify(frameWith("welcome", serverProof("welcome", clientNonceOf(entry.frames), entry.nonce, { key: impostor }))))));
+  writeFileSync(file, readFileSync(file, "utf8").replace(/ws:\/\/127\.0\.0\.1:\d+/, `ws://127.0.0.1:${evil.port}`), { mode: 0o600 });
+  const strict = new ClientTransport(loadBootstrap(file, { allowInsecureWs: true }), opts(clock()));
+  try {
+    strict.start();
+    await until(() => strict.snapshot().lastError?.message === "server authentication failed", "a pinned Client refuses another key");
+  } finally {
+    strict.stop();
+    await evil.close();
+  }
+});
+
+test("rotation: a Client follows a chain signed by its pinned key to the new key and generation; a forged or gapped chain moves nothing", async () => {
+  const oldKey = SERVER_KEY;
+  const newKey = generateIdentityKey();
+  const old = importPrivateKeyOf(oldKey);
+  const chain = [signTrustRotation(old, 1, newKey.publicKey)];
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-rot-")), "bootstrap.env");
+  const good = await server((s, entry) => s.once("message", () => s.send(JSON.stringify(frameWith("welcome", serverProof("welcome", clientNonceOf(entry.frames), entry.nonce, { key: newKey, rotations: chain }))))));
+  const b = unpinnedBoot(good.port, file);
+  b.pinServerKey(oldKey.publicKey, 0);
+  const pins: string[] = [];
+  const t = new ClientTransport(b, opts(clock(), { onPin: (e) => pins.push(e) }));
+  try {
+    t.start();
+    await until(() => t.snapshot().state === "connected", "followed the rotation");
+    assert.deepEqual(pins, ["rotated"]);
+    assert.deepEqual([b.trust().serverKey, b.trust().rotationGeneration], [newKey.publicKey, 1]);
+    assert.match(readFileSync(file, "utf8"), /^REACH_ROTATION_GENERATION=1$/m);
+  } finally {
+    t.stop();
+    await good.close();
+  }
+  const forgedChain = [signTrustRotation(importPrivateKeyOf(generateIdentityKey()), 1, newKey.publicKey)];
+  for (const [name, rotations] of [["forged", forgedChain], ["absent", []]] as const) {
+    const bad = await server((s, entry) => s.once("message", () => s.send(JSON.stringify(frameWith("welcome", serverProof("welcome", clientNonceOf(entry.frames), entry.nonce, { key: newKey, rotations: [...rotations] }))))));
+    const pinned = boot(bad.port);
+    const u = new ClientTransport(pinned, opts(clock()));
+    try {
+      u.start();
+      await until(() => u.snapshot().lastError?.message === "server authentication failed", `${name} chain refused`);
+      assert.deepEqual([pinned.trust().serverKey, pinned.trust().rotationGeneration], [SERVER_KEY.publicKey, 0], `${name}: the pin did not move`);
+    } finally {
+      u.stop();
+      await bad.close();
+    }
+  }
+});
+const importPrivateKeyOf = (k: { privateKey: string }) => importPrivateKey(k.privateKey);
+
+// ---- ADR-0005 §3: the current Client sends ONLY a nonce until the Server proved itself, and only then its identity ----
+const beginNonce = (entry: Seen) => String(entry.begin?.client_nonce);
+const IDENTITY_FIELDS = ["client_id", "public_key", "signature", "client_build", "machine_uuid", "display_name"];
+
+test("three-phase handshake: auth_begin carries only the nonce, the hello follows the verified server_auth, and both are bound to the same nonce", async () => {
+  const srv = await server((s) => s.once("message", () => welcome(s)));
+  const t = new ClientTransport(boot(srv.port), opts(clock()));
+  try {
+    t.start();
+    await until(() => t.snapshot().state === "connected", "connected");
+    const entry = srv.seen[0]!;
+    assert.deepEqual(Object.keys(entry.begin!).sort(), ["client_nonce", "kind"], "the first answer to the challenge holds nothing but the nonce");
+    const hello = ClientHello.parse(entry.frames[0]);
+    assert.equal(hello.client_nonce, entry.begin!.client_nonce, "the hello continues the same handshake");
+    assert.equal(verifyClientAuth(hello.public_key, entry.nonce, hello.client_nonce!, "laptop-1", hello.signature), true);
+    assert.equal(entry.frames.length, 1, "exactly one identity frame");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
+test("three-phase handshake: a missing, forged or mismatched server_auth means NO identity frame is ever sent, and the Client retries without giving up", async () => {
+  const other = generateIdentityKey();
+  const cases: [string, AuthReply][] = [
+    ["no answer at all", null],
+    ["a wrong key", (_s, e) => ({ kind: "server_auth", proof: serverProof("auth", beginNonce(e), e.nonce, { key: other }) })],
+    ["another client nonce", (_s, e) => ({ kind: "server_auth", proof: serverProof("auth", newNonce(), e.nonce) })],
+    ["another challenge", (_s, e) => ({ kind: "server_auth", proof: serverProof("auth", beginNonce(e), newNonce()) })],
+    ["a welcome signature presented as auth", (_s, e) => ({ kind: "server_auth", proof: serverProof("welcome", beginNonce(e), e.nonce) })],
+    ["a tampered signature", (_s, e) => ({ kind: "server_auth", proof: { ...serverProof("auth", beginNonce(e), e.nonce), server_signature: "A".repeat(86) } })],
+    ["a welcome sent before the Server proved itself", (_s, e) => ({ kind: "welcome", server_build: "srv-1", compatible: true, proof: serverProof("welcome", beginNonce(e), e.nonce) })],
+    ["an unsigned refusal", () => ({ kind: "reject", error: { code: "AUTH_FAILED", message: "refused" } })],
+  ];
+  for (const [name, reply] of cases) {
+    const srv = await server(() => undefined, true, true, reply);
+    const c = clock();
+    const terminal: string[] = [];
+    const t = new ClientTransport(boot(srv.port), opts(c, { onTerminal: (e) => terminal.push(e.code), handshakeTimeoutMs: 150 }));
+    try {
+      t.start();
+      await until(() => srv.seen.length > 0 && srv.seen[0]!.begin !== null, `${name}: the Client began`);
+      await new Promise((r) => setTimeout(r, 60));
+      assert.deepEqual(srv.seen.flatMap((e) => e.frames), [], `${name}: not one identity frame was sent (${IDENTITY_FIELDS.join(", ")})`);
+      assert.deepEqual(terminal, [], `${name}: an unauthenticated answer can never make the Client give up`);
+      assert.notEqual(t.snapshot().state, "connected", name);
+    } finally {
+      t.stop();
+      await srv.close();
+    }
+  }
+});
+
+test("three-phase handshake: a second server_auth, or one that arrives before the challenge was answered, fails closed", async () => {
+  const twice = await server((s, e) => s.once("message", () => s.send(JSON.stringify({ kind: "server_auth", proof: serverProof("auth", beginNonce(e), e.nonce) }))));
+  const t = new ClientTransport(boot(twice.port), opts(clock()));
+  try {
+    t.start();
+    await until(() => t.snapshot().lastError?.message === "unexpected server authentication", "the repeated server_auth is a protocol violation");
+    assert.notEqual(t.snapshot().state, "connected");
+  } finally {
+    t.stop();
+    await twice.close();
+  }
+  const early = await server((s) => s.send(JSON.stringify({ kind: "server_auth", proof: serverProof("auth", newNonce(), newNonce()) })), true, false);
+  const u = new ClientTransport(boot(early.port), opts(clock()));
+  try {
+    u.start();
+    await until(() => u.snapshot().lastError !== null && u.snapshot().state !== "connecting", "closed");
+    assert.deepEqual(early.seen.flatMap((e) => e.frames), [], "and nothing identifying was sent");
+  } finally {
+    u.stop();
+    await early.close();
+  }
 });

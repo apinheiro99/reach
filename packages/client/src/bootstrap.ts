@@ -1,22 +1,33 @@
-// The Client's only local configuration: one private KEY=VALUE file with endpoint, client_id, credential and the
-// physical root anchors. The file is data, not shell: no interpolation, includes, multiline values or env fallback.
+// The Client's only local configuration: one private KEY=VALUE file with endpoint, client_id, Ed25519 private key and the
+// physical root anchors. On first run the Client takes its client_id from the Machine UUID of this OS machine and generates its key pair and writes them back into this
+// file; the private key never leaves it and the Server only ever learns the public key. The file is data, not shell: no interpolation, includes, multiline values or env fallback.
 // Operational project policy (modes, allowlists, deny rules, limits) is owned by the Server and never read here.
 // POSIX: a file readable or writable by group/others is refused, never auto-fixed. Windows: mode bits do not apply, so
 // that check is skipped and the operator must protect the file with an ACL.
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import type { KeyObject } from "node:crypto";
+import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { ClientId, Credential } from "../../shared/src/wire/index.ts";
+import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signClientAuth } from "@reach-mcp/shared/identity";
+import { ClientId, PublicKey } from "@reach-mcp/shared/wire";
+import { currentMachineUuid } from "./machine-identity.ts";
 
-export const BOOTSTRAP_KEYS = ["REACH_SERVER_URL", "REACH_CLIENT_ID", "REACH_CLIENT_CREDENTIAL", "REACH_ROOTS"] as const;
+export const BOOTSTRAP_KEYS = ["REACH_SERVER_URL", "REACH_CLIENT_ID", "REACH_CLIENT_IDENTITY_KEY", "REACH_ROOTS"] as const;
+/** The Server trust state the Client owns (ADR-0005): the pinned Server public key, the highest accepted release epoch with its manifest digest, and the rotation generation. Absent on a Client from before pinning. */
+export const TRUST_KEYS = ["REACH_SERVER_TRUST_KEY", "REACH_RELEASE_EPOCH", "REACH_RELEASE_DIGEST", "REACH_ROTATION_GENERATION"] as const;
+const IDENTITY_KEYS = ["REACH_CLIENT_ID", "REACH_CLIENT_IDENTITY_KEY"] as const;
 
 export type BootstrapOptions = {
   /** Development and tests only: accept ws:// besides wss://. Never inferred from the host name. */
   allowInsecureWs?: boolean;
+  /** First run: when the file holds no identity, generate one and write it back. Off by default so tests and tools never mutate a file. */
+  createIdentity?: boolean;
   /** Overridable so the Windows branch is testable on any host. */
   platform?: NodeJS.Platform;
+  /** The native OS machine identifier the first-run client_id is derived from; tests inject one so they never depend on the host. */
+  readNativeMachineId?: () => string;
 };
 
-/** Every problem names a key or a line, never a value, so no message can carry the credential. */
+/** Every problem names a key or a line, never a value, so no message can carry the private key. */
 export class BootstrapError extends Error {
   readonly problems: readonly string[];
 
@@ -26,25 +37,83 @@ export class BootstrapError extends Error {
   }
 }
 
+/** The trust fields a Bootstrap holds; `serverKey` null means no pin yet (a Client from before pinning). */
+export type ServerTrust = { serverKey: string | null; releaseEpoch: number; releaseDigest: string | null; rotationGeneration: number };
+
 export type PublicBootstrap = { endpoint: string; clientId: string; anchors: readonly string[] };
 
-/** Holds the credential in a private field: JSON, inspect and spread of this object never show it. */
+/** Holds the private key in a private field: JSON, inspect and spread of this object never show it. */
 export class Bootstrap {
   readonly endpoint: string;
   readonly clientId: string;
   readonly anchors: readonly string[];
-  readonly #credential: string;
+  /** The Machine UUID of this OS machine, sent in the hello for correlation only; undefined when the native id cannot be read (a legacy Client still connects). */
+  machineUuid: string | undefined;
+  #identityKey: KeyObject;
+  readonly #file: string | undefined;
+  #trust: ServerTrust;
 
-  constructor(endpoint: string, clientId: string, credential: string, anchors: readonly string[]) {
+  constructor(endpoint: string, clientId: string, identityKey: KeyObject, anchors: readonly string[], file?: string, trust: ServerTrust = { serverKey: null, releaseEpoch: 0, releaseDigest: null, rotationGeneration: 0 }) {
+    this.#trust = trust;
     this.endpoint = endpoint;
     this.clientId = clientId;
-    this.#credential = credential;
+    this.#identityKey = identityKey;
     this.anchors = anchors;
+    this.#file = file;
   }
 
-  /** The only way to read the credential; used when authenticating to the Server. */
-  credential(): string {
-    return this.#credential;
+  /**
+   * Generates a candidate Ed25519 pair WITHOUT touching the active identity: the valid key keeps working until `commit` is called.
+   * `publicKey` is all that may leave this process. `commit` writes the candidate to the bootstrap file (every other line kept,
+   * mode 0600, temporary file and rename) and only then makes it the active key.
+   */
+  prepareRotation(): { publicKey: string; commit: () => void } {
+    const file = this.#file;
+    if (!file) throw new BootstrapError(["this bootstrap has no file to rotate the identity in"]);
+    const generated = generateIdentityKey();
+    const commit = () => {
+      writeBootstrapText(file, readFileSync(file, "utf8").replace(/^(\s*REACH_CLIENT_IDENTITY_KEY\s*=).*$/m, (_, head: string) => `${head}${generated.privateKey}`));
+      this.#identityKey = importPrivateKey(generated.privateKey);
+    };
+    return { publicKey: generated.publicKey, commit };
+  }
+
+  /** The public key the Server stores as this Client's identity (base64url). */
+  publicKey(): string {
+    return publicKeyFromPrivate(this.#identityKey);
+  }
+
+  /** Proves possession of the private key for one Server challenge, bound to this connection's own client nonce; the key itself is never exposed. */
+  sign(serverNonce: string, clientNonce: string): string {
+    return signClientAuth(this.#identityKey, serverNonce, clientNonce, this.clientId);
+  }
+
+  /** The pinned Server key, the highest accepted release epoch and digest, and the rotation generation. */
+  trust(): Readonly<ServerTrust> {
+    return this.#trust;
+  }
+
+  /** Pins the Server key (first pin of a Client from before pinning, or the end of a verified rotation chain) and stores it with its generation. */
+  pinServerKey(serverKey: string, rotationGeneration: number): void {
+    this.#store({ ...this.#trust, serverKey, rotationGeneration }, { REACH_SERVER_TRUST_KEY: serverKey, REACH_ROTATION_GENERATION: String(rotationGeneration) });
+  }
+
+  /** Records the highest release epoch and manifest digest this Client accepted. Called only after the signed envelope verified. */
+  acceptRelease(releaseEpoch: number, releaseDigest: string): void {
+    this.#store({ ...this.#trust, releaseEpoch, releaseDigest }, { REACH_RELEASE_EPOCH: String(releaseEpoch), REACH_RELEASE_DIGEST: releaseDigest });
+  }
+
+  /** Writes the changed lines (every other line kept, mode 0600, temporary file and rename) and only then makes the new state the active one. */
+  #store(next: ServerTrust, lines: Record<string, string>): void {
+    if (this.#file) {
+      let text = readFileSync(this.#file, "utf8");
+      for (const [key, value] of Object.entries(lines)) {
+        const pattern = new RegExp(`^(\\s*${key}\\s*=).*$`, "m");
+        text = pattern.test(text) ? text.replace(pattern, (_, head: string) => `${head}${value}`) : `${text.endsWith("\n") || text === "" ? text : `${text}\n`}${key}=${value}\n`;
+      }
+      writeBootstrapText(this.#file, text);
+    }
+    this.#trust = next;
   }
 
   publicView(): PublicBootstrap {
@@ -60,7 +129,7 @@ function parseLines(text: string, problems: string[]): Map<string, string> {
     const eq = line.indexOf("=");
     const key = eq > 0 ? line.slice(0, eq).trim() : "";
     if (!key) return void problems.push(`line ${index + 1}: expected KEY=VALUE`);
-    if (!(BOOTSTRAP_KEYS as readonly string[]).includes(key)) return void problems.push(`line ${index + 1}: unknown key`);
+    if (!(BOOTSTRAP_KEYS as readonly string[]).includes(key) && !(TRUST_KEYS as readonly string[]).includes(key)) return void problems.push(`line ${index + 1}: unknown key`);
     if (values.has(key)) return void problems.push(`duplicate key ${key}`);
     values.set(key, line.slice(eq + 1).trim());
   });
@@ -112,18 +181,41 @@ function canonicalAnchors(value: string, problems: string[]): string[] {
   return anchors;
 }
 
+/** The optional trust lines; a malformed value is a problem naming the key, never the value. A Client from before pinning has none of them. */
+function parseTrust(values: Map<string, string>, problems: string[]): ServerTrust {
+  const count = (key: string, allowZero: boolean): number => {
+    const raw = values.get(key);
+    if (raw === undefined) return 0;
+    if (!(allowZero ? /^(0|[1-9][0-9]{0,15})$/ : /^[1-9][0-9]{0,15}$/).test(raw)) problems.push(`${key} is invalid`);
+    return Number(raw);
+  };
+  const serverKey = values.get("REACH_SERVER_TRUST_KEY") ?? null;
+  if (serverKey !== null) checkSchema("REACH_SERVER_TRUST_KEY", PublicKey, serverKey, problems);
+  const digest = values.get("REACH_RELEASE_DIGEST") ?? null;
+  if (digest !== null && !/^[0-9a-f]{64}$/.test(digest)) problems.push("REACH_RELEASE_DIGEST is invalid");
+  return { serverKey, releaseEpoch: count("REACH_RELEASE_EPOCH", false), releaseDigest: digest, rotationGeneration: count("REACH_ROTATION_GENERATION", true) };
+}
+
 /** Parses bootstrap text; `permissionProblem` is the result of the file-mode check, folded into the same report. */
-export function parseBootstrap(text: string, options: BootstrapOptions = {}, permissionProblem?: string): Bootstrap {
+export function parseBootstrap(text: string, options: BootstrapOptions = {}, permissionProblem?: string, file?: string): Bootstrap {
   const problems: string[] = permissionProblem ? [permissionProblem] : [];
   const values = parseLines(text, problems);
   for (const key of BOOTSTRAP_KEYS) if (!values.has(key)) problems.push(`missing ${key}`);
   const get = (key: (typeof BOOTSTRAP_KEYS)[number]) => values.get(key) ?? "";
   if (values.has("REACH_SERVER_URL")) checkEndpoint(get("REACH_SERVER_URL"), options.allowInsecureWs === true, problems);
   if (values.has("REACH_CLIENT_ID")) checkSchema("REACH_CLIENT_ID", ClientId, get("REACH_CLIENT_ID"), problems);
-  if (values.has("REACH_CLIENT_CREDENTIAL")) checkSchema("REACH_CLIENT_CREDENTIAL", Credential, get("REACH_CLIENT_CREDENTIAL"), problems);
+  let identityKey: KeyObject | undefined;
+  if (values.has("REACH_CLIENT_IDENTITY_KEY")) {
+    try {
+      identityKey = importPrivateKey(get("REACH_CLIENT_IDENTITY_KEY"));
+    } catch {
+      problems.push("REACH_CLIENT_IDENTITY_KEY is invalid");
+    }
+  }
+  const trust = parseTrust(values, problems);
   const anchors = values.has("REACH_ROOTS") ? canonicalAnchors(get("REACH_ROOTS"), problems) : [];
-  if (problems.length > 0) throw new BootstrapError(problems);
-  return new Bootstrap(get("REACH_SERVER_URL"), get("REACH_CLIENT_ID"), get("REACH_CLIENT_CREDENTIAL"), anchors);
+  if (problems.length > 0 || !identityKey) throw new BootstrapError(problems);
+  return new Bootstrap(get("REACH_SERVER_URL"), get("REACH_CLIENT_ID"), identityKey, anchors, file, trust);
 }
 
 export function loadBootstrap(file: string, options: BootstrapOptions = {}): Bootstrap {
@@ -137,5 +229,40 @@ export function loadBootstrap(file: string, options: BootstrapOptions = {}): Boo
   } catch {
     throw new BootstrapError(["bootstrap file is missing or unreadable"]);
   }
-  return parseBootstrap(text, options, permissionProblem);
+  if (options.createIdentity && !permissionProblem && !IDENTITY_KEYS.some((key) => new RegExp(`^\\s*${key}\\s*=`, "m").test(text))) text = writeNewIdentity(file, text, options);
+  const bootstrap = parseBootstrap(text, options, permissionProblem, file);
+  bootstrap.machineUuid = tryMachineUuid(options);
+  return bootstrap;
+}
+
+function tryMachineUuid(options: BootstrapOptions): string | undefined {
+  try {
+    return currentMachineUuid(options.readNativeMachineId);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Writes this Client's id (the Machine UUID of this OS machine) and a new key pair into the bootstrap file. Returns the new text. */
+function writeNewIdentity(file: string, text: string, options: BootstrapOptions): string {
+  let machineId: string;
+  try {
+    machineId = currentMachineUuid(options.readNativeMachineId);
+  } catch {
+    throw new BootstrapError(["could not derive the Machine UUID from the native machine identifier"]);
+  }
+  const generated = generateIdentityKey();
+  return writeBootstrapText(file, `${text.endsWith("\n") || text === "" ? text : `${text}\n`}REACH_CLIENT_ID=${machineId}\nREACH_CLIENT_IDENTITY_KEY=${generated.privateKey}\n`);
+}
+
+/** The one writer of the bootstrap file: temporary file with mode 0600, then rename. Returns the text it wrote. */
+function writeBootstrapText(file: string, text: string): string {
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, text, { mode: 0o600 });
+    renameSync(temporary, file);
+  } catch {
+    throw new BootstrapError(["could not write the Client identity to the bootstrap file"]);
+  }
+  return text;
 }

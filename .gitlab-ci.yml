@@ -1,18 +1,34 @@
 # Baseline CI: every validation job is blocking. Validation logic lives in package.json scripts.
+# Every validation job publishes a compact always-on summary artifact, including on failure.
 # The tag stage is self-contained and records the aggregate result directly in this repository.
 # Tag contract: vYYYY.MM.NNNNNN[-fail].
 # GitLab requirement: allow CI_JOB_TOKEN to push to this same repository.
+# GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag using host-local private credentials (REACH_PRIVATE_PATH); a publication failure blocks Deploy Production.
+# Production delivery: the release is built only from a passing default-branch or Task-branch pipeline. The default branch deploys automatically after it; a Task branch deploys by itself
+# as Deploy Candidate, for the exact pipeline SHA (live acceptance before merge); rollback stays manual; the logic lives in
+# deploy/prod/deploy.ts, run locally by the Instance Runner tagged docker-prod on the PROD host (no SSH, no target variables).
 image: node:24-bookworm
 
 stages:
   - validate
   - tag
+  - release
+  - publish
+  - deploy
 
 default:
   tags:
     - scope
+  # The npm download cache is keyed by the lockfile: every job reuses it instead of fetching 115 packages again (npm ci itself was ~3 min of every job).
+  cache:
+    key:
+      files:
+        - package-lock.json
+    paths:
+      - .npm/
+    policy: pull-push
   before_script:
-    - npm ci
+    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
 
 .branch-push-only:
   rules:
@@ -21,36 +37,99 @@ default:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push"'
 
+# Jobs that start a real Client need a native Linux machine id; the one CI-only helper provides it (production resolution is untouched).
+.real-client-tests:
+  before_script:
+    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
+    - node scripts/git-ci/ensure-machine-id.ts
+
+.validation-summary:
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - ci-summary/
+
 "Public Release Check":
-  extends: .branch-push-only
+  extends:
+    - .branch-push-only
+    - .validation-summary
   stage: validate
   script:
-    - npm run check:public-surface
+    - node scripts/validation-summary.ts "Public Release Check" npm run check:public-surface
 
 "Lint":
-  extends: .branch-push-only
+  extends:
+    - .branch-push-only
+    - .validation-summary
   stage: validate
   script:
-    - npm run lint
+    - node scripts/validation-summary.ts "Lint" npm run lint
 
 "Type Check":
-  extends: .branch-push-only
+  extends:
+    - .branch-push-only
+    - .validation-summary
   stage: validate
   script:
-    - npm run typecheck
+    - node scripts/validation-summary.ts "Type Check" npm run typecheck
 
-"Automated Tests":
-  extends: .branch-push-only
+# scripts, installers, CI shape and release plumbing
+"Tests: Repository":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
   stage: validate
   script:
-    - npm test
+    - 'node scripts/validation-summary.ts "Tests: Repository" npm run test:root'
 
-"Build Package":
-  extends: .branch-push-only
+# wire, identity, path policy, readers and writers
+"Tests: Shared":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
   stage: validate
   script:
-    - npm run build
-    - npm run check:package
+    - 'node scripts/validation-summary.ts "Tests: Shared" npm test --workspace packages/shared'
+
+# the Client transport, runtime and updater
+"Tests: Client":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
+  stage: validate
+  script:
+    - 'node scripts/validation-summary.ts "Tests: Client" npm test --workspace packages/client'
+
+# the Server, Admin UI, connections and MCP
+"Tests: Server":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
+  stage: validate
+  script:
+    - 'node scripts/validation-summary.ts "Tests: Server" npm test --workspace packages/server'
+
+"Package Check":
+  extends:
+    - .branch-push-only
+    - .validation-summary
+  stage: validate
+  script:
+    - node scripts/validation-summary.ts "Package Check" npm run check:package
+
+"Release Check":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
+  stage: validate
+  script:
+    - node scripts/validation-summary.ts "Release Check" npm run check:release
 
 .ci-tag:
   stage: tag
@@ -86,3 +165,116 @@ ci-tag-red:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push"'
       when: on_failure
+
+.release-push:
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/task-/'
+
+"Build Release":
+  extends: .release-push
+  stage: release
+  needs:
+    - "Public Release Check"
+    - "Lint"
+    - "Type Check"
+    - "Tests: Repository"
+    - "Tests: Shared"
+    - "Tests: Client"
+    - "Tests: Server"
+    - "Package Check"
+    - "Release Check"
+  script:
+    # The release identity is the version the green tag job gives this very pipeline (same grammar as .ci-tag), so the footer shows the Git tag.
+    - VERSION="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf "%06d" "$CI_PIPELINE_IID")"
+    - node scripts/release.ts build --build-id "$VERSION" --repository-commit "$CI_COMMIT_SHA" --out release
+    - node scripts/release.ts verify --out release
+  artifacts:
+    expire_in: 14 days
+    paths:
+      - release/
+
+# Publication of the exact tested commit and its green tag: default-branch push only, never a tag pipeline or a Task branch. Credentials live only under the host-local private root.
+"Publish GitHub":
+  stage: publish
+  tags:
+    - docker-prod
+  variables:
+    GIT_DEPTH: "0"
+  before_script: []
+  interruptible: false
+  needs:
+    - "ci-tag-green"
+    - job: "Build Release"
+      artifacts: false
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - export REACH_PRIVATE_PATH="${REACH_PUBLICATION_PATH:-$HOME/reach-prod/reach-private}"
+    - node scripts/git-ci/publish-github.ts
+
+.deploy-job:
+  stage: deploy
+  before_script: []
+  interruptible: false
+  resource_group: production
+  tags:
+    - docker-prod
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - deploy-evidence/
+
+# The one deployment script: the release built by "Build Release" for this pipeline's SHA goes through the controller.
+.deploy-release:
+  extends: .deploy-job
+  needs:
+    - job: "Build Release"
+      artifacts: true
+  script:
+    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
+    - export REACH_ROOT="$HOME/reach-prod"
+    - mkdir -p deploy-evidence
+    - node deploy/prod/deploy.ts deploy --release release --state "$REACH_ROOT/state" --private-path "$REACH_PRIVATE_PATH" --tunnel-binary "$REACH_ROOT/bin/tunnel-client" --tunnel-dir "$REACH_ROOT/tunnel" --admin-bind "$REACH_ADMIN_BIND" --admin-allow-from "$REACH_ADMIN_ALLOW_FROM" --evidence deploy-evidence/evidence.json
+
+"Deploy Production":
+  extends: .deploy-release
+  # Deployment follows a successful publication of the same pipeline.
+  needs:
+    - job: "Build Release"
+      artifacts: true
+    - job: "Publish GitHub"
+      artifacts: false
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Live acceptance of one validated Task-branch SHA before merge (PO order: no button): runs by itself only once "Build Release" (which needs every validation job) has passed.
+"Deploy Candidate":
+  extends: .deploy-release
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/task-/'
+
+"Rollback Production":
+  extends: .deploy-job
+  needs: []
+  script:
+    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
+    - export REACH_ROOT="$HOME/reach-prod"
+    - mkdir -p deploy-evidence
+    - node deploy/prod/deploy.ts rollback --state "$REACH_ROOT/state" --private-path "$REACH_PRIVATE_PATH" --tunnel-binary "$REACH_ROOT/bin/tunnel-client" --tunnel-dir "$REACH_ROOT/tunnel" --admin-bind "$REACH_ADMIN_BIND" --admin-allow-from "$REACH_ADMIN_ALLOW_FROM" --evidence deploy-evidence/evidence.json
+  rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
+    # PO order: no deploy ever waits for a click. Rollback stays available as a manual button but must never leave the pipeline blocked in "manual".
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: manual
+      allow_failure: true

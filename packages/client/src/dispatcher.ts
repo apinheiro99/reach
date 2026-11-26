@@ -4,14 +4,15 @@
 // keeps its place in the queue until it really settles. Nothing is ever replayed.
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { createGitCompat, type GitInspector } from "../../legacy/git-compat/src/index.ts";
-import { FilesystemReader, FilesystemWriter, FsError, HOST_PLATFORM, readPdf, type PathPlatform, type PdfReadResult } from "../../shared/src/filesystem/index.ts";
+import { createGitCompat, type GitInspector } from "@reach-mcp/git-compat";
+import { FilesystemReader, FilesystemWriter, FsError, HOST_PLATFORM, readPdf, type PathPlatform, type PdfReadResult } from "@reach-mcp/shared/filesystem";
 import {
   EffectiveProjectPolicy,
   failureResponse,
   isMutation,
   MUTATION_INDETERMINATE_ERROR,
   parseWire,
+  PolicyRefusalReason,
   ResponseEnvelope,
   toWireError,
   type Operation,
@@ -19,9 +20,9 @@ import {
   type PolicySync,
   type RequestEnvelope,
   WireFault,
-} from "../../shared/src/wire/index.ts";
+} from "@reach-mcp/shared/wire";
 import { acceptEffectivePolicy } from "./root-anchors.ts";
-import { realSchedule, type Schedule } from "../../shared/src/timers.ts";
+import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 
 type Async<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => R | Promise<R> : T[K] };
 
@@ -47,11 +48,24 @@ const DEFAULT_MUTATION_TIMEOUT_MS = 30_000;
 
 /** The real primitives for one accepted policy. A read_only project never gets a writer. */
 export function buildRuntime(policy: EffectiveProjectPolicy): ProjectRuntime {
-  const common = { root: policy.physical_root, limits: policy.limits, extraDenyGlobs: policy.deny_globs };
+  const common = { root: policy.physical_root, limits: policy.limits, extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs };
   const reader = new FilesystemReader(common);
   const writer = policy.mode === "read_write" ? new FilesystemWriter({ ...common, allowGlobs: policy.writable_globs }) : null;
-  const git = existsSync(path.join(policy.physical_root, ".git")) ? createGitCompat({ enabled: true, root: policy.physical_root, extraDenyGlobs: policy.deny_globs }) : null;
+  const git = existsSync(path.join(policy.physical_root, ".git")) ? createGitCompat({ enabled: true, root: policy.physical_root, extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs }) : null;
   return { reader, writer, git, pdf: (input, options) => readPdf(reader, input, options) };
+}
+
+/** A refused policy snapshot as the bounded facts that may leave this host; the thrown value's own text stays here. */
+export class PolicyRefused extends Error {
+  readonly code: PolicyRefusalReason;
+  readonly projectId: string;
+
+  constructor(projectId: string, cause: unknown) {
+    super("policy snapshot refused", { cause });
+    const reason = PolicyRefusalReason.safeParse(toWireError(cause).code);
+    this.code = reason.success ? reason.data : "INTERNAL";
+    this.projectId = projectId;
+  }
 }
 
 export class ClientDispatcher {
@@ -85,9 +99,13 @@ export class ClientDispatcher {
   applyPolicy(frame: PolicySync): void {
     const next = new Map<string, { policy: EffectiveProjectPolicy; runtime: ProjectRuntime }>();
     for (const raw of frame.policies) {
-      const policy = acceptEffectivePolicy(this.#anchors, raw, this.#platform);
-      if (next.has(policy.project_id)) throw new WireFault("BAD_REQUEST", "duplicate project in policy snapshot");
-      next.set(policy.project_id, { policy, runtime: this.#createRuntime(policy) });
+      try {
+        const policy = acceptEffectivePolicy(this.#anchors, raw, this.#platform);
+        if (next.has(policy.project_id)) throw new WireFault("BAD_REQUEST", "duplicate project in policy snapshot");
+        next.set(policy.project_id, { policy, runtime: this.#createRuntime(policy) });
+      } catch (err) {
+        throw new PolicyRefused(raw.project_id, err);
+      }
     }
     this.#projects = next;
   }

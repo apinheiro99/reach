@@ -1,0 +1,26 @@
+{
+  "name": "@reach-mcp/client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "description": "REACH Client: runs next to the project files and executes the Server's operations.",
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test --test-concurrency=1 --test-timeout=120000 \"tests/*.test.ts\""
+  },
+  "dependencies": {
+    "@reach-mcp/git-compat": "*",
+    "@reach-mcp/shared": "*",
+    "ws": "8.23.0"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
+  }
+}

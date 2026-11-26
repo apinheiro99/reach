@@ -1,63 +1,93 @@
 // The Server process composition, and the only place that builds one: it constructs each existing owner exactly once and
 // wires them together. The command line carries only runtime values (paths, bind addresses, build metadata); projects,
-// Clients, credentials, policies and logging settings come from the config file through ServerConfigStore, and a missing
-// or invalid config simply leaves the Server inactive so the separate admin listener can serve setup mode.
-import type { Server } from "node:http";
+// Clients, public keys, policies and logging settings come from the config file through ServerConfigStore, and a missing
+// or invalid config simply leaves the Server inactive so the admin listener can serve setup mode. Two listeners: the service
+// listener (MCP, Client WSS, health, public release downloads) and the private admin listener (Web UI and admin API).
+import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { parseFlags, parsePort } from "../../shared/src/cli.ts";
-import { createAdminServer } from "./admin.ts";
+import { CliError, parseFlags, parsePort } from "@reach-mcp/shared/cli";
+import path from "node:path";
+import { createAdminHandler } from "./admin.ts";
+import { watchSources } from "./admin-ui/dev-reload.ts";
+import { DirectoryArtifactSource } from "./artifacts.ts";
 import { AuditWriter } from "./audit.ts";
 import { ConfigError, ServerConfigStore } from "./config.ts";
 import { ClientConnectionRegistry } from "./connections.ts";
 import { createHttpServer } from "./http-server.ts";
+import { createInstallHandler, installerFacts } from "./install-discovery.ts";
+import { createReleaseHandler } from "./release.ts";
 import { OperationalLogger } from "./logging.ts";
+import { parseTrustedSources } from "./trusted-network.ts";
 import { ProposalStore } from "./proposals.ts";
 import { RotatingTextWriter } from "./rotating-text.ts";
+import { ServerTrustStore } from "./server-trust.ts";
 
 export type ServerArgs = {
   config: string;
   proposal: string;
   logs: string;
-  dataHost: string;
-  dataPort: number;
+  host: string;
+  port: number;
   adminHost: string;
   adminPort: number;
   build: string;
   repositoryCommit?: string;
+  /** Optional directory holding the release manifest and Client artifacts that the public release routes serve. */
+  artifacts?: string;
+  /** Direct peers (comma separated addresses or CIDRs) allowed on the admin listener; required when it is not bound to loopback. */
+  adminAllowFrom?: string;
+  /** The operator label shown top right in the admin UI; the product default when omitted. */
+  adminUser?: string;
+  /** DEV only: reload an open admin page when the watched process restarts. Off unless this switch is given. */
+  devLiveReload: boolean;
 };
 
+/** The file holding the Server trust state, next to the Server config in the private persistent root. */
+export const SERVER_TRUST_FILE = "server-trust.json";
 const LOOPBACK = "127.0.0.1";
+const LOOPBACK_HOSTS = [LOOPBACK, "::1", "localhost"];
 
 export const SERVER_USAGE =
-  "usage: server --config <file> --proposal <file> --logs <dir> --data-port <n> --admin-port <n> --build <id> [--data-host <addr>] [--admin-host <addr>] [--repository-commit <id>]";
+  "usage: server --config <file> --proposal <file> --logs <dir> --port <n> --admin-port <n> --build <id> [--host <addr>] [--admin-host <addr>] [--repository-commit <id>] [--artifacts <dir>] [--admin-allow-from <addr-or-cidr,...>] [--admin-user <name>] [--dev-live-reload]";
 
 export function parseServerArgs(argv: readonly string[]): ServerArgs {
   const flags = parseFlags(argv, {
     config: { required: true },
     proposal: { required: true },
     logs: { required: true },
-    "data-host": {},
-    "data-port": { required: true },
+    host: {},
+    port: { required: true },
     "admin-host": {},
     "admin-port": { required: true },
     build: { required: true },
     "repository-commit": {},
+    artifacts: {},
+    "admin-user": {},
+    "admin-allow-from": {},
+    "dev-live-reload": { boolean: true },
   });
   const text = (name: string) => flags[name] as string;
+  const adminHost = (flags["admin-host"] as string | undefined) ?? LOOPBACK;
+  // The admin routes have no login of their own, so a listener that leaves loopback must name who may reach it.
+  if (!LOOPBACK_HOSTS.includes(adminHost) && flags["admin-allow-from"] === undefined) throw new CliError("flag --admin-host outside loopback needs --admin-allow-from");
   return {
     config: text("config"),
     proposal: text("proposal"),
     logs: text("logs"),
-    dataHost: (flags["data-host"] as string | undefined) ?? LOOPBACK,
-    dataPort: parsePort("data-port", text("data-port")),
-    adminHost: (flags["admin-host"] as string | undefined) ?? LOOPBACK,
+    host: (flags.host as string | undefined) ?? LOOPBACK,
+    port: parsePort("port", text("port")),
+    adminHost,
     adminPort: parsePort("admin-port", text("admin-port")),
     build: text("build"),
     ...(flags["repository-commit"] === undefined ? {} : { repositoryCommit: text("repository-commit") }),
+    ...(flags.artifacts === undefined ? {} : { artifacts: text("artifacts") }),
+    ...(flags["admin-user"] === undefined ? {} : { adminUser: text("admin-user") }),
+    ...(flags["admin-allow-from"] === undefined ? {} : { adminAllowFrom: text("admin-allow-from") }),
+    devLiveReload: flags["dev-live-reload"] === true,
   };
 }
 
-export type RunningServer = { dataPort: number; adminPort: number; stop(): Promise<void> };
+export type RunningServer = { port: number; adminPort: number; stop(): Promise<void> };
 
 const listen = (server: Server, port: number, host: string) =>
   new Promise<number>((resolve, reject) => {
@@ -74,7 +104,7 @@ const close = (server: Server) =>
 export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const config = new ServerConfigStore(args.config);
   const settings = () => config.loggingSettings();
-  const logger = new OperationalLogger(new RotatingTextWriter({ dir: args.logs, base: "reach", settings }));
+  const logger = new OperationalLogger(new RotatingTextWriter({ dir: args.logs, base: "reach", settings }), undefined, () => config.loggingSettings().level);
   const audit = new AuditWriter(new RotatingTextWriter({ dir: args.logs, base: "audit", settings }));
   try {
     config.loadInitial();
@@ -82,20 +112,26 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
     if (!(error instanceof ConfigError)) throw error;
     logger.log("ERROR", "runtime", `configuration is not active, setup mode: ${error.problems.join("; ")}`);
   }
-  const connections = new ClientConnectionRegistry({ config, serverBuild: args.build, isBuildCompatible: (clientBuild) => clientBuild === args.build, logger, audit });
+  // The one Server trust key, in the same private persistent root as the config; created once, never regenerated when the file exists.
+  const trust = new ServerTrustStore(path.join(path.dirname(args.config), SERVER_TRUST_FILE));
+  const connections = new ClientConnectionRegistry({ config, trust, serverBuild: args.build, isBuildCompatible: (clientBuild) => clientBuild === args.build, logger, audit });
   const proposals = new ProposalStore({ path: args.proposal, config, connections, logger, audit });
   const common = { config, connections, proposals, serverBuild: args.build, ...(args.repositoryCommit === undefined ? {} : { repositoryCommit: args.repositoryCommit }) };
-  const data = createHttpServer(common);
-  const admin = createAdminServer({ ...common, logger, audit });
+  const artifacts = args.artifacts === undefined ? undefined : new DirectoryArtifactSource(args.artifacts);
+  const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), devLiveReload: args.devLiveReload, logsDir: args.logs, ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
+  const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
+  const install = createInstallHandler({ audit, ...(artifacts === undefined ? {} : { artifacts }) });
+  const server = createHttpServer({ ...common, release, install });
   const stop = async () => {
     connections.stop();
-    await Promise.all([close(data), close(admin)]);
+    await Promise.all([close(server), close(admin)]);
   };
   try {
-    const [dataPort, adminPort] = await Promise.all([listen(data, args.dataPort, args.dataHost), listen(admin, args.adminPort, args.adminHost)]);
+    const [port, adminPort] = await Promise.all([listen(server, args.port, args.host), listen(admin, args.adminPort, args.adminHost)]);
     connections.start();
-    logger.log("INFO", "runtime", `server started build=${args.build} data_port=${dataPort} admin_port=${adminPort} active=${config.isActive()}`);
-    return { dataPort, adminPort, stop };
+    if (args.devLiveReload) watchSources([import.meta.dirname, path.join(import.meta.dirname, "..", "..", "shared", "src")], () => process.kill(process.pid, "SIGTERM"));
+    logger.log("RUNNING", "runtime", `server started build=${args.build} port=${port} admin_port=${adminPort} active=${config.isActive()}`);
+    return { port, adminPort, stop };
   } catch (error) {
     await stop();
     throw error;

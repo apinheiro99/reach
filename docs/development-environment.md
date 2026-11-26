@@ -1,62 +1,55 @@
 # Development environment
 
-How to develop REACH and how to rebuild the development environment. The architecture itself lives in [architecture.md](architecture.md); this page does not restate it. Configuration is in [configuration.md](configuration.md), installation in [install.md](install.md).
+This file documents only the REACH development environment. Architecture lives in [architecture.md](architecture.md); runtime configuration in [configuration.md](configuration.md); installation in [install.md](install.md).
 
 ## Toolchain
 
-- Node.js 24 or newer. The product `engines` contract is `>=24`; a development environment may pin a newer concrete version (the reference environment uses Node 26) as long as it satisfies it. `corepack` is not shipped with Node 26 and is not required.
-- TypeScript, ESM.
-- npm (bundled with Node.js), Git, OpenSSH client, `curl`, `ca-certificates`.
-- Debian 13 (trixie) with systemd is the documented development target. Other Linux distributions work for building.
+- Node.js >=24;
+- TypeScript + ESM;
+- **TypeScript-only first-party policy:** source, tooling and tests use `.ts`. The repository has no first-party `.mjs` file (release/deploy/tooling/tests run as `.ts` directly on Node >=24, checked by `tsc -p tsconfig.json` as part of `npm run typecheck`); new `.mjs` source files are not allowed unless TypeScript is technically impossible and the Product Owner explicitly approves the exception;
+- npm + Git;
+- Debian 13 is the reference DEV target.
 
-## Source tree layout
+## Source layout
 
-One umbrella root, mirroring the GitLab group structure:
-
-```
+```text
 /reach/
-  reach-mcp/       product source (this repository)
-  reach-private/   private configuration and recovery (never published)
+  reach-mcp/       product source
+  reach-private/   private runtime/provisioning data
 ```
 
-Keep one persistent copy of the source and do not duplicate the repositories inside a container's local filesystem. `reach-mcp-client/` exists only on machines where the Client is installed; see [architecture.md](architecture.md) (runtime layout).
+The source tree is an npm workspace under `packages/server`, `packages/client`, `packages/shared` and isolated compatibility code. Runtime/domain code, repository tooling and tests are TypeScript. The only `.mjs` files that exist are generated inside release archives (`reach-client.mjs`, `reach-server.mjs`), built from `scripts/release/launcher.ts`.
 
-The target source layout is `packages/server`, `packages/client` and `packages/shared` in this single repository. The repository still holds the bootstrap tree (`src/`) until the implementation tasks introduce the packages.
+## DEV runtime
 
-## Current DEV environment
+The former dedicated REACH DEV Server runtime is retired and is no longer part of the active operating topology. PROD is the canonical runtime for current integration, migration and dogfooding. Development still occurs from the source workspace and CI/tests/disposable targets remain valid engineering surfaces, but no always-on REACH DEV Server is required. If an isolated DEV runtime is ever needed again, it must be created deliberately rather than treated as an implicit dependency.
 
-The reference environment is a Debian 13 Incus container managed with systemd:
+When an isolated development Server is intentionally started, it uses the same V1 architecture as production:
 
-- `/reach` is an Incus disk device backed by shared storage on the host, so the source survives rebuilding the container.
-- Node comes from the pinned official tarball with its checksum verified, linked into `/usr/local/bin` (`node`, `npm`, `npx`) so non-login shells such as SSH commands and scheduled jobs find it.
-- A systemd timer fetches the CI result tags (below) into the shared clones every 60 seconds. It fetches tags only: never branches, never the work tree.
+- service plane on 8787;
+- admin plane on 8788;
+- direct Client **WS** runtime;
+- Client-owned Ed25519 identity;
+- unknown valid Clients register as **Pending**;
+- a human must **Enable** before operational access;
+- no trusted-network auto-admission;
+- no TLS/WSS requirement in V1.
 
-## DEV runtime (Server and Client)
+The DEV unit starts the Server with `--dev-live-reload`: the process watches its own sources (polling file times, because `/reach` is a network share where `node --watch` never sees a change made from another machine), restarts itself, and systemd (`Restart=always`) starts it again; an already open Admin page reloads by itself (the page keeps one event stream open, receives a new process instance id after the restart and reloads once). Both are DEV only; a production process has neither the route nor the script. The unit keeps the Admin listener on loopback. To review the UI from the operator workstation, the private drop-in `reach-private/runtime/server/reach-mcp-server.lan-admin.conf` binds it to the LAN with `--admin-host` and `--admin-allow-from`, and the runtime refuses a non-loopback admin host without that peer list; no network address of the deployment is in public source.
 
-The two processes run straight from the source tree with Node's built-in TypeScript support, so there is no second build output: `packages/server/src/main.ts` and `packages/client/src/main.ts`. Each is composed in one place (`runtime.ts` next to it); systemd owns restarts and nothing in REACH supervises itself.
+DEV may use an explicit insecure-WS switch because the V1 transport itself is WS. Manual DEV bootstrap compatibility may remain temporarily while migration work is incomplete, but it is not the canonical production installation path.
 
-Server flags (runtime values only; projects, Clients, credentials, policies and logging settings come from the config file): `--config <file>`, `--proposal <file>`, `--logs <dir>`, `--data-port <n>`, `--admin-port <n>`, `--build <id>`, and optionally `--data-host` and `--admin-host` (both default to `127.0.0.1`) and `--repository-commit <id>`. Unknown, duplicate, missing or valueless flags and invalid ports exit with code 2 and a usage line that never repeats a value. With no usable config file the Server starts in setup mode: the admin listener works, and `/mcp`, `/health` and `/client` stay refused until the first configuration is saved there. The process prints one line, `reach-server listening data=<port> admin=<port>`, and stops cleanly on SIGTERM or SIGINT.
+## Runtime paths
 
-Client flags: `--bootstrap <file>`, `--build <id>` and the explicit DEV switch `--allow-insecure-ws`, which only enables the bootstrap option that accepts a `ws://` endpoint. The endpoint, Client id, credential and root anchors exist only in the bootstrap file (mode 0600), never on the command line or in a unit. The Client and the Server must be given the same `--build` value; that equality is the whole compatibility rule for now.
+Reference private runtime state belongs under `/reach/reach-private/runtime/`. Source logs remain under the repository log path during development.
 
-DEV units live in `deploy/dev/` (`reach-mcp-server.service`, `reach-mcp-client.service`). They run as the container's unprivileged `dev` user with `Restart=on-failure`, bind both Server listeners to loopback (the admin page has no login of its own, so reach it through an SSH tunnel) and use only these paths:
+Do not copy Client private keys into Server or recovery state.
 
-- `/reach/reach-private/server/config.json` and `/reach/reach-private/server/proposal.json`: the Server configuration and the pending proposal;
-- `/reach/reach-private/client/bootstrap.env`: the Client bootstrap;
-- `/reach/reach-mcp/logs`: `reach.log` and `audit.log` with their rotated files (the directory is created on first write and is git-ignored).
+## Rebuilding DEV
 
-To install on the DEV container, with the repository built and `npm install` done: copy both unit files to `/etc/systemd/system/`, run `systemctl daemon-reload`, then `systemctl enable --now reach-mcp-server`. Open the admin page through the tunnel, create the first configuration and a Client credential, write that Client's bootstrap file under `reach-private`, then `systemctl enable --now reach-mcp-client`. Production Docker, tunnel and CD are separate work.
+Private Incus/cloud-init provisioning remains under `reach-private/provisioning/`.
 
-Production Server deployment is containerized and is a separate concern, see [install.md](install.md).
-
-## Rebuilding the environment
-
-The container definition (Incus profile plus cloud-init) is private provisioning material kept in `reach-private/provisioning/incus/`. To rebuild:
-
-1. Create the container from that definition and start it; cloud-init does the rest, including the Node toolchain.
-2. Wait for `cloud-init status` to report `done`.
-3. Verify: `env -i PATH=/usr/local/bin:/usr/bin:/bin node -v` prints the pinned version, and `/reach` shows `reach-mcp` and `reach-private`.
-4. Install dependencies and validate from the source tree:
+After the container is rebuilt:
 
 ```sh
 cd /reach/reach-mcp
@@ -64,12 +57,12 @@ npm install
 npm run validate
 ```
 
-Recreating a container changes its SSH host key; remove the old entry from `known_hosts` before reconnecting.
+Verify that `/reach` exposes both `reach-mcp` and `reach-private`.
 
-## CI and result tags
+## Disposable targets
 
-Every branch push runs five blocking validation jobs (Public Release Check, Lint, Type Check, Automated Tests, Build Package). A final `tag` stage then records the aggregate result as a Git tag on the tested commit, `vYYYY.MM.NNNNNN` for green and `vYYYY.MM.NNNNNN-fail` for red. The tagging belongs to REACH itself: the `tag` stage computes the tag from the pipeline and pushes it with plain `git`, so the repository validates, tags and builds without any external project, and it can be moved to another GitLab unchanged. A tag pipeline never reruns validation or tagging.
+Disposable Linux/Windows targets are test infrastructure only. They must start clean, contain no pre-existing REACH identity, and be reversible. Canonical installation behavior is defined by the installers and [install.md](install.md), not by test-target mechanics.
 
-The tag stage needs one GitLab-side setting and no stored credential: the project setting that allows `CI_JOB_TOKEN` to push to this same repository.
+## CI
 
-This is CI only. Production deployment (CD) is separate, later work.
+Branch pushes run the repository validation pipeline and release checks. Production deployment behavior is documented only in [production-deployment.md](production-deployment.md).

@@ -4,10 +4,10 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { FsError } from "../../shared/src/filesystem/index.ts";
+import { FsError } from "@reach-mcp/shared/filesystem";
 import { ClientDispatcher, buildRuntime, type ProjectRuntime } from "../src/index.ts";
-import { OperationResult, ResponseEnvelope, type Operation, type PolicySync } from "../../shared/src/wire/index.ts";
-import { textPdf } from "../../shared/tests/pdf-fixture.ts";
+import { OperationResult, ResponseEnvelope, type Operation, type PolicySync } from "@reach-mcp/shared/wire";
+import { textPdf } from "@reach-mcp/shared/testing/pdf-fixture";
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "reach-dispatch-")));
 const anchor = path.join(base, "anchors");
@@ -57,6 +57,29 @@ test("policy snapshots are atomic: a bad entry, a duplicate or an escaping root 
   assert.deepEqual(d.projects(), []);
 });
 
+test("a refused snapshot names the failing project and a bounded reason only; unclassified errors are INTERNAL", () => {
+  const file = path.join(anchor, "plain-file");
+  writeFileSync(file, "x");
+  const d = new ClientDispatcher({ anchors: [anchor] });
+  const refusal = (dispatcher: ClientDispatcher, ...policies: object[]) => {
+    try {
+      dispatcher.applyPolicy(snapshot(...policies));
+    } catch (err) {
+      const { code, projectId, message } = err as { code: string; projectId: string; message: string };
+      assert.equal(message, "policy snapshot refused");
+      return [code, projectId];
+    }
+    return "applied";
+  };
+  assert.deepEqual(refusal(d, pol("ok", dir("refusal-ok")), pol("escape", outside)), ["OUTSIDE_ROOT", "escape"]);
+  assert.deepEqual(refusal(d, pol("gone", path.join(anchor, "missing"))), ["NOT_FOUND", "gone"]);
+  assert.deepEqual(refusal(d, pol("file", file)), ["NOT_DIRECTORY", "file"]);
+  assert.deepEqual(refusal(d, pol("dup", dir("refusal-dup")), pol("dup", dir("refusal-dup"))), ["BAD_REQUEST", "dup"]);
+  const broken = new ClientDispatcher({ anchors: [anchor], createRuntime: () => { throw new Error("secret " + outside); } });
+  assert.deepEqual(refusal(broken, pol("boom", dir("refusal-boom"))), ["INTERNAL", "boom"]);
+  assert.deepEqual(d.projects(), []);
+});
+
 test("unknown project answers NOT_FOUND with the request id", async () => {
   const d = new ClientDispatcher({ anchors: [anchor] });
   const r = await d.handle(req("nope", { op: "fs_list" }, "abc"));
@@ -82,6 +105,21 @@ test("mode and policy: read_only never touches disk; writable_globs, deny_globs 
   assert.equal(fail(await d.handle(req("rw", { op: "fs_read", path: "secret/x.txt" }))), "DENIED", "Server deny glob");
   const read = await d.handle(req("rw", { op: "fs_read", path: "lines.txt" }));
   assert.ok(read.ok && read.result.op === "fs_read" && read.result.end_line === 2 && read.result.next_start_line === 3, "Server limit applied");
+});
+
+test("restricted write: temp/** and exact files are writable, an unlisted path is denied, deny beats the allowlist and delete moves to .lixeira", async () => {
+  const root = dir("restricted");
+  mkdirSync(path.join(root, "temp"));
+  writeFileSync(path.join(root, "temp", "old.txt"), "old\n");
+  const d = new ClientDispatcher({ anchors: [anchor] });
+  d.applyPolicy(snapshot(pol("r", root, { writable_globs: ["temp/**", ".gitlab-ci.yml"], deny_globs: ["temp/private/**"] })));
+  assert.equal(fail(await d.handle(req("r", { op: "fs_write", path: "temp/new.txt", content: "ok" }))), "OK");
+  assert.equal(fail(await d.handle(req("r", { op: "fs_write", path: ".gitlab-ci.yml", content: "ok" }))), "OK", "an exact file is a rule");
+  assert.equal(fail(await d.handle(req("r", { op: "fs_write", path: "src/app.ts", content: "no" }))), "DENIED", "unlisted path");
+  assert.equal(fail(await d.handle(req("r", { op: "fs_write", path: "temp/private/k.txt", content: "no" }))), "DENIED", "deny wins over the allowlist");
+  const removed = await d.handle(req("r", { op: "fs_remove", path: "temp/old.txt" }));
+  assert.ok(removed.ok && removed.result.op === "fs_remove" && removed.result.moved_to.startsWith(".lixeira/"), "delete is move-to-trash");
+  assert.throws(() => readFileSync(path.join(root, "temp", "old.txt")), "the original is gone from its place");
 });
 
 test("every operation maps to a wire-valid result with the request's id and op", async () => {
@@ -305,4 +343,28 @@ test("a queued mutation runs under the policy active when it starts: read_only, 
     assert.equal(fail(await queued), change === "removed" ? "NOT_FOUND" : "DENIED", change);
     assert.deepEqual(writes, ["first"], "the queued writer was never called");
   }
+});
+
+test("one Client, several Effective Project Configurations: both are active at once, requests reach the right root, and an out-of-anchor snapshot changes nothing", async () => {
+  const web = dir("multi-web");
+  const api = dir("multi-api");
+  writeFileSync(path.join(web, "who.txt"), "web\n");
+  writeFileSync(path.join(api, "who.txt"), "api\n");
+  const d = new ClientDispatcher({ anchors: [anchor] });
+  const two = snapshot(pol("web", web), pol("api", api, { mode: "read_only" }));
+  d.applyPolicy(two);
+  assert.deepEqual(d.projects(), ["web", "api"], "both logical projects are active in the one dispatcher");
+  const who = async (project: string) => {
+    const r = await d.handle(req(project, { op: "fs_read", path: "who.txt" }));
+    return r.ok && r.result.op === "fs_read" ? r.result.content : fail(r);
+  };
+  assert.match(String(await who("web")), /web/);
+  assert.match(String(await who("api")), /api/);
+  assert.equal(fail(await d.handle(req("api", { op: "fs_write", path: "x.txt", content: "no" }))), "DENIED", "each project keeps its own mode");
+  assert.equal(fail(await d.handle(req("web", { op: "fs_write", path: "x.txt", content: "yes" }))), "OK");
+  assert.throws(() => readFileSync(path.join(api, "x.txt")), "a write for one project never lands in the other");
+  assert.throws(() => d.applyPolicy(snapshot(pol("web", web), pol("api", api), pol("third", outside))));
+  assert.deepEqual(d.projects(), ["web", "api"], "the third project outside the local anchors rejects the whole snapshot");
+  assert.match(String(await who("web")), /web/, "the previous valid snapshot stays active and working");
+  assert.equal(fail(await d.handle(req("third", { op: "fs_list" }))), "NOT_FOUND");
 });

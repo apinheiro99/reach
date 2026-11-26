@@ -10,7 +10,7 @@ const getHealth = (port: number, token: string | null = MCP_MARKER) => fetch(`ht
 test("active runtime: /health with the bearer returns the minimal snapshot and nothing private", async () => {
   const rt = await startRuntime();
   const client = await rt.connectClient();
-  await until(() => client.frames.length === 2, "admitted");
+  await until(() => client.frames.length === 3, "admitted");
   const res = await getHealth(rt.port);
   assert.equal(res.status, 200);
   const text = await res.text();
@@ -21,12 +21,12 @@ test("active runtime: /health with the bearer returns the minimal snapshot and n
   assert.equal(health.repository_commit, null);
   assert.equal(health.config_active, true);
   assert.equal(health.clients.connected, 1);
-  assert.deepEqual(Object.keys(health.clients.sessions[0]).sort(), ["client_build", "client_id", "enabled", "last_seen", "online"]);
+  assert.deepEqual(Object.keys(health.clients.sessions[0]).sort(), ["client_build", "client_id", "compatible", "enabled", "last_seen", "online"]);
   assert.equal(health.clients.sessions[0].client_id, "laptop");
   assert.equal(health.clients.sessions[0].online, true);
   assert.equal(typeof health.clients.sessions[0].client_build, "string");
   assert.equal(typeof health.clients.sessions[0].last_seen, "number");
-  assert.deepEqual(health.clients.sessions[1], { client_id: "idle", enabled: true, online: false, client_build: null, last_seen: null }, "a configured but disconnected Client is listed offline");
+  assert.deepEqual(health.clients.sessions[1], { client_id: "idle", enabled: true, online: false, compatible: null, client_build: null, last_seen: null }, "a configured but disconnected Client is listed offline");
   assert.deepEqual(health.requests, { in_flight: 0, completed: 0, failed: 0, timed_out: 0 });
   for (const secret of [PHYSICAL_ROOT, "/srv/", MCP_MARKER, CLIENT_MARKER, "physical_root", "credential", "sha256", "config.json", "127.0.0.1"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
   await rt.close();
@@ -34,7 +34,8 @@ test("active runtime: /health with the bearer returns the minimal snapshot and n
 
 test("/health uses the same bearer owner: missing or wrong is 401; only GET; other paths stay 404", async () => {
   const rt = await startRuntime();
-  assert.equal((await getHealth(rt.port, null)).status, 401);
+  const challenge = await getHealth(rt.port, null);
+  assert.deepEqual([challenge.status, challenge.headers.get("www-authenticate"), await challenge.text()], [401, "Bearer", ""], "the promotion contract of docs/production-deployment.md");
   assert.equal((await getHealth(rt.port, "wrong")).status, 401);
   assert.equal((await fetch(`http://127.0.0.1:${rt.port}/health`, { method: "POST", headers: { Authorization: `Bearer ${MCP_MARKER}` } })).status, 405);
   for (const p of ["/healthz", "/status", "/metrics", "/admin"]) assert.equal((await fetch(`http://127.0.0.1:${rt.port}${p}`, { headers: { Authorization: `Bearer ${MCP_MARKER}` } })).status, 404, p);
@@ -62,7 +63,7 @@ test("inactive config: /health is a controlled 503 with no body, with or without
 test("counters live in the registry and change exactly at request lifecycle boundaries", async () => {
   const rt = await startRuntime();
   const client = await rt.connectClient();
-  await until(() => client.frames.length === 2, "admitted");
+  await until(() => client.frames.length === 3, "admitted");
   const counters = () => rt.connections.requestCounters();
   const ok = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "ok-1" });
   await until(() => requestsOf(client).length === 1, "sent");
@@ -85,7 +86,7 @@ test("counters live in the registry and change exactly at request lifecycle boun
 test("a timed-out request is counted once as timed_out, and its response carries the id that was sent", async () => {
   const rt = await startRuntime({ requestTimeoutMs: 40 });
   const client = await rt.connectClient();
-  await until(() => client.frames.length === 2, "admitted");
+  await until(() => client.frames.length === 3, "admitted");
   const response = await rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "slow-1" });
   assert.ok(!response.ok && response.request_id === "slow-1");
   assert.equal(requestsOf(client)[0]!.request_id, "slow-1");
@@ -97,7 +98,7 @@ test("health holds no logger, metrics library, event bus, runtime Git or second 
   const dir = path.join(import.meta.dirname, "..", "src");
   const health = readFileSync(path.join(dir, "health.ts"), "utf8");
   assert.ok(!/child_process|execFile|node:fs|console\.|EventEmitter|prom-client|opentelemetry|randomUUID/.test(health));
-  const all = readdirSync(dir).map((f) => readFileSync(path.join(dir, f), "utf8")).join("\n");
+  const all = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts")).map((f) => readFileSync(path.join(dir, f), "utf8")).join("\n");
   assert.equal([...all.matchAll(/randomUUID\(/g)].length, 1, "one request id generator, in the registry");
   assert.ok(!/console\.|EventEmitter|prom-client|opentelemetry|child_process/.test(all));
   assert.ok(typeof buildHealth === "function");

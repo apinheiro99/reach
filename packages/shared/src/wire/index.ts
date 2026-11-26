@@ -1,5 +1,5 @@
-export { BuildId, ClientId, Credential, ProjectId, RequestId, WirePath } from "./ids.ts";
+export { BuildId, ClientId, MachineUuid, Nonce, ProjectId, PublicKey, RequestId, Sha256Hex, Signature, WirePath } from "./ids.ts";
 export { FS_ERROR_CODES, incompatibleBuildError, MUTATION_INDETERMINATE_ERROR, TRANSPORT_ERROR_CODES, toWireError, WireError, WireErrorCode, WireFault } from "./errors.ts";
 export { isMutation, MUTATING_OPERATIONS, Operation, OperationResult } from "./operations.ts";
-export { BuildCompatibility, ClientHello, failureResponse, ClientMessage, HandshakeReply, parseWire, PostWelcomeMessage, RequestEnvelope, ResponseEnvelope, ServerMessage, ServerReject, ServerWelcome, type WireParse } from "./messages.ts";
+export { BuildCompatibility, ClientAuthBegin, ClientHello, ClientPolicyResult, POLICY_REFUSAL_REASONS, PolicyRefusalReason, ClientRotated, ClientUpdateReceipt, ClientUpdateState, PreHandoffFailure, ServerUpdate, UPDATE_APPLY_REQUEST_FILE, UPDATE_APPLY_RESULT_FILE, UPDATE_FAILURES, UpdateApplyRequest, UpdateApplyResult, UpdateFailure, failureResponse, ClientMessage, HandshakeReply, ServerChallenge, parseWire, PostWelcomeMessage, RequestEnvelope, ResponseEnvelope, ServerAuth, ServerMessage, ServerProof, ServerReject, ServerRotateCommitted, ServerRotateKey, ServerWelcome, SessionMessage, TrustRotationStatement, type WireParse } from "./messages.ts";
 export { AbsoluteHostPath, EffectiveLimits, EffectiveProjectPolicy, POLICY_SYNC_MAX_PROJECTS, PolicySync } from "./policy.ts";

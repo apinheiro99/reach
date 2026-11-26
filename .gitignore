@@ -6,14 +6,17 @@ logs/
 # DEV dogfood scratch area (the only writable path of the dogfood project) and the remove trash
 temp/
 .lixeira/
+ci-summary/
 *.tsbuildinfo
 
 # Real configuration and secrets never belong here (see reach-private)
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 
 .DS_Store
 .idea/
 .vscode/
+.npm/

@@ -5,11 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { hashCredential, ProposalStore } from "../src/index.ts";
 import { CLIENT_MARKER, MCP_MARKER, startRuntime } from "./runtime-fixture.ts";
+import { LAPTOP } from "./identity-fixture.ts";
 
 type Rt = Awaited<ReturnType<typeof startRuntime>>;
 const proposalFile = (rt: Rt) => path.join(path.dirname(rt.file), "proposal.json");
 
-/** A view Client without its read-only credential flag, as an edit may carry it. */
+/** A view Client without its read-only enrollment flag, as an edit may carry it. */
 const plain = (c: ReturnType<Rt["config"]["editableView"]>["clients"][number]) => ({ client_id: c.client_id, display_name: c.display_name, enabled: c.enabled, projects: c.projects });
 
 /** The current editable Clients, with one project's mode changed: a small, valid AI edit. */
@@ -31,7 +32,7 @@ test("propose: stores only a redacted base and a secret-free edit, and changes n
   const result = rt.proposals.propose(edit(rt));
   assert.equal(result.status, "pending");
   const stored = readFileSync(proposalFile(rt), "utf8");
-  assert.deepEqual(Object.keys(JSON.parse(stored)).sort(), ["base", "created_at", "edit", "proposal_id"]);
+  assert.deepEqual(Object.keys(JSON.parse(stored)).sort(), ["base", "created_at", "items", "proposal_id"]);
   for (const secret of [hashCredential(MCP_MARKER), hashCredential(CLIENT_MARKER), MCP_MARKER, CLIENT_MARKER, "sha256", "mcp_bearer"]) assert.ok(!stored.includes(secret), `proposal file leaked ${secret}`);
   assert.equal(readFileSync(rt.file, "utf8"), before, "the config file is untouched");
   assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only", "the active snapshot is untouched");
@@ -43,7 +44,7 @@ test("propose: stores only a redacted base and a secret-free edit, and changes n
 test("propose: secret fields, invalid edits and a second proposal create nothing", async () => {
   const rt = await startRuntime();
   const good = edit(rt);
-  for (const bad of [{ ...good, mcp_bearer: "attacker-bearer-0123456789" }, { clients: good.clients.map((c) => ({ ...c, credential_sha256: "a".repeat(64) })) }, { clients: [{ client_id: "x", enabled: true, projects: [] }] }, { clients: "no" }]) {
+  for (const bad of [{ ...good, mcp_bearer: "attacker-bearer-0123456789" }, { clients: good.clients.map((c) => ({ ...c, public_key: "a".repeat(43) })) }, { clients: [{ client_id: "x", enabled: true, projects: [] }] }, { clients: "no" }]) {
     assert.equal(rt.proposals.propose(bad).status, "invalid");
   }
   assert.equal(rt.proposals.pending(), null);
@@ -57,10 +58,10 @@ test("approve: activates through the config owner, syncs policies exactly once, 
   const rt = await startRuntime();
   const id = (rt.proposals.propose(edit(rt)) as { proposal_id: string }).proposal_id;
   const sync = spySync(rt);
-  assert.deepEqual(rt.proposals.approve(id), { status: "approved" });
+  assert.deepEqual(rt.proposals.approve(id), { status: "approved", remaining: 0 });
   assert.equal(sync.n, 1);
   assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_write");
-  assert.equal(rt.config.credentialDigestFor("laptop"), hashCredential(CLIENT_MARKER), "credentials survive an approved edit");
+  assert.equal(rt.config.admissionOf("laptop")?.publicKey, LAPTOP.publicKey, "public keys survive an approved edit");
   assert.equal(rt.proposals.pending(), null);
   assert.equal(rt.proposals.approve(id).status, "not_found");
   await rt.close();
@@ -85,7 +86,7 @@ test("reject: only the proposal goes away; no config change and no sync", async 
   const id = (rt.proposals.propose(edit(rt)) as { proposal_id: string }).proposal_id;
   const before = readFileSync(rt.file, "utf8");
   const sync = spySync(rt);
-  assert.deepEqual(rt.proposals.reject(id), { status: "rejected" });
+  assert.deepEqual(rt.proposals.reject(id), { status: "rejected", remaining: 0 });
   assert.equal(rt.proposals.pending(), null);
   assert.equal(readFileSync(rt.file, "utf8"), before);
   assert.equal(sync.n, 0);
@@ -118,7 +119,9 @@ test("a pending proposal survives a restart; a malformed file is no proposal and
   assert.equal(restarted.pending(), null);
   assert.equal(restarted.approve("x").status, "not_found");
   assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only");
-  assert.equal(restarted.propose(edit(rt)).status, "pending", "a new proposal replaces the unusable file");
+  assert.equal(restarted.unusable(), true, "an unreadable file is a visible state, not absence");
+  assert.equal(restarted.propose(edit(rt)).status, "invalid", "the slot stays closed: the unusable file is never overwritten");
+  assert.equal(readFileSync(proposalFile(rt), "utf8"), '{"proposal_id": "x", "edit": ');
   const elsewhere = new ProposalStore({ path: path.join(mkdtempSync(path.join(tmpdir(), "reach-prop-")), "none.json"), config: rt.config, connections: rt.connections });
   assert.equal(elsewhere.pending(), null);
   await rt.close();
@@ -128,7 +131,7 @@ test("a tampered proposal file cannot smuggle a secret through approval", async 
   const rt = await startRuntime();
   const id = (rt.proposals.propose(edit(rt)) as { proposal_id: string }).proposal_id;
   const stored = JSON.parse(readFileSync(proposalFile(rt), "utf8"));
-  stored.edit.mcp_bearer = "attacker-bearer-0123456789";
+  stored.items[0].mcp_bearer = "attacker-bearer-0123456789";
   writeFileSync(proposalFile(rt), JSON.stringify(stored));
   assert.equal(rt.proposals.approve(id).status, "not_found", "a tampered file is no proposal");
   assert.equal(rt.config.mcpBearerDigest(), hashCredential(MCP_MARKER));
@@ -142,13 +145,13 @@ test("a tampered proposal file fails closed: unknown or secret fields anywhere m
   const LEAK = "leak-marker-" + "Zq41";
   const tampers: [string, (string | number)[], unknown][] = [
     ["top-level unknown", ["extra"], LEAK],
-    ["base client digest", ["base", "clients", 0, "credential_sha256"], LEAK],
+    ["base client key", ["base", "clients", 0, "public_key"], LEAK],
     ["base client bearer", ["base", "clients", 0, "mcp_bearer"], LEAK],
     ["base project unknown", ["base", "clients", 0, "projects", 0, "surprise"], LEAK],
     ["base top-level unknown", ["base", "mcp_bearer_sha256"], LEAK],
-    ["edit bearer", ["edit", "mcp_bearer"], LEAK],
-    ["edit digest", ["edit", "clients", 0, "credential_sha256"], LEAK],
-    ["edit project unknown", ["edit", "clients", 0, "projects", 0, "surprise"], LEAK],
+    ["item bearer", ["items", 0, "mcp_bearer"], LEAK],
+    ["item key", ["items", 0, "change", "public_key"], LEAK],
+    ["item change unknown", ["items", 0, "change", "surprise"], LEAK],
     ["bad time", ["created_at"], "yesterday"],
   ];
   const setAt = (root: unknown, keys: (string | number)[], value: unknown) => {
@@ -169,8 +172,10 @@ test("a tampered proposal file fails closed: unknown or secret fields anywhere m
   assert.equal(sync.n, 0);
   assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only", "config untouched");
   assert.equal(rt.config.mcpBearerDigest(), hashCredential(MCP_MARKER));
-  assert.equal(rt.proposals.propose(edit(rt)).status, "pending", "a valid proposal replaces the unusable file");
+  assert.equal(rt.proposals.unusable(), true);
+  assert.equal(rt.proposals.propose(edit(rt)).status, "invalid", "the unusable file keeps the slot closed");
   writeFileSync(proposalFile(rt), original);
+  assert.equal(rt.proposals.unusable(), false);
   assert.equal(rt.proposals.pending()?.proposal_id, id, "the untampered file still loads");
   await rt.close();
 });
@@ -205,4 +210,150 @@ test("owner audit: MCP cannot activate; one edit schema owner; the proposal and 
   assert.equal((read("config.ts").match(/AdminEdit = z\./g) ?? []).length, 1);
   assert.ok(!/new Map|new Set/.test(read("admin.ts")) && !/let pending|const pending/.test(read("admin.ts") + read("mcp.ts")), "no proposal state outside ProposalStore");
   assert.ok(!/writeFileSync|renameSync|openSync/.test(read("proposals.ts") + read("config.ts")), "one atomic write primitive");
+});
+
+/** A valid edit that proposes `count` new deny rules on the api project, one glob each. */
+const ruleEdit = (rt: Rt, count: number, list: "deny_globs" | "allow_globs" = "deny_globs") => ({
+  clients: rt.config.editableView().clients.map(plain).map((c) => ({ ...c, projects: c.projects.map((p) => (p.project_id === "api" ? { ...p, [list]: [...((p as unknown as Record<string, string[]>)[list] ?? []), ...Array.from({ length: count }, (_, i) => `rules/r${i}/**`)] } : p)) })),
+});
+const apiRules = (rt: Rt, list = "deny_globs") => (rt.config.editableView().clients[0]?.projects[1] as unknown as Record<string, string[] | undefined>)[list] ?? [];
+
+test("granular review: ten proposed Access Rules are ten independent items; approving eight and rejecting two yields exactly eight effective rules", async () => {
+  const rt = await startRuntime();
+  const sync = spySync(rt);
+  const id = (rt.proposals.propose(ruleEdit(rt, 10)) as { proposal_id: string }).proposal_id;
+  const items = rt.proposals.pending()!.items;
+  assert.equal(items.length, 10);
+  assert.equal(new Set(items.map((i) => i.item_id)).size, 10, "stable distinct ids");
+  assert.ok(items.every((i) => i.status === "pending"));
+  for (const item of items.slice(0, 2)) assert.deepEqual(rt.proposals.rejectItem(id, item.item_id), { status: "rejected", remaining: 10 - items.indexOf(item) - 1 });
+  assert.deepEqual(apiRules(rt), [], "rejecting changes nothing");
+  assert.equal(sync.n, 0);
+  for (const item of items.slice(2)) assert.equal(rt.proposals.approveItem(id, item.item_id).status, "approved");
+  assert.deepEqual(apiRules(rt).sort(), items.slice(2).map((i) => i.path.match(/\[(rules[^\]]+)\]$/)![1]!).sort(), "exactly the eight approved rules are effective");
+  assert.equal(sync.n, 8, "one durable change, one sync, per approved item");
+  assert.equal(rt.proposals.pending(), null, "the proposal closes when every item is decided");
+  await rt.close();
+});
+
+test("granular review: rejecting one item leaves the others pending and approve-all is only a convenience over the remaining items", async () => {
+  const rt = await startRuntime();
+  const sync = spySync(rt);
+  const id = (rt.proposals.propose(ruleEdit(rt, 3)) as { proposal_id: string }).proposal_id;
+  const [first] = rt.proposals.pending()!.items;
+  assert.deepEqual(rt.proposals.rejectItem(id, first!.item_id), { status: "rejected", remaining: 2 });
+  assert.equal(rt.proposals.rejectItem(id, first!.item_id).status, "not_found", "a decided item cannot be decided again");
+  assert.equal(rt.proposals.approveItem(id, "nope").status, "not_found");
+  assert.deepEqual(rt.proposals.pending()!.items.map((i) => i.status), ["rejected", "pending", "pending"]);
+  assert.deepEqual(rt.proposals.approve(id), { status: "approved", remaining: 0 });
+  assert.equal(sync.n, 1, "approve-all applies the remaining items in one durable change and one sync");
+  assert.equal(apiRules(rt).length, 2);
+  assert.ok(!apiRules(rt).includes("rules/r0/**"), "the rejected item never applied");
+  await rt.close();
+});
+
+test("granular review is stale-safe: a human edit after the first approved item makes the remaining items stale and is never overwritten", async () => {
+  const rt = await startRuntime();
+  const id = (rt.proposals.propose(ruleEdit(rt, 3)) as { proposal_id: string }).proposal_id;
+  const items = rt.proposals.pending()!.items;
+  assert.equal(rt.proposals.approveItem(id, items[0]!.item_id).status, "approved");
+  rt.config.applyEdit({ clients: rt.config.editableView().clients.map(plain).map((c) => ({ ...c, display_name: "edited by a human" })) });
+  const sync = spySync(rt);
+  assert.equal(rt.proposals.approveItem(id, items[1]!.item_id).status, "stale");
+  assert.equal(rt.proposals.approve(id).status, "stale");
+  assert.equal(sync.n, 0);
+  assert.equal(rt.config.editableView().clients[0]?.display_name, "edited by a human", "the human change survives");
+  assert.deepEqual(apiRules(rt), ["rules/r0/**"].filter((g) => items[0]!.path.includes(g)).length ? [items[0]!.path.match(/\[(rules[^\]]+)\]$/)![1]] : [], "only the item approved before the human edit is applied");
+  assert.equal(rt.proposals.rejectItem(id, items[1]!.item_id).status, "rejected", "rejecting never needs a fresh base");
+  await rt.close();
+});
+
+test("an approved explicit allow rule is an Access Rule item like any other, and a conflicting allow+deny edit is refused at proposal time", async () => {
+  const rt = await startRuntime();
+  assert.equal(rt.proposals.propose(ruleEdit(rt, 1, "allow_globs")).status, "pending");
+  const [item] = rt.proposals.pending()!.items;
+  assert.match(item!.path, /\.allow_globs\[rules\/r0\/\*\*\]$/);
+  const id = rt.proposals.pending()!.proposal_id;
+  assert.equal(rt.proposals.approveItem(id, item!.item_id).status, "approved");
+  assert.deepEqual(apiRules(rt, "allow_globs"), ["rules/r0/**"]);
+  const both = rt.config.editableView().clients.map(plain).map((c) => ({ ...c, projects: c.projects.map((p) => (p.project_id === "api" ? { ...p, deny_globs: ["rules/r0/**"] } : p)) }));
+  const refused = rt.proposals.propose({ clients: both });
+  assert.equal(refused.status, "invalid");
+  assert.match(JSON.stringify(refused), /conflicting explicit rules/);
+  await rt.close();
+});
+
+test("a proposal that changes nothing is refused instead of creating an undecidable proposal", async () => {
+  const rt = await startRuntime();
+  const same = { clients: rt.config.editableView().clients.map(plain) };
+  assert.deepEqual(rt.proposals.propose(same), { status: "invalid", problems: ["the proposal changes nothing"] });
+  assert.equal(rt.proposals.pending(), null);
+  await rt.close();
+});
+
+/** The previous on-disk format: the whole proposed edit next to the base, no items. */
+const legacyFile = (rt: Rt, extra: Record<string, unknown> = {}) => ({ proposal_id: "legacy-1", created_at: "2026-11-20T10:00:00.000Z", base: rt.config.editableView(), edit: edit(rt), ...extra });
+
+test("legacy proposal: a valid previous-format file migrates once, keeps its id and time, derives pending items and applies nothing", async () => {
+  const rt = await startRuntime();
+  const sync = spySync(rt);
+  const config = readFileSync(rt.file, "utf8");
+  writeFileSync(proposalFile(rt), JSON.stringify(legacyFile(rt)));
+  const first = rt.proposals.pending();
+  assert.equal(first?.proposal_id, "legacy-1");
+  assert.equal(first?.created_at, "2026-11-20T10:00:00.000Z");
+  assert.deepEqual(first?.items.map((i) => [i.item_id, i.status]), [["i1", "pending"]]);
+  assert.deepEqual(first?.diff, [{ path: "clients[laptop].projects[api].mode", before: '"read_only"', after: '"read_write"' }]);
+  const migrated = JSON.parse(readFileSync(proposalFile(rt), "utf8"));
+  assert.deepEqual(Object.keys(migrated).sort(), ["base", "created_at", "items", "proposal_id"], "the file is now the itemized format");
+  assert.deepEqual(rt.proposals.pending(), first, "a second read is idempotent");
+  assert.equal(readFileSync(rt.file, "utf8"), config, "the active config is byte-for-byte unchanged");
+  assert.equal(sync.n, 0, "migration syncs nothing");
+  assert.equal(rt.proposals.unusable(), false);
+  await rt.close();
+});
+
+test("legacy proposal: after migration the slot stays closed and the item is decided like any other", async () => {
+  const rt = await startRuntime();
+  writeFileSync(proposalFile(rt), JSON.stringify(legacyFile(rt)));
+  assert.deepEqual(rt.proposals.propose(edit(rt, "read_only")), { status: "already_pending", proposal_id: "legacy-1" });
+  assert.equal(rt.proposals.approveItem("legacy-1", "i1").status, "approved");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_write");
+  await rt.close();
+});
+
+test("legacy proposal: a stale legacy base is still stale after migration", async () => {
+  const rt = await startRuntime();
+  writeFileSync(proposalFile(rt), JSON.stringify(legacyFile(rt)));
+  rt.config.applyEdit({ clients: rt.config.editableView().clients.map(plain).map((c) => ({ ...c, display_name: "edited by a human" })) });
+  assert.equal(rt.proposals.approve("legacy-1").status, "stale");
+  assert.equal(rt.proposals.pending()?.proposal_id, "legacy-1", "still pending, not lost");
+  await rt.close();
+});
+
+test("legacy proposal: a malformed or unmigratable previous-format file is an explicit unusable state that keeps the slot closed and is never rewritten", async () => {
+  const rt = await startRuntime();
+  const cases: [string, Record<string, unknown>][] = [
+    ["secret in the edit", legacyFile(rt, { edit: { ...edit(rt), mcp_bearer: "attacker-bearer-0123456789" } })],
+    ["unknown top-level field", legacyFile(rt, { surprise: 1 })],
+    ["edit changes nothing", legacyFile(rt, { edit: { clients: rt.config.editableView().clients.map(plain) } })],
+    ["bad time", legacyFile(rt, { created_at: "yesterday" })],
+  ];
+  for (const [name, file] of cases) {
+    const text = JSON.stringify(file);
+    writeFileSync(proposalFile(rt), text);
+    assert.equal(rt.proposals.pending(), null, name);
+    assert.equal(rt.proposals.unusable(), true, name);
+    assert.equal(rt.proposals.propose(edit(rt)).status, "invalid", name);
+    assert.equal(readFileSync(proposalFile(rt), "utf8"), text, `${name}: the file is left as found`);
+  }
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only");
+  await rt.close();
+});
+
+test("no proposal file at all is plain absence, not an unusable state", async () => {
+  const rt = await startRuntime();
+  assert.equal(rt.proposals.unusable(), false);
+  assert.equal(rt.proposals.pending(), null);
+  await rt.close();
 });

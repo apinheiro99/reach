@@ -6,7 +6,7 @@
 // validated revision, lexically validated pathspecs after `--`, and bounded integers. Path policy and redaction
 // are the shared owners' (path-policy, secret-policy); nothing is duplicated here.
 import { execFile } from "node:child_process";
-import { buildPathPolicy, FsError, HOST_PLATFORM, normalizeRelativePath, redactText, type PathPlatform, type PathPolicy } from "../../../shared/src/filesystem/index.ts";
+import { buildPathPolicy, FsError, HOST_PLATFORM, normalizeRelativePath, redactText, type PathPlatform, type PathPolicy } from "@reach-mcp/shared/filesystem";
 
 const REV_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._/~^@{}:-]{0,99}$/;
 /** maxBuffer is a multiple of the returned ceiling, so overflow can be told apart from routine output. */
@@ -28,6 +28,7 @@ export type GitInspectorOptions = {
   limits?: Partial<GitLimits>;
   /** Additive to the shared built-in deny list. */
   extraDenyGlobs?: string[];
+  extraAllowGlobs?: string[];
   platform?: PathPlatform;
 };
 
@@ -53,7 +54,7 @@ export class GitInspector {
     for (const [key, value] of Object.entries(this.limits)) {
       if (!Number.isInteger(value) || value < 1) throw new FsError("INVALID_ARGUMENT", `git limit ${key} must be a positive integer`);
     }
-    this.policy = buildPathPolicy(options.extraDenyGlobs);
+    this.policy = buildPathPolicy(options.extraDenyGlobs, options.extraAllowGlobs);
   }
 
   /** Rejects anything that is not a plain revision: no leading `-`, no whitespace; `..` only as a simple range. */
@@ -98,9 +99,12 @@ export class GitInspector {
       GIT_EXTERNAL_DIFF: "",
       LC_ALL: "C",
     };
+    // The service account need not own the project: trust exactly this configured root, for this call only. Global
+    // and system config stay disabled, so the command line is the only protected scope. Git expects forward slashes.
+    const trustRoot = ["-c", `safe.directory=${this.root.replaceAll("\\", "/")}`];
     const max = this.limits.maxGitOutputBytes;
     return new Promise((resolve, reject) => {
-      execFile("git", ["--no-pager", "-C", this.root, ...SAFE_CONFIG, ...args], { env, timeout: this.limits.gitTimeoutMs, maxBuffer: max * BUFFER_FACTOR, encoding: "utf8" }, (err, stdout, stderr) => {
+      execFile("git", ["--no-pager", "-C", this.root, ...trustRoot, ...SAFE_CONFIG, ...args], { env, timeout: this.limits.gitTimeoutMs, maxBuffer: max * BUFFER_FACTOR, encoding: "utf8" }, (err, stdout, stderr) => {
         const overflow = (err as NodeJS.ErrnoException | null)?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
         if (err && !overflow) {
           // Only a fixed message or git's first stderr line with the root path masked; no raw stderr, no stack.
