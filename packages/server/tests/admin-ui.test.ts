@@ -424,3 +424,9 @@ test("Clients Retire asks for an explicit confirmation naming the client id befo
   assert.match(text, /Retire client box-1 \(Box\)\?.*cannot be restored.*Pending/);
   assert.match(uiSource["clients.ts"] as string, /if \(confirm\(retireWarning\(c\)\)\) act\(base \+ "\/retire"/);
 });
+
+test("the served page script parses: a syntax error in any view would blank the whole Admin", () => {
+  const script = /<script>([\s\S]*)<\/script>/.exec(renderAdminPage())?.[1];
+  assert.ok(script);
+  assert.doesNotThrow(() => new Function(script));
+});

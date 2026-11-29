@@ -132,27 +132,49 @@ test("all six screens are real: no placeholder remains, one poller owner, and th
   assert.match(ui("overview.ts").split("\n").slice(0, 3).join(" "), /\/admin\/api\/state and \/admin\/api\/clients/);
 });
 
-const accessRules = new Function(`${ACCESS_RULES_JS}; return { rulesOf, policyOf };`)() as {
-  rulesOf: (p: object) => { defaultMode: string; rules: { path: string; perm: string }[] };
-  policyOf: (p: object, name: string, root: string, defaultMode: string, rules: { path: string; perm: string }[]) => object;
+type Capabilities = { read: boolean; write: boolean; execute: boolean };
+type Draft = { capabilities: Capabilities; restricted: boolean; rules: { path: string; perm: string }[] };
+const accessRules = new Function(`${ACCESS_RULES_JS}; return { rulesOf, policyOf, setCapability, newPolicy, grantedOf };`)() as {
+  rulesOf: (p: object) => Draft;
+  policyOf: (p: object, name: string, root: string, draft: Draft) => Record<string, unknown>;
+  setCapability: (draft: Draft, name: keyof Capabilities, on: boolean) => void;
+  newPolicy: () => object;
+  grantedOf: (p: object) => string[];
 };
 const policyBase = { project_id: "scope", physical_root: "/scope" };
 
-test("access rules: read-only, full write and restricted write each map to one canonical policy and back without loss", () => {
-  const { rulesOf, policyOf } = accessRules;
-  assert.deepEqual(policyOf(policyBase, "scope", "/scope", "read_only", []), { ...policyBase, capabilities: { read: true, write: false, execute: false } }, "read-only has no allowlist");
-  assert.deepEqual(policyOf(policyBase, "scope", "/scope", "read_write", []), { ...policyBase, capabilities: { read: true, write: true, execute: false } }, "full write has no writable_globs");
-  const restricted = policyOf(policyBase, "scope", "/scope", "read_only", [{ path: "temp/**", perm: "write" }, { path: ".gitlab-ci.yml", perm: "write" }, { path: "*.key", perm: "deny" }]);
-  assert.deepEqual(restricted, { ...policyBase, capabilities: { read: true, write: true, execute: false }, writable_globs: ["temp/**", ".gitlab-ci.yml"], deny_globs: ["*.key"] });
-  assert.deepEqual(rulesOf(restricted), { defaultMode: "read_only", rules: [{ path: "temp/**", perm: "write" }, { path: ".gitlab-ci.yml", perm: "write" }, { path: "*.key", perm: "deny" }] });
-  assert.equal(rulesOf({ ...policyBase, capabilities: { read: true, write: true, execute: false } }).defaultMode, "read_write");
+test("access rules: every capability combination, path rules and limits round-trip without loss", () => {
+  const { rulesOf, policyOf, grantedOf } = accessRules;
+  for (let bits = 0; bits < 8; bits++) {
+    const capabilities = { read: !!(bits & 1), write: !!(bits & 2), execute: !!(bits & 4) };
+    const stored = { ...policyBase, capabilities, ...(capabilities.write ? { writable_globs: ["temp/**"] } : {}), deny_globs: ["*.key"], allow_globs: [".env"], limits: { maxReadLines: 10 } };
+    assert.deepEqual(policyOf(stored, "scope", "/scope", rulesOf(stored)), stored);
+  }
+  assert.deepEqual(grantedOf({ capabilities: { read: false, write: true, execute: true }, writable_globs: ["a"] }), ["Write (listed paths)", "Execute"]);
 });
 
-test("access rules: blank and duplicate paths are dropped, write rules are redundant under full write, and limits survive an edit", () => {
-  const { policyOf } = accessRules;
-  const withLimits = { ...policyBase, capabilities: { read: true, write: false, execute: false }, limits: { maxReadLines: 10 } };
-  const out = policyOf(withLimits, " scope ", " /scope ", "read_write", [{ path: " ", perm: "deny" }, { path: "a/**", perm: "write" }, { path: "x", perm: "deny" }, { path: "x", perm: "deny" }]);
-  assert.deepEqual(out, { ...policyBase, capabilities: { read: true, write: true, execute: false }, limits: { maxReadLines: 10 }, deny_globs: ["x"] });
+test("access rules: each switch changes only its capability; Write off drops the writable paths and never revives them", () => {
+  const { rulesOf, policyOf, setCapability, newPolicy } = accessRules;
+  assert.deepEqual(newPolicy(), { project_id: "", physical_root: "", capabilities: { read: true, write: false, execute: false } });
+  const stored = { ...policyBase, capabilities: { read: true, write: true, execute: false }, writable_globs: ["temp/**"], deny_globs: ["*.key"] };
+  const draft = rulesOf(stored);
+  setCapability(draft, "read", false);
+  setCapability(draft, "execute", true);
+  assert.deepEqual(policyOf(stored, "scope", "/scope", draft), { ...stored, capabilities: { read: false, write: true, execute: true } });
+  setCapability(draft, "write", false);
+  const off = { ...policyBase, capabilities: { read: false, write: false, execute: true }, deny_globs: ["*.key"] };
+  assert.deepEqual(policyOf(stored, "scope", "/scope", draft), off);
+  setCapability(draft, "write", true);
+  assert.deepEqual(policyOf(stored, "scope", "/scope", draft), { ...off, capabilities: { read: false, write: true, execute: true } });
+  assert.deepEqual(stored.capabilities, { read: true, write: true, execute: false }, "the draft never edits the stored policy");
+});
+
+test("access rules: removing the last writable path keeps writing closed; blank and duplicate paths are dropped", () => {
+  const { rulesOf, policyOf } = accessRules;
+  const stored = { ...policyBase, capabilities: { read: true, write: true, execute: false }, writable_globs: ["temp/**"] };
+  const draft = rulesOf(stored);
+  draft.rules = [{ path: " ", perm: "deny" }, { path: "x", perm: "deny" }, { path: "x", perm: "deny" }];
+  assert.deepEqual(policyOf(stored, " scope ", " /scope ", draft), { ...stored, writable_globs: [], deny_globs: ["x"] });
 });
 
 test("Projects drawer: right-side panel with project configuration, access rules, explanation and an explicit Save changes / Cancel draft, and the row action is not a new-project plus", () => {
