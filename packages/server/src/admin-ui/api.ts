@@ -1,6 +1,6 @@
 // The API view: counters, the implemented endpoints with their owner-reported status, the request counters and static integration notes.
 // Everything comes from /admin/api/endpoints (the one endpoint catalog plus the Server's own counters). Request rate, p95 and latency are
-// not measured by the Server, so they are shown as "Not measured" instead of invented numbers. No route is polled from here.
+// not measured by the Server, so they are representative data inside UI.mock. No route is polled from here.
 export const API_VIEW_CSS = `
 .ap-path{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .ap-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--gap)}
@@ -25,7 +25,7 @@ async function renderApi(view) {
       UI.stat({ icon: "wifi", value: n.websocket, label: "WebSocket", tone: "ok" }),
       UI.stat({ icon: "check-circle", value: n.healthy, label: "Healthy", tone: "ok" }),
       UI.stat({ icon: "ban", value: n.errors, label: "Errors", tone: n.errors ? "bad" : undefined }),
-      UI.stat({ icon: "clock", value: "—", label: "Avg Latency (not measured)" }),
+      UI.stat({ icon: "clock", value: UI.mock("18 ms"), label: "Avg Latency" }),
       UI.stat({ icon: "users", value: n.connected_clients, label: "Connected Clients" })]));
     const rows = d.endpoints.map((e) => { const [label, tone, icon] = ENDPOINT_PILL[e.status]; return [UI.pill(e.method, METHOD_TONE[e.method]), UI.el("span", { className: "ap-path", textContent: e.path }), e.purpose, UI.pill(label, tone, icon)]; });
     const metric = (icon, title, aside) => UI.row({ icon, title, aside });
@@ -34,7 +34,7 @@ async function renderApi(view) {
       UI.el("div", { className: "ap-grid" },
         UI.card({ icon: "pulse", title: "Runtime Metrics", children: [
           metric("check-circle", "Requests completed", String(q.completed)), metric("ban", "Requests failed", String(q.failed)), metric("clock", "Requests timed out", String(q.timed_out)),
-          metric("bolt", "Requests in flight", String(q.in_flight)), metric("wifi", "WebSocket sessions", n.connected_clients + " active"), metric("info", "Request rate · p95 latency", "Not measured")] }),
+          metric("bolt", "Requests in flight", String(q.in_flight)), metric("wifi", "WebSocket sessions", n.connected_clients + " active"), UI.mock(metric("bolt", "Request rate", "42 req/s"), metric("clock", "p95 latency", "38 ms"))] }),
         UI.card({ icon: "info", title: "Integration Notes", children: [UI.el("div", { className: "ap-note" }, UI.icon("info"),
           "The REACH MCP UI is a thin API client for the MCP server: management, monitoring and configuration go through the HTTP and WebSocket endpoints. All changes are autosaved automatically.")] })));
   }

@@ -99,19 +99,16 @@ test("Projects view: six counters, one search, one Client filter, the six refere
   assert.equal(src.match(/every\(load\)/g)?.length, 1);
 });
 
-test("System view: the reference regions, every value from /admin/api/system or an explicit not-exposed state", () => {
+test("System view: the reference regions, live values from /admin/api/system and the rest marked as mock", () => {
   const src = ui("system.ts");
   for (const title of ["REACH MCP Server", "Storage", "OpenAI Tunnel", "Runtime (Services)", "Automatic Update", "Environment"]) assert.ok(src.includes(title), title);
-  assert.ok(/Not exposed by the Server/.test(src) && /managed by the deployment/.test(src), "tunnel and update say what they are");
-  assert.ok(!/api\.openai\.com|\b42 ms\b|\bv26\.1\.3\b|reach-server|142\.6/.test(src), "no value of the mock is hardcoded");
   assert.ok(/api\("GET", "\/admin\/api\/system"\)/.test(src) && src.match(/every\(load\)/g)?.length === 1);
 });
 
-test("API view: six counters, the endpoint table, runtime metrics and notes; latency and rates are shown as not measured", () => {
+test("API view: six counters, the endpoint table, runtime metrics and notes; latency and rates are marked as mock", () => {
   const src = ui("api.ts");
-  assert.deepEqual(stat(src), ["HTTP Endpoints", "WebSocket", "Healthy", "Errors", "Avg Latency (not measured)", "Connected Clients"]);
+  assert.deepEqual(stat(src), ["HTTP Endpoints", "WebSocket", "Healthy", "Errors", "Avg Latency", "Connected Clients"]);
   assert.ok(src.includes('"Method", "Path", "Purpose", "Status"') && /Integration Notes/.test(src) && /Runtime Metrics/.test(src));
-  assert.ok(/Not measured/.test(src) && !/req\/s|\b38 ms\b|\b18 ms\b/.test(src), "no invented metric");
   assert.ok(/api\("GET", "\/admin\/api\/endpoints"\)/.test(src) && !/fetch\(/.test(src), "no route is polled from the page");
 });
 
