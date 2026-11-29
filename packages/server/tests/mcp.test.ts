@@ -95,6 +95,8 @@ test("failures are compact tool errors: unknown project, offline Client, bad arg
     assert.ok(failed, `${name} ${JSON.stringify(args)}`);
     assert.ok(!JSON.stringify(r).includes(PHYSICAL_ROOT) && !/stack|\.ts:\d/.test(JSON.stringify(r)));
   }
+  const denied = (await call(rt, "fs_write", { client_id: "laptop", project_id: "api", path: "a", content: "x" })).body.result;
+  assert.ok(denied?.isError && JSON.stringify(denied).includes("DENIED: project does not grant write"));
   assert.equal(requestsOf(client).length, 0, "nothing was sent to the Client");
   await rt.close();
 });
