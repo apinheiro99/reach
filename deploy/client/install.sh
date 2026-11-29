@@ -178,10 +178,11 @@ if [ "$system" = 1 ] || [ "$(id -u)" = 0 ]; then
     as_run_user() { (cd / && "$setpriv_bin" --reuid=65534 --regid=65534 --clear-groups "$@" >/dev/null 2>&1); }
   fi
   as_run_user sh -c '"$1" -v' sh "$node_bin" || die "the service user $run_user cannot run $node_bin (a parent directory is probably not traversable, for example a Node inside a private home): install a system Node such as /usr/local/bin/node, put it first on PATH and run again. Nothing was changed."
-  # A root inside the state directory is REACH's own and is handed to the account below.
+  # A root inside the state directory is REACH's own and is handed to the account below. --test-no-system installs no runtime identity, so
+  # there is no account whose access to the root could be proved.
   case "$root/" in
     "$state_dir"/*) ;;
-    *) [ ! -d "$root" ] || as_run_user sh -c 'cd "$1" && ls . >/dev/null' sh "$root" || die "the service user $run_user cannot enter and list the root $root: grant that account access or choose another --run-as-user. Nothing was changed." ;;
+    *) [ "$system" = 0 ] || [ ! -d "$root" ] || as_run_user sh -c 'cd "$1" && ls . >/dev/null' sh "$root" || die "the service user $run_user cannot enter and list the root $root: grant that account access or choose another --run-as-user. Nothing was changed." ;;
   esac
 fi
 
