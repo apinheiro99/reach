@@ -129,7 +129,7 @@ type Frame = { kind: string; nonce?: string; compatible?: boolean; error?: { cod
 async function handshake(options: { trust: boolean; status?: "enabled" | "disabled" }) {
   const dir = tmp();
   const file = path.join(dir, "config.json");
-  writeFileSync(file, JSON.stringify({ mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"), clients: [{ client_id: "laptop", enabled: options.status !== "disabled", public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", mode: "read_write" }] }] }));
+  writeFileSync(file, JSON.stringify({ mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"), clients: [{ client_id: "laptop", enabled: options.status !== "disabled", public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: false } }] }] }));
   const config = new ServerConfigStore(file);
   config.loadInitial();
   const trust = new ServerTrustStore(path.join(dir, "server-trust.json"));

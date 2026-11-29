@@ -22,7 +22,7 @@ const lib = new Function(`${ACCESS_RULES_JS}; return { rulesOf, policyOf, isBroa
 const base = { project_id: "scope", physical_root: "/scope" };
 
 test("allow rules: explicit allow_globs are shown as Allow rules and an unrelated edit keeps them unchanged", () => {
-  const stored = { ...base, mode: "read_write", writable_globs: ["temp/**"], deny_globs: ["*.key"], allow_globs: [".env"] };
+  const stored = { ...base, capabilities: { read: true, write: true, execute: false }, writable_globs: ["temp/**"], deny_globs: ["*.key"], allow_globs: [".env"] };
   const { defaultMode, rules } = lib.rulesOf(stored);
   assert.deepEqual(rules.filter((r) => r.perm === "allow"), [{ path: ".env", perm: "allow" }]);
   assert.deepEqual(lib.policyOf(stored, "scope", "/scope", defaultMode, rules), stored, "round trip without loss");
@@ -30,7 +30,7 @@ test("allow rules: explicit allow_globs are shown as Allow rules and an unrelate
 });
 
 test("allow rules: add and remove an Allow rule; blank and duplicate paths are dropped and the browser applies no precedence", () => {
-  const p = { ...base, mode: "read_only" };
+  const p = { ...base, capabilities: { read: true, write: false, execute: false } };
   const added = lib.policyOf(p, "scope", "/scope", "read_only", [{ path: " .env ", perm: "allow" }, { path: ".env", perm: "allow" }, { path: " ", perm: "allow" }]);
   assert.deepEqual(added, { ...p, allow_globs: [".env"] });
   assert.deepEqual(lib.policyOf(added, "scope", "/scope", "read_only", []), p, "removing the rule removes the field");
@@ -95,7 +95,7 @@ async function start() {
 test("API: allow_globs round-trips through the config endpoint, and the Clients list carries machine_uuid and client_build", async () => {
   const rt = await start();
   const key = newIdentity();
-  const project = { project_id: "web", physical_root: "/srv/web", mode: "read_only", allow_globs: [".env"], deny_globs: ["*.key"] };
+  const project = { project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: false, execute: false }, allow_globs: [".env"], deny_globs: ["*.key"] };
   assert.equal((await rt.put({ mcp_bearer: "mcp-bearer-" + "Vt29Qw71", clients: [{ client_id: "laptop", display_name: "Work laptop", enabled: false, projects: [project] }] })).status, 200);
   const view = await rt.get("/admin/api/config");
   assert.deepEqual(view.clients[0].projects[0], project, "the view returns allow_globs");

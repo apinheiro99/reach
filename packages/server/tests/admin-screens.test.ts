@@ -33,16 +33,16 @@ test("Projects: the config view carries policies and status facts but never a ke
   const rt = await start();
   const key = newIdentity();
   const put = (body: unknown) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  assert.equal((await put({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "/srv/web", mode: "read_only" }] }] })).status, 200);
+  assert.equal((await put({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: false, execute: false } }] }] })).status, 200);
   rt.config.registerPendingClient("newbox", key.publicKey);
   const view = JSON.stringify(await rt.get("/admin/api/config"));
   assert.ok(!view.includes(key.publicKey) && !view.includes(BEARER), "no key or bearer in the Projects data");
   assert.ok(view.includes('"pending":true'), "a pending Client reads as pending");
-  const edit = await put({ clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "/srv/web2", mode: "read_write" }] }, { client_id: "newbox", enabled: false, projects: [] }] });
+  const edit = await put({ clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "/srv/web2", capabilities: { read: true, write: true, execute: false } }] }, { client_id: "newbox", enabled: false, projects: [] }] });
   assert.equal(edit.status, 200);
   assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.physical_root, "/srv/web2");
   assert.equal(rt.config.admissionOf("newbox")?.status, "pending", "an edit never promotes a pending Client");
-  assert.equal((await put({ clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "relative", mode: "read_only" }] }, { client_id: "newbox", enabled: false, projects: [] }] })).status, 422, "the Server refuses an invalid root");
+  assert.equal((await put({ clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "relative", capabilities: { read: true, write: false, execute: false } }] }, { client_id: "newbox", enabled: false, projects: [] }] })).status, 422, "the Server refuses an invalid root");
   assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.physical_root, "/srv/web2", "and keeps the last good value");
   await rt.close();
 });
@@ -140,19 +140,19 @@ const policyBase = { project_id: "scope", physical_root: "/scope" };
 
 test("access rules: read-only, full write and restricted write each map to one canonical policy and back without loss", () => {
   const { rulesOf, policyOf } = accessRules;
-  assert.deepEqual(policyOf(policyBase, "scope", "/scope", "read_only", []), { ...policyBase, mode: "read_only" }, "read-only has no allowlist");
-  assert.deepEqual(policyOf(policyBase, "scope", "/scope", "read_write", []), { ...policyBase, mode: "read_write" }, "full write has no writable_globs");
+  assert.deepEqual(policyOf(policyBase, "scope", "/scope", "read_only", []), { ...policyBase, capabilities: { read: true, write: false, execute: false } }, "read-only has no allowlist");
+  assert.deepEqual(policyOf(policyBase, "scope", "/scope", "read_write", []), { ...policyBase, capabilities: { read: true, write: true, execute: false } }, "full write has no writable_globs");
   const restricted = policyOf(policyBase, "scope", "/scope", "read_only", [{ path: "temp/**", perm: "write" }, { path: ".gitlab-ci.yml", perm: "write" }, { path: "*.key", perm: "deny" }]);
-  assert.deepEqual(restricted, { ...policyBase, mode: "read_write", writable_globs: ["temp/**", ".gitlab-ci.yml"], deny_globs: ["*.key"] });
+  assert.deepEqual(restricted, { ...policyBase, capabilities: { read: true, write: true, execute: false }, writable_globs: ["temp/**", ".gitlab-ci.yml"], deny_globs: ["*.key"] });
   assert.deepEqual(rulesOf(restricted), { defaultMode: "read_only", rules: [{ path: "temp/**", perm: "write" }, { path: ".gitlab-ci.yml", perm: "write" }, { path: "*.key", perm: "deny" }] });
-  assert.equal(rulesOf({ ...policyBase, mode: "read_write" }).defaultMode, "read_write");
+  assert.equal(rulesOf({ ...policyBase, capabilities: { read: true, write: true, execute: false } }).defaultMode, "read_write");
 });
 
 test("access rules: blank and duplicate paths are dropped, write rules are redundant under full write, and limits survive an edit", () => {
   const { policyOf } = accessRules;
-  const withLimits = { ...policyBase, mode: "read_only", limits: { maxReadLines: 10 } };
+  const withLimits = { ...policyBase, capabilities: { read: true, write: false, execute: false }, limits: { maxReadLines: 10 } };
   const out = policyOf(withLimits, " scope ", " /scope ", "read_write", [{ path: " ", perm: "deny" }, { path: "a/**", perm: "write" }, { path: "x", perm: "deny" }, { path: "x", perm: "deny" }]);
-  assert.deepEqual(out, { ...policyBase, mode: "read_write", limits: { maxReadLines: 10 }, deny_globs: ["x"] });
+  assert.deepEqual(out, { ...policyBase, capabilities: { read: true, write: true, execute: false }, limits: { maxReadLines: 10 }, deny_globs: ["x"] });
 });
 
 test("Projects drawer: right-side panel with project configuration, access rules, explanation and an explicit Save changes / Cancel draft, and the row action is not a new-project plus", () => {
@@ -181,7 +181,7 @@ test("Admin serialization: no UI-local root syntax decides membership, so POSIX,
   assert.ok(/const sendable = \(p\) => !p\._draft \|\| filledProject\(p\)/.test(src) && /projects\.filter\(sendable\)/.test(src), "only a brand-new empty draft is held back; a persisted project is always sent");
   const rt = await start();
   const put = (body: unknown) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const project = (project_id: string, physical_root: string) => ({ project_id, physical_root, mode: "read_only" });
+  const project = (project_id: string, physical_root: string) => ({ project_id, physical_root, capabilities: { read: true, write: false, execute: false } });
   const roots = [["posix", "/srv/web"], ["whole", "/"], ["drive", "C:\\"], ["path", "C:\\work\\api"], ["unc", "\\\\host\\share"]] as const;
   assert.equal((await put({ mcp_bearer: BEARER, clients: [{ client_id: "box", enabled: false, projects: roots.map(([id, root]) => project(id, root)) }] })).status, 200);
   assert.deepEqual(rt.config.snapshot().clients[0]?.projects.map((p) => p.physical_root), roots.map(([, root]) => root), "every valid root form is kept");

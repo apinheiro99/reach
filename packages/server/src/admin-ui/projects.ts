@@ -10,18 +10,21 @@ export const PROJECTS_CSS = `
 `;
 
 // The pure mapping between the one canonical policy object and the drawer's rule list. No second policy model: a rule is a
-// view of writable_globs (Read / Write) or deny_globs (Deny); the default mode plus the write rules derive mode.
+// view of writable_globs (Read / Write) or deny_globs (Deny); the default mode plus the write rules derive the Write
+// capability. The mode shown by this screen is only a view of that capability; Read and Execute are carried unchanged.
 export const ACCESS_RULES_JS = `
 const rulesOf = (p) => ({
-  defaultMode: p.mode === "read_write" && p.writable_globs === undefined ? "read_write" : "read_only",
+  defaultMode: p.capabilities.write && p.writable_globs === undefined ? "read_write" : "read_only",
   rules: [...(p.writable_globs || []).map((path) => ({ path, perm: "write" })), ...(p.deny_globs || []).map((path) => ({ path, perm: "deny" })), ...(p.allow_globs || []).map((path) => ({ path, perm: "allow" }))],
 });
+const withWrite = (p, write) => ({ ...(p.capabilities || { read: true, execute: false }), write });
+const modeOf = (p) => (p.capabilities.write ? "read_write" : "read_only");
 const globsOf = (rules, perm) => [...new Set(rules.filter((r) => r.perm === perm).map((r) => r.path.trim()).filter(Boolean))];
 const policyOf = (p, name, root, defaultMode, rules) => {
-  const { mode, writable_globs, deny_globs, allow_globs, ...rest } = p;
+  const { writable_globs, deny_globs, allow_globs, ...rest } = p;
   const writes = globsOf(rules, "write"), denies = globsOf(rules, "deny"), allows = globsOf(rules, "allow");
   return { ...rest, project_id: name.trim(), physical_root: root.trim(),
-    mode: defaultMode === "read_write" || writes.length ? "read_write" : "read_only",
+    capabilities: withWrite(p, defaultMode === "read_write" || writes.length > 0),
     ...(defaultMode !== "read_write" && writes.length ? { writable_globs: writes } : {}),
     ...(denies.length ? { deny_globs: denies } : {}),
     ...(allows.length ? { allow_globs: allows } : {}) };
@@ -97,7 +100,7 @@ async function renderProjects(view) {
     await load(true);
   }
 
-  const newProject = (c) => { c.projects.push({ project_id: "", physical_root: "", mode: "read_only", _draft: true }); drawTable(); };
+  const newProject = (c) => { c.projects.push({ project_id: "", physical_root: "", capabilities: withWrite({}, false), _draft: true }); drawTable(); };
   const host = UI.el("div", {});
   document.body.append(host);
 
@@ -166,7 +169,7 @@ async function renderProjects(view) {
     const rootInput = UI.input({ kind: "path", value: p.physical_root, placeholder: "/absolute/path/on/the/client", onInput: (v) => { p.physical_root = v.trim(); change(); } });
     rootInput.dataset.root = "1";
     const root = UI.el("div", { className: "pj-root" }, UI.icon("folder"), rootInput);
-    const mode = UI.select(MODES, p.mode, (v) => { p.mode = v; if (v === "read_only") delete p.writable_globs; change(); });
+    const mode = UI.select(MODES, modeOf(p), (v) => { p.capabilities = withWrite(p, v === "read_write"); if (v === "read_only") delete p.writable_globs; change(); });
     return {
       tone: status === "pending" ? "warn" : undefined,
       cells: [who, id, root, mode, access, UI.el("div", { className: "pj-actions" }, UI.iconButton("shield", "Edit access and permissions", () => openAccess(c, p)), UI.iconButton("trash", "Remove this project", () => removeProject(c, p)))],
@@ -180,7 +183,7 @@ async function renderProjects(view) {
       UI.stat({ icon: "box", value: all.length, label: "Projects" }),
       UI.stat({ icon: "users", value: ui.data.clients.filter((c) => c.projects.length).length, label: "Mapped Clients" }),
       UI.stat({ icon: "database", value: new Set(all.map(({ p }) => p.physical_root)).size, label: "Roots", tone: "accent" }),
-      UI.stat({ icon: "shield", value: all.filter(({ p }) => p.mode === "read_write").length, label: "Read / Write", tone: "accent" }),
+      UI.stat({ icon: "shield", value: all.filter(({ p }) => p.capabilities.write).length, label: "Read / Write", tone: "accent" }),
       UI.stat({ icon: "check-circle", value: of("enabled"), label: "Active", tone: "ok" }),
       UI.stat({ icon: "clock", value: of("pending"), label: "Pending Review", tone: "warn" })]));
   }

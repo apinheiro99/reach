@@ -21,8 +21,8 @@ export async function startRuntime(extra: Partial<ConnectionOptions> = {}) {
     JSON.stringify({
       mcp_bearer_sha256: hashCredential(MCP_MARKER),
       clients: [
-        { client_id: "laptop", display_name: "Work laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: PHYSICAL_ROOT, mode: "read_write" }, { project_id: "api", physical_root: "/srv/api", mode: "read_only" }] },
-        { client_id: "idle", enabled: true, public_key: IDLE.publicKey, projects: [{ project_id: "p", physical_root: "/srv/p", mode: "read_only" }] },
+        { client_id: "laptop", display_name: "Work laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: PHYSICAL_ROOT, capabilities: { read: true, write: true, execute: false } }, { project_id: "api", physical_root: "/srv/api", capabilities: { read: true, write: false, execute: false } }] },
+        { client_id: "idle", enabled: true, public_key: IDLE.publicKey, projects: [{ project_id: "p", physical_root: "/srv/p", capabilities: { read: true, write: false, execute: false } }] },
       ],
     }),
   );
