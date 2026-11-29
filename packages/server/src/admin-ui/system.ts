@@ -1,6 +1,6 @@
 // The System view: the Server identity card, storage, tunnel, runtime services, update and environment cards, built from /admin/api/system.
-// Only what the Server can truthfully know is shown. The tunnel and the update machinery belong to the deployment, so those cards say so
-// instead of showing invented values; host inventory the Server cannot read is not drawn at all.
+// The tunnel and the update machinery belong to the deployment, so those cards hold representative data inside UI.mock until an owner API
+// exists; host inventory the Server cannot read is not drawn at all.
 export const SYSTEM_CSS = `
 .sy-top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--gap)}
 .sy-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--gap)}
@@ -75,11 +75,18 @@ async function renderSystem(view) {
       ? d.storage.map((x) => { const used = x.total_bytes - x.free_bytes, pct = x.total_bytes ? (used / x.total_bytes) * 100 : 0;
           return UI.el("div", { className: "stack" }, UI.row({ icon: "database", title: x.name, detail: x.path, aside: formatBytes(used) + " / " + formatBytes(x.total_bytes) + " (" + pct.toFixed(1) + "%)" }), UI.meter(pct, pct > 90 ? "bad" : pct > 75 ? "warn" : undefined)); })
       : [UI.unavailable("No storage directory is configured")] });
-    const tunnel = UI.card({ icon: "tunnel", title: "OpenAI Tunnel", subtitle: "Connection to OpenAI (ChatGPT / Assistants)", children: [UI.unavailable("Not exposed by the Server: the tunnel runs as a separate deployment container")] });
+    const tunnel = UI.card({ icon: "tunnel", title: "OpenAI Tunnel", subtitle: "Connection to OpenAI (ChatGPT / Assistants)", children: [UI.mock(
+      UI.row({ icon: "check-circle", title: "Status", aside: "Connected · Healthy" }),
+      UI.row({ icon: "tunnel", title: "Endpoint", aside: "api.openai.com" }),
+      UI.row({ icon: "pulse", title: "Latency", aside: "42 ms" }),
+      UI.row({ icon: "clock", title: "Last check", aside: "18s ago" }))] });
     const services = UI.card({ icon: "pulse", title: "Runtime (Services)", subtitle: "Health of the core server services", children: [
       UI.row({ icon: "code", tone: d.services.http ? "ok" : "warn", title: "API (HTTP)", aside: d.services.http ? UI.pill("Healthy", "ok", "check") : UI.pill("Degraded", "warn") }),
       UI.row({ icon: "wifi", tone: d.services.websocket ? "ok" : "warn", title: "WebSocket (Clients)", aside: d.services.websocket ? UI.pill(d.services.connected_clients + " connected", "ok", "check") : UI.pill("Not active", "warn") })] });
-    const update = UI.card({ icon: "refresh", title: "Automatic Update", subtitle: "Automatic server updates and version management", children: [UI.unavailable("Not implemented in the Server: updates are managed by the deployment")] });
+    const update = UI.card({ icon: "refresh", title: "Automatic Update", subtitle: "Automatic server updates and version management", children: [UI.mock(
+      UI.row({ icon: "layers", title: "Channel", aside: "stable" }),
+      UI.row({ icon: "box", title: "Current version", aside: "v0.1.0" }),
+      UI.row({ icon: "check-circle", title: "Status", aside: "Server updated" }))] });
     const env = d.environment;
     const environment = UI.card({ icon: "info", title: "Environment", children: [UI.el("div", { className: "sy-env" },
       UI.row({ icon: "code", title: "Node.js", aside: env.node }), UI.row({ icon: "server", title: "Platform", aside: env.platform }),

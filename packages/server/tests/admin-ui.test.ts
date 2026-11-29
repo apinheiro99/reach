@@ -11,7 +11,7 @@ import path from "node:path";
 import { ClientConnectionRegistry, createAdminHandler, ProposalStore, ServerConfigStore } from "../src/index.ts";
 import { renderAdminPage } from "../src/admin-page.ts";
 import { NAV_ITEMS } from "../src/admin-ui/nav.ts";
-import { REDRAW_JS } from "../src/admin-ui/components.ts";
+import { COMPONENT_JS, REDRAW_JS } from "../src/admin-ui/components.ts";
 import { CLIENTS_JS } from "../src/admin-ui/clients.ts";
 import { watchSources } from "../src/admin-ui/dev-reload.ts";
 
@@ -118,11 +118,15 @@ test("background: the constellation covers the whole viewport height, not just t
   assert.ok(share(450, 601) >= 0.15, "lower quarter has nodes");
 });
 
-test("Overview shows only API facts: what the Server does not expose is an explicit unavailable state", () => {
+test("missing telemetry: exactly the seven ledger values are shared, muted, marked MOCK data; everything else stays Server-owned", () => {
+  const placements = Object.fromEntries(Object.entries(uiSource).map(([f, text]) => [f, text.match(/UI\.mock\(/g)?.length ?? 0]).filter(([, n]) => n));
+  assert.deepEqual(placements, { "api.ts": 2, "overview.ts": 3, "system.ts": 2 });
+  const owner = uiSource["components.ts"] as string;
+  assert.equal(owner.match(/\n {2}mock\(/g)?.length, 1, "UI.mock is implemented once");
+  assert.ok(/UI\.pill\("MOCK"\)/.test(owner) && /\n\.mock\{[^}]*color:var\(--c-muted\)/.test(owner), "marked and muted");
+  for (const [file, text] of OTHER_THAN("components.ts")) assert.ok(!/"MOCK"|\n\.mock[\s{]/.test(text), `${file} has its own MOCK treatment`);
   const overview = uiSource["overview.ts"] as string;
-  assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 5, "failed state request, empty activity list, tunnel, mount and actions");
-  assert.ok(/Tunnel status is not exposed/.test(overview) && /Mount status and usage are not exposed/.test(overview) && /action history is not exposed/.test(overview));
-  assert.ok(!/Connected|Mounted|142\.6|42 ms|Argus|Prometheus|Tyga/.test(overview), "no mock telemetry from the reference image");
+  assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 2, "failed state request and empty activity list stay unavailable states");
   assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
 });
 
@@ -391,6 +395,20 @@ test("Clients table: the unlabeled Access and Auto Update toggles render in thei
   (toggles[0]!.args[2] as (on: boolean) => void)(false);
   (toggles[1]!.args[2] as (on: boolean) => void)(true);
   assert.deepEqual(calls.filter((c) => c[0] !== "GET"), [["POST", "/admin/api/clients/c1/disable"], ["PUT", "/admin/api/clients/c1/auto-update", { auto_update: true }]]);
+});
+
+test("Projects access toggle: the accessible name identifies the Client, in both states, and shows no visible label", () => {
+  const nameOf = (checked: boolean, accessibleName?: string) => {
+    const attrs: Record<string, string> = {};
+    const el = (tag: string) => ({ tag, setAttribute: (k: string, v: string) => { attrs[k] = v; }, addEventListener() {} });
+    const ui = new Function(`${COMPONENT_JS}; return UI;`)() as { el: unknown; toggle(...args: unknown[]): unknown };
+    ui.el = el;
+    ui.toggle("", checked, () => {}, accessibleName);
+    return attrs["aria-label"];
+  };
+  assert.deepEqual([nameOf(true, "Client access: Argus"), nameOf(false, "Client access: Argus")], ["Client access: Argus", "Client access: Argus"]);
+  assert.deepEqual([nameOf(true), nameOf(false)], ["On", "Off"], "callers without a name keep their behaviour");
+  assert.match(uiSource["projects.ts"] as string, /UI\.toggle\("", c\.enabled, \(on\) => setAccess\(c, on\), "Client access: " \+ \(c\.display_name \|\| c\.client_id\)\)/);
 });
 
 test("Clients Status shows the standing policy refusal with project and count, and nothing once it is gone", () => {

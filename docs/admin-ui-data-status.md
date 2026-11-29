@@ -8,7 +8,7 @@
 - If the approved screen contains a fact the Server does not expose yet, the UI renders the **final component/layout with representative mock data**, visually muted/gray and explicitly marked `MOCK`.
 - Mock values never drive actions, health decisions, policy, alerts or persistence.
 - Each mock below must disappear only when its owner API is implemented; wiring the API replaces the value without redesigning the screen.
-- `docs/screens/*` is the visual authority. The deleted `docs/ui-prototypes/admin-layout.html` is not an implementation or design authority.
+- `docs/screens/*` is the visual authority. There is no separate prototype design authority.
 
 ## Current real data
 
