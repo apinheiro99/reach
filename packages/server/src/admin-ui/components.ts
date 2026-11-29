@@ -206,9 +206,10 @@ const UI = {
     if (aside) n.append(typeof aside === "string" ? UI.el("div", { className: "row-aside", textContent: aside }) : aside);
     return n;
   },
-  toggle(label, checked, onChange) {
+  // accessibleName names a toggle that shows no label of its own.
+  toggle(label, checked, onChange, accessibleName) {
     const input = UI.el("input", { type: "checkbox", checked });
-    input.setAttribute("aria-label", label || (checked ? "On" : "Off"));
+    input.setAttribute("aria-label", accessibleName || label || (checked ? "On" : "Off"));
     input.addEventListener("change", () => onChange(input.checked));
     return UI.el("label", { className: "toggle" }, input, label);
   },
