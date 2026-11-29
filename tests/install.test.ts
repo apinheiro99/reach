@@ -163,7 +163,7 @@ test("Windows public installer (structural only, no PowerShell runs here): expli
   assert.match(ps, /\$_\.role -eq 'client' -and \$_\.os -eq 'win32' -and \$_\.arch -eq 'x64'/, "selected by role/os/arch, never by filename");
   assert.match(ps, /Get-FileHash .* SHA256/);
   assert.ok(ps.indexOf("Get-FileHash") < ps.indexOf("New-Item -ItemType Directory -Path $Create"), "integrity is verified before any machine change");
-  assert.match(ps, /S-1-5-18.*S-1-5-32-544/, "only SYSTEM and Administrators on the state directory");
+  assert.match(ps, /\$StateDir \/inheritance:r \/grant:r '\*S-1-5-18:\(OI\)\(CI\)F' '\*S-1-5-32-544:\(OI\)\(CI\)F' '\*S-1-5-19:\(OI\)\(CI\)M'/, "SYSTEM and Administrators control the state directory; LocalService may only modify its content");
   assert.match(ps, /-ExecutionPolicy Bypass -File \$LowLevel/, "a default Windows client refuses to run a .ps1 file directly");
   assert.match(ps, /-AllowInsecureWs -Start/);
   assert.doesNotMatch(ps, /REACH_CLIENT_ID|REACH_CLIENT_IDENTITY_KEY|openssl|New-SelfSigned/i, "identity is the Client's alone");
@@ -177,6 +177,32 @@ test("PowerShell scripts: no double-quoted string puts a scope-like ':' right af
     const risky = text.split("\n").filter((line) => /"[^"]*\$(?!env:)[A-Za-z_][A-Za-z0-9_]*:[^"]*"/.test(line) && !/^\s*#/.test(line));
     assert.deepEqual(risky, [], `${file}: use \${name} or $($name) before a colon`);
   }
+});
+
+test("Windows identity (structural only): the Client is LocalService and Limited, only the update task is SYSTEM", () => {
+  const ps = readFileSync(PS1, "utf8").replace(/^\s*#.*$/gm, "");
+  assert.match(ps, /\$ClientPrincipal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\LOCAL SERVICE' -LogonType ServiceAccount -RunLevel Limited/);
+  assert.match(ps, /\$UpdatePrincipal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\\SYSTEM' -LogonType ServiceAccount -RunLevel Highest/);
+  assert.match(ps, /Register-ScheduledTask -TaskName \$TaskName [^\n]*-Principal \$ClientPrincipal /);
+  assert.equal([...ps.matchAll(/New-ScheduledTaskPrincipal/g)].length, 2);
+  assert.doesNotMatch(ps, /S4U|-Password|New-Service|sc\.exe|New-LocalUser/);
+});
+
+test("Windows root ACL (structural only): LocalService gets Modify beside existing rules, owns only a rule it created, and uninstall removes only that one", () => {
+  const read = (file: string) => readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", file), "utf8").replace(/^\s*#.*$/gm, "");
+  const install = read("install.ps1");
+  const uninstall = read("uninstall-windows.ps1");
+  for (const script of [install, uninstall]) {
+    assert.match(script, /SecurityIdentifier\('S-1-5-19'\)/);
+    assert.match(script, /\[Security\.AccessControl\.FileSystemRights\]'Modify, Synchronize'/);
+    assert.match(script, /\[Security\.AccessControl\.InheritanceFlags\]'ContainerInherit, ObjectInherit'/);
+    assert.doesNotMatch(script, /FullControl|S-1-1-0|S-1-5-32-545|SetOwner|PurgeAccessRules|RemoveAccessRuleAll/);
+  }
+  assert.match(install, /\$OwnRootAcl = \$Prior\.owned\.root_acl -eq \$true/, "a rerun keeps the first fact; an old receipt owns nothing");
+  assert.match(install, /if \(-not \(\$Mine \| Where-Object [^\n]*\n\s*\$OwnRootAcl = -not \(\$Mine \| Where-Object \{ -not \$_\.IsInherited \}\)\n\s*\$Acl\.AddAccessRule/, "only a missing right is added, and only a newly created rule is owned");
+  assert.match(install, /root_acl = \[bool\]\$OwnRootAcl/);
+  assert.match(uninstall, /if \(\$R\.owned\.root_acl -eq \$true -and/);
+  assert.match(uninstall, /RemoveAccessRuleSpecific\(\$Rule\)/);
 });
 
 test("Windows low-level installer (structural): a running Client is stopped before the swap and restarted if the swap fails", () => {
@@ -442,7 +468,7 @@ test("Linux update: public installer --staged is still verified against the mani
 
 test("Windows update (structural only): the installer registers a trigger-less one-shot SYSTEM task whose script and control are privileged, and the apply script reruns install.ps1 from a copy", () => {
   const ps = readFileSync(PS1, "utf8");
-  assert.match(ps, /Register-ScheduledTask -TaskName 'REACH Client Update' -Action \$UpdateAction -Principal \$Principal/);
+  assert.match(ps, /Register-ScheduledTask -TaskName 'REACH Client Update' -Action \$UpdateAction -Principal \$UpdatePrincipal/);
   assert.doesNotMatch(ps.split("\n").filter((l) => l.includes("'REACH Client Update'")).join("\n"), /-Trigger/, "never started by a trigger: only the Client runs it by name");
   assert.match(ps, /\$UpdateScript = Join-Path \$PrivilegedDir 'apply-update-windows\.ps1'/);
   assert.match(ps, /SetSecurityDescriptor\('D:P\(A;;FA;;;SY\)\(A;;FA;;;BA\)\(A;;GRGX;;;LS\)', 0\)/, "LocalService reads and runs the update task, nothing else");

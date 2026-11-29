@@ -62,9 +62,11 @@ if (Test-Path -LiteralPath $Receipt -PathType Leaf) {
   $Root = $Prior.root
   $OwnState = [bool]$Prior.owned.state_dir
   $OwnRoot = [bool]$Prior.owned.root
+  $OwnRootAcl = $Prior.owned.root_acl -eq $true
 } else {
   $OwnState = -not (Test-Path -LiteralPath $StateDir)
   $OwnRoot = -not (Test-Path -LiteralPath $Root)
+  $OwnRootAcl = $false
 }
 
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("reach-install-" + [Guid]::NewGuid().ToString('N'))
@@ -145,8 +147,24 @@ try {
   $Create = @($StateDir)
   if ((-not (Test-Path -LiteralPath $Bootstrap -PathType Leaf) -or (Test-Path -LiteralPath $Receipt -PathType Leaf)) -and $Root -ne [IO.Path]::GetPathRoot($Root)) { $Create += $Root }
   New-Item -ItemType Directory -Path $Create -Force | Out-Null
-  & icacls.exe $StateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+  # The Client (LocalService, S-1-5-19) reads and writes its bootstrap and update files here; it cannot change permissions or ownership.
+  & icacls.exe $StateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'could not restrict the ACL of the state directory' }
+  # The root: Read, Write, Delete and Execute (Modify) for LocalService, added beside the operator's rules. A rule that already gives that is
+  # left alone and is not REACH's; the rule is REACH's (and removed by uninstall) only when REACH created it, never when it widened an existing one.
+  if (Test-Path -LiteralPath $Root -PathType Container) {
+    $LocalService = New-Object Security.Principal.SecurityIdentifier('S-1-5-19')
+    $Inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+    $Modify = [Security.AccessControl.FileSystemRights]'Modify, Synchronize'
+    $RootItem = Get-Item -LiteralPath $Root -Force
+    $Acl = $RootItem.GetAccessControl('Access')
+    $Mine = @($Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -eq $LocalService -and $_.AccessControlType -eq 'Allow' -and $_.InheritanceFlags -eq $Inherit -and $_.PropagationFlags -eq 'None' })
+    if (-not ($Mine | Where-Object { ($_.FileSystemRights -band $Modify) -eq $Modify })) {
+      $OwnRootAcl = -not ($Mine | Where-Object { -not $_.IsInherited })
+      $Acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($LocalService, $Modify, $Inherit, 'None', 'Allow')))
+      $RootItem.SetAccessControl($Acl)
+    }
+  }
   $Utf8 = New-Object Text.UTF8Encoding($false)
   if (Test-Path -LiteralPath $Bootstrap -PathType Leaf) {
     # A rerun keeps the identity and the root; only the endpoint follows the origin given now.
@@ -189,7 +207,7 @@ try {
   & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -AllowInsecureWs -Start
   if ($LASTEXITCODE -ne 0) { Fail 'the machine installer failed; see its message above' }
   # The receipt is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts.
-  $ReceiptBody = [ordered]@{ schema_version = 1; platform = 'win32'; install_dir = $InstallDir; state_dir = $StateDir; bootstrap = $Bootstrap; root = $Root; task_name = 'REACH Client'; owned = [ordered]@{ state_dir = $OwnState; root = $OwnRoot } }
+  $ReceiptBody = [ordered]@{ schema_version = 1; platform = 'win32'; install_dir = $InstallDir; state_dir = $StateDir; bootstrap = $Bootstrap; root = $Root; task_name = 'REACH Client'; owned = [ordered]@{ state_dir = $OwnState; root = $OwnRoot; root_acl = [bool]$OwnRootAcl } }
   [IO.File]::WriteAllText("$Receipt.tmp", ($ReceiptBody | ConvertTo-Json -Depth 4), $Utf8)
   Move-Item -LiteralPath "$Receipt.tmp" -Destination $Receipt -Force
   Write-Output "To remove it later (elevated): powershell -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\deploy\uninstall-windows.ps1`" -StateDir `"$StateDir`""
