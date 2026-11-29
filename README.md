@@ -28,7 +28,7 @@ The Server is the operational configuration authority. Each Client executes requ
 
 ## What REACH is not
 
-Not SSH, not an arbitrary shell runner, not a secrets manager, not generic remote administration, not a container orchestrator and not a database-backed control plane.
+Not SSH, not an implicit or unscoped shell (bounded command execution is approved only as an explicit per-project capability, [ADR-0006](docs/decisions/ADR-0006-read-write-execute-client-local-execution.md), not implemented yet), not a secrets manager, not generic remote administration, not a container orchestrator and not a database-backed control plane.
 
 ## Requirements
 
