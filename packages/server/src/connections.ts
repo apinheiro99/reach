@@ -11,6 +11,7 @@ import { newNonce, verifyChallenge, verifyClientAuth } from "@reach-mcp/shared/i
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 import {
   ClientAuthBegin,
+  capabilityDenial,
   ClientHello,
   type ClientPolicyResult,
   type ClientUpdateState,
@@ -342,7 +343,10 @@ export class ClientConnectionRegistry {
     const refuse = (error: WireError) => Promise.resolve(failureResponse(requestId, error));
     const policies = this.#options.config.effectivePoliciesFor(clientId);
     if (!policies) return refuse({ code: "NOT_FOUND", message: "unknown client" });
-    if (!policies.some((p) => p.project_id === projectId)) return refuse({ code: "NOT_FOUND", message: "unknown project" });
+    const policy = policies.find((p) => p.project_id === projectId);
+    if (!policy) return refuse({ code: "NOT_FOUND", message: "unknown project" });
+    const denial = capabilityDenial(policy.capabilities, operation.op);
+    if (denial) return refuse(denial);
     const session = this.#sessions.get(clientId);
     if (!session || this.#isStale(session) || session.socket.readyState !== WebSocket.OPEN) return refuse({ code: "NOT_FOUND", message: "client is offline" });
     if (!session.compatible) return refuse(incompatibleBuildError(session.build, this.#options.serverBuild));

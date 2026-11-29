@@ -110,13 +110,14 @@ Project roots are explicit. There is no default root.
 
 Each logical project has one canonical access-policy object shared by Server configuration, wire sync, Client enforcement and Admin UI. The object describes one `physical_root`, `capabilities` (`{ read, write, execute }`, three explicit booleans), optional `writable_globs`, additive `deny_globs` and optional limits. There is no second UI-only permission model and nested permissions are not represented by duplicate projects.
 
-The proven baseline is the Dev MCP contract: read access is rooted at the project root; controlled writes are an explicit allowlist of project-relative paths/globs; deny rules remain additive; bounded limits are part of the same policy; and delete moves allowed targets to `.lixeira` rather than unlinking them. REACH keeps those semantics while distributing policy from the Server to the Client. ADR-0006 extends the same project policy with a separate Execute capability: it is stored, but command execution is approved and not implemented yet, and Read is not yet enforced as a separate capability.
+The proven baseline is the Dev MCP contract: read access is rooted at the project root; controlled writes are an explicit allowlist of project-relative paths/globs; deny rules remain additive; bounded limits are part of the same policy; and delete moves allowed targets to `.lixeira` rather than unlinking them. REACH keeps those semantics while distributing policy from the Server to the Client. ADR-0006 extends the same project policy with a separate Execute capability: it is stored, but command execution is approved and not implemented yet. Read and Write are enforced twice, at Server admission (nothing is sent to the Client) and again by the Client against its active policy: filesystem reads and the read-only Git operations need `read`, filesystem mutations need `write`, neither implies the other, and a missing capability answers `DENIED`.
 
 Effective semantics are intentionally small:
 
-- `write: false`: the project root is readable, subject to deny/content policy, and no filesystem mutation surface exists;
+- `read: false`: every filesystem read and Git operation is denied, whatever the other capabilities say;
+- `write: false`: no filesystem mutation surface exists;
 - `write: true` without `writable_globs`: the project root is writable, subject to deny/content policy and write limits;
-- `write: true` with `writable_globs`: the project root remains readable, but filesystem mutation is allowed only for matching project-relative files/directories;
+- `write: true` with `writable_globs`: filesystem mutation is allowed only for matching project-relative files/directories;
 - `deny_globs` are additive restrictions and take precedence over writable allowlists;
 - delete of an allowed target is trash semantics, not immediate unlink;
 - `execute` is independent from filesystem write authority, defaults to disabled and, in Sprint 192, is Linux-only; enabling Write must never implicitly enable Execute.

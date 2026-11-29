@@ -420,6 +420,24 @@ test("routing fails before sending for unknown or disabled clients, unknown proj
   await t.done();
 });
 
+test("a missing capability answers DENIED before anything is sent; the current configuration decides", async () => {
+  const t = await setup();
+  const c = await t.connect();
+  await until(() => c.frames.length === 3, "admitted");
+  const denied = await t.registry.route("laptop", "api", { op: "fs_write", path: "a", content: "x" });
+  assert.ok(!denied.ok && denied.error.code === "DENIED");
+  const next = baseConfig();
+  next.clients[0]!.projects[0]!.capabilities = { read: false, write: true, execute: false };
+  writeConfig(next);
+  t.config.reload();
+  const revoked = await t.registry.route("laptop", "web", { op: "git_status" });
+  assert.ok(!revoked.ok && revoked.error.code === "DENIED");
+  assert.equal(requests(c).length, 0, "nothing reached the socket");
+  void t.registry.route("laptop", "web", { op: "fs_write", path: "a", content: "x" });
+  await until(() => requests(c).length === 1, "an allowed operation is sent");
+  await t.done();
+});
+
 test("out-of-order responses settle the right request; foreign, unknown and wrong-session responses settle nothing", async () => {
   const t = await setup();
   const laptop = await t.connect();

@@ -2,7 +2,9 @@
 // as plain JSON data. Arguments mirror the shared reader, writer and the read-only Git inspector; nothing here implements them.
 // No generic "operation: string / payload: unknown" escape hatch exists: an unknown op is a validation error.
 import { z } from "zod";
+import type { WireError } from "./errors.ts";
 import { WIRE_MAX_BASE64, WIRE_MAX_TEXT, WirePath } from "./ids.ts";
+import type { ProjectCapabilities } from "./policy.ts";
 
 const count = z.int().min(0);
 const posInt = z.int().min(1);
@@ -40,9 +42,35 @@ export const Operation = z.discriminatedUnion("op", [
 ]);
 export type Operation = z.infer<typeof Operation>;
 
+// ---- required capability --------------------------------------------------------------------------------------
+
+/** The one classification of operations, used by Server admission and Client execution. An op left out does not compile. */
+const REQUIRED_CAPABILITY = {
+  fs_list: "read",
+  fs_find: "read",
+  fs_read: "read",
+  fs_search: "read",
+  fs_read_image: "read",
+  fs_read_pdf: "read",
+  fs_write: "write",
+  fs_edit: "write",
+  fs_remove: "write",
+  git_status: "read",
+  git_diff: "read",
+  git_log: "read",
+  git_show: "read",
+} as const satisfies Record<Operation["op"], keyof ProjectCapabilities>;
+
+export const requiredCapability = (op: Operation["op"]) => REQUIRED_CAPABILITY[op];
+
 /** Operations that change the project; everything else is a read. The Client queues mutations per project. */
-export const MUTATING_OPERATIONS = ["fs_write", "fs_edit", "fs_remove"] as const satisfies readonly Operation["op"][];
-export const isMutation = (op: Operation["op"]): boolean => (MUTATING_OPERATIONS as readonly string[]).includes(op);
+export const isMutation = (op: Operation["op"]): boolean => requiredCapability(op) === "write";
+
+/** The refusal for an operation the project does not grant, or null when it does. Capabilities never imply each other. */
+export function capabilityDenial(capabilities: ProjectCapabilities, op: Operation["op"]): WireError | null {
+  const needed = requiredCapability(op);
+  return capabilities[needed] ? null : { code: "DENIED", message: `project does not grant ${needed}` };
+}
 
 // ---- results --------------------------------------------------------------------------------------------------
 

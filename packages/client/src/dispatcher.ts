@@ -1,12 +1,13 @@
 // Executes Server requests on this host. The active project policy is whatever the Server last sent and every root
-// passed the local anchors; this module adds no policy of its own. Reads run at once; mutations of one project run
-// one at a time in arrival order, and a mutation that outlives its response deadline is reported indeterminate but
-// keeps its place in the queue until it really settles. Nothing is ever replayed.
+// passed the local anchors; this module adds no policy of its own and enforces the granted
+// capabilities. Reads run at once; mutations of one project run one at a time in arrival order, and a mutation that
+// outlives its response deadline is reported indeterminate but keeps its place in the queue until it really settles. Nothing is ever replayed.
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { createGitCompat, type GitInspector } from "@reach-mcp/git-compat";
 import { FilesystemReader, FilesystemWriter, FsError, HOST_PLATFORM, readPdf, type PathPlatform, type PdfReadResult } from "@reach-mcp/shared/filesystem";
 import {
+  capabilityDenial,
   EffectiveProjectPolicy,
   failureResponse,
   isMutation,
@@ -117,8 +118,9 @@ export class ClientDispatcher {
     if (!project) return failureResponse(id, { code: "NOT_FOUND", message: "unknown project" });
     const op = request.operation;
     try {
-      if (!isMutation(op.op)) return this.#respond(id, await this.#execute(project.runtime, op));
-      return await this.#mutate(id, request.project_id, op);
+      if (isMutation(op.op)) return await this.#mutate(id, request.project_id, op);
+      authorize(project.policy, op);
+      return this.#respond(id, await this.#execute(project.runtime, op));
     } catch (err) {
       return failureResponse(id, toWireError(err));
     }
@@ -160,7 +162,7 @@ export class ClientDispatcher {
   async #executeMutation(projectId: string, op: Operation): Promise<OperationResult> {
     const project = this.#projects.get(projectId);
     if (!project) throw new FsError("NOT_FOUND", "unknown project");
-    if (!project.policy.capabilities.write) throw new FsError("DENIED", "project is read-only");
+    authorize(project.policy, op);
     return this.#execute(project.runtime, op);
   }
 
@@ -222,6 +224,12 @@ export class ClientDispatcher {
         return { op: op.op, ...(await inspector(git).show({ rev: op.rev, paths: op.paths, stat: op.stat })) };
     }
   }
+}
+
+/** This host's own enforcement: it holds even for a request that did not pass the Server's admission. */
+function authorize(policy: EffectiveProjectPolicy, op: Operation): void {
+  const denial = capabilityDenial(policy.capabilities, op.op);
+  if (denial) throw new FsError("DENIED", denial.message);
 }
 
 function writeable(writer: ProjectRuntime["writer"]): NonNullable<ProjectRuntime["writer"]> {

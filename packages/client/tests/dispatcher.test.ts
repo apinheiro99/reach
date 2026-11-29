@@ -107,6 +107,19 @@ test("mode and policy: read_only never touches disk; writable_globs, deny_globs 
   assert.ok(read.ok && read.result.op === "fs_read" && read.result.end_line === 2 && read.result.next_start_line === 3, "Server limit applied");
 });
 
+test("read=false denies every read and Git without touching a primitive, and write=true grants no read; revocation applies at once", async () => {
+  const touched: string[] = [];
+  const spy = new Proxy({}, { get: (_, name) => () => void touched.push(String(name)) });
+  const runtime = { reader: spy, writer: spy, git: spy, pdf: () => void touched.push("pdf") } as unknown as ProjectRuntime;
+  const root = dir("no-read");
+  const d = new ClientDispatcher({ anchors: [anchor], createRuntime: () => runtime });
+  d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: false, write: true, execute: false } })));
+  for (const op of [{ op: "fs_list" }, { op: "fs_read", path: "a" }, { op: "fs_read_pdf", path: "a.pdf" }, { op: "git_status" }] as const) assert.equal(fail(await d.handle(req("p", op))), "DENIED", op.op);
+  d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: false, write: false, execute: false } })));
+  assert.equal(fail(await d.handle(req("p", { op: "fs_write", path: "a", content: "x" }))), "DENIED");
+  assert.deepEqual(touched, []);
+});
+
 test("restricted write: temp/** and exact files are writable, an unlisted path is denied, deny beats the allowlist and delete moves to .lixeira", async () => {
   const root = dir("restricted");
   mkdirSync(path.join(root, "temp"));

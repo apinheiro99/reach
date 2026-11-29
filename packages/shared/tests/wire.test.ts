@@ -16,8 +16,9 @@ import {
   MUTATION_INDETERMINATE_ERROR,
   HandshakeReply,
   incompatibleBuildError,
+  capabilityDenial,
   isMutation,
-  MUTATING_OPERATIONS,
+  requiredCapability,
   Operation,
   OperationResult,
   parseWire,
@@ -178,7 +179,11 @@ test("every filesystem operation validates its arguments; mutations are distinct
     { op: "fs_read", path: "x".repeat(5000) },
   ];
   for (const op of bad) assert.equal(Operation.safeParse(op).success, false, JSON.stringify(op).slice(0, 60));
-  assert.deepEqual([...MUTATING_OPERATIONS], ["fs_write", "fs_edit", "fs_remove"]);
+  const ops = Operation.options.map((o) => o.shape.op.value);
+  assert.deepEqual(ops.filter((op) => requiredCapability(op) === "write"), ["fs_write", "fs_edit", "fs_remove"]);
+  assert.ok(ops.every((op) => ["read", "write"].includes(requiredCapability(op))), "every operation is classified");
+  assert.equal(capabilityDenial({ read: false, write: true, execute: true }, "git_status")?.code, "DENIED", "capabilities never imply each other");
+  assert.equal(capabilityDenial({ read: false, write: true, execute: false }, "fs_write"), null);
   assert.equal(isMutation("fs_write"), true);
   assert.equal(isMutation("fs_read"), false);
   assert.equal(isMutation("git_diff"), false);
