@@ -9,7 +9,7 @@ import { hashCredential } from "./auth.ts";
 import { publicKeyFingerprint } from "@reach-mcp/shared/identity";
 import { LOG_LEVELS } from "./logging.ts";
 import { RUNTIME_DEFAULTS, RuntimeSettings } from "@reach-mcp/shared/runtime-settings";
-import { ClientId, EffectiveProjectPolicy, MachineUuid, POLICY_SYNC_MAX_PROJECTS, PublicKey } from "@reach-mcp/shared/wire";
+import { ClientId, EffectiveProjectPolicy, MachineUuid, POLICY_SYNC_MAX_PROJECTS, ProjectPolicyInput, PublicKey } from "@reach-mcp/shared/wire";
 
 const ClientDisplayNameUpdate = z.strictObject({ display_name: z.string() });
 
@@ -46,7 +46,7 @@ const ClientEntry = z.strictObject({
   machine_uuid: MachineUuid.optional(),
   /** Per-Client opt-in: ON lets the Server trigger the one canonical update automatically; OFF (the default, also for configs written before this field) is manual only. */
   auto_update: z.boolean().default(false),
-  projects: z.array(EffectiveProjectPolicy).max(POLICY_SYNC_MAX_PROJECTS),
+  projects: z.array(ProjectPolicyInput).max(POLICY_SYNC_MAX_PROJECTS),
 });
 
 /** Size, retention and the operational threshold of the logs; their one owner is this config. The audit trail ignores the level. */

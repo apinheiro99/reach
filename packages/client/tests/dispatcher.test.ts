@@ -20,7 +20,7 @@ const dir = (name: string): string => {
   mkdirSync(d, { recursive: true });
   return d;
 };
-const pol = (project_id: string, physical_root: string, extra: object = {}) => ({ project_id, physical_root, mode: "read_write" as const, ...extra });
+const pol = (project_id: string, physical_root: string, extra: object = {}) => ({ project_id, physical_root, capabilities: { read: true, write: true, execute: false } as const, ...extra });
 const snapshot = (...policies: object[]): PolicySync => ({ kind: "policy_sync", policies }) as PolicySync;
 const req = (project_id: string, operation: Operation, request_id = "r1") => ({ kind: "request" as const, request_id, project_id, operation });
 const fail = (response: ResponseEnvelope) => (response.ok ? "OK" : response.error.code);
@@ -95,7 +95,7 @@ test("mode and policy: read_only never touches disk; writable_globs, deny_globs 
   writeFileSync(path.join(rw, "secret", "x.txt"), "hidden\n");
   writeFileSync(path.join(rw, "lines.txt"), "1\n2\n3\n4\n5\n");
   const d = new ClientDispatcher({ anchors: [anchor] });
-  d.applyPolicy(snapshot(pol("ro", ro, { mode: "read_only" }), pol("rw", rw, { writable_globs: ["docs/**"], deny_globs: ["secret/**"], limits: { maxReadLines: 2 } })));
+  d.applyPolicy(snapshot(pol("ro", ro, { capabilities: { read: true, write: false, execute: false } }), pol("rw", rw, { writable_globs: ["docs/**"], deny_globs: ["secret/**"], limits: { maxReadLines: 2 } })));
   assert.equal(fail(await d.handle(req("ro", { op: "fs_write", path: "a.txt", content: "x" }))), "DENIED");
   assert.equal(fail(await d.handle(req("ro", { op: "fs_remove", path: "a.txt" }))), "DENIED");
   assert.throws(() => readFileSync(path.join(ro, "a.txt")), "nothing was written");
@@ -105,6 +105,19 @@ test("mode and policy: read_only never touches disk; writable_globs, deny_globs 
   assert.equal(fail(await d.handle(req("rw", { op: "fs_read", path: "secret/x.txt" }))), "DENIED", "Server deny glob");
   const read = await d.handle(req("rw", { op: "fs_read", path: "lines.txt" }));
   assert.ok(read.ok && read.result.op === "fs_read" && read.result.end_line === 2 && read.result.next_start_line === 3, "Server limit applied");
+});
+
+test("read=false denies every read and Git without touching a primitive, and write=true grants no read; revocation applies at once", async () => {
+  const touched: string[] = [];
+  const spy = new Proxy({}, { get: (_, name) => () => void touched.push(String(name)) });
+  const runtime = { reader: spy, writer: spy, git: spy, pdf: () => void touched.push("pdf") } as unknown as ProjectRuntime;
+  const root = dir("no-read");
+  const d = new ClientDispatcher({ anchors: [anchor], createRuntime: () => runtime });
+  d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: false, write: true, execute: false } })));
+  for (const op of [{ op: "fs_list" }, { op: "fs_read", path: "a" }, { op: "fs_read_pdf", path: "a.pdf" }, { op: "git_status" }] as const) assert.equal(fail(await d.handle(req("p", op))), "DENIED", op.op);
+  d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: false, write: false, execute: false } })));
+  assert.equal(fail(await d.handle(req("p", { op: "fs_write", path: "a", content: "x" }))), "DENIED");
+  assert.deepEqual(touched, []);
 });
 
 test("restricted write: temp/** and exact files are writable, an unlisted path is denied, deny beats the allowlist and delete moves to .lixeira", async () => {
@@ -335,7 +348,7 @@ test("a queued mutation runs under the policy active when it starts: read_only, 
     const queued = d.handle(req("p", { op: "fs_write", path: "docs/second", content: "x" }, "B"));
     await tick();
     assert.deepEqual(g.log, ["start p:write:first"], "B is queued behind A");
-    if (change === "read_only") d.applyPolicy(snapshot(pol("p", root, { mode: "read_only" })));
+    if (change === "read_only") d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: true, write: false, execute: false } })));
     if (change === "removed") d.applyPolicy(snapshot());
     if (change === "tighter") d.applyPolicy(snapshot(pol("p", root, { writable_globs: ["other/**"] })));
     await g.open("p:write:first");
@@ -351,7 +364,7 @@ test("one Client, several Effective Project Configurations: both are active at o
   writeFileSync(path.join(web, "who.txt"), "web\n");
   writeFileSync(path.join(api, "who.txt"), "api\n");
   const d = new ClientDispatcher({ anchors: [anchor] });
-  const two = snapshot(pol("web", web), pol("api", api, { mode: "read_only" }));
+  const two = snapshot(pol("web", web), pol("api", api, { capabilities: { read: true, write: false, execute: false } }));
   d.applyPolicy(two);
   assert.deepEqual(d.projects(), ["web", "api"], "both logical projects are active in the one dispatcher");
   const who = async (project: string) => {

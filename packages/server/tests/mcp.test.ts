@@ -52,7 +52,7 @@ test("discovery shows logical clients, projects, modes and online state, and not
   const r = await call(rt, "reach_discover", {});
   const { clients } = r.body.result.structuredContent;
   assert.deepEqual(clients.map((c: { client_id: string; online: boolean }) => [c.client_id, c.online]), [["laptop", true], ["idle", false]]);
-  assert.deepEqual(clients[0].projects, [{ project_id: "web", mode: "read_write" }, { project_id: "api", mode: "read_only" }]);
+  assert.deepEqual(clients[0].projects, [{ project_id: "web", capabilities: { read: true, write: true, execute: false } }, { project_id: "api", capabilities: { read: true, write: false, execute: false } }]);
   assert.equal(clients[0].display_name, "Work laptop");
   const text = r.text;
   for (const secret of [PHYSICAL_ROOT, "/srv/", hashCredential(MCP_MARKER), hashCredential(CLIENT_MARKER), MCP_MARKER, CLIENT_MARKER, "physical_root", "credential", "config.json"]) assert.ok(!text.includes(secret), `leaked ${secret}`);
@@ -95,6 +95,8 @@ test("failures are compact tool errors: unknown project, offline Client, bad arg
     assert.ok(failed, `${name} ${JSON.stringify(args)}`);
     assert.ok(!JSON.stringify(r).includes(PHYSICAL_ROOT) && !/stack|\.ts:\d/.test(JSON.stringify(r)));
   }
+  const denied = (await call(rt, "fs_write", { client_id: "laptop", project_id: "api", path: "a", content: "x" })).body.result;
+  assert.ok(denied?.isError && JSON.stringify(denied).includes("DENIED: project does not grant write"));
   assert.equal(requestsOf(client).length, 0, "nothing was sent to the Client");
   await rt.close();
 });

@@ -60,7 +60,7 @@ export function buildMcpServer({ config, connections, proposals, serverBuild }: 
 
   server.registerTool(
     "reach_discover",
-    { description: "List the Clients and projects you can address, with mode and online state.", annotations: { ...READ, title: "Discover REACH targets" } },
+    { description: "List the Clients and projects you can address, with capabilities and online state.", annotations: { ...READ, title: "Discover REACH targets" } },
     (): CallToolResult => {
       const online = new Map(connections.status().map((s) => [s.client_id, s.online]));
       const clients = config.snapshot().clients.map((c) => ({
@@ -68,7 +68,7 @@ export function buildMcpServer({ config, connections, proposals, serverBuild }: 
         display_name: c.display_name,
         enabled: c.enabled,
         online: c.enabled && online.get(c.client_id) === true,
-        projects: c.projects.map((p) => ({ project_id: p.project_id, mode: p.mode })),
+        projects: c.projects.map((p) => ({ project_id: p.project_id, capabilities: p.capabilities })),
       }));
       return { content: [{ type: "text", text: JSON.stringify({ clients }) }], structuredContent: { clients } };
     },

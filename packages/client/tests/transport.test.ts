@@ -422,7 +422,7 @@ const readyProject = path.join(root, "proj");
 mkdirSync(readyProject, { recursive: true });
 writeFileSync(path.join(readyProject, "a.txt"), "alpha\n");
 const policyFrame = (...policies: object[]) => ({ kind: "policy_sync", policies });
-const goodPolicy = { project_id: "p1", physical_root: readyProject, mode: "read_only" };
+const goodPolicy = { project_id: "p1", physical_root: readyProject, capabilities: { read: true, write: false, execute: false } };
 const request = (id: string, operation: object, project_id = "p1") => ({ kind: "request", request_id: id, project_id, operation });
 const outcomesOf = (seen: Seen) => (seen.frames as { kind: string }[]).filter((f) => f.kind === "policy_result");
 const responsesOf = (seen: Seen) => (seen.frames as { kind: string }[]).filter((f) => f.kind === "response") as unknown as { request_id: string; ok: boolean; result?: { op: string }; error?: { code: string } }[];
@@ -471,7 +471,7 @@ test("admitted: slow and fast requests never cross their responses", async () =>
 
 test("admitted: a project root inside the local anchor keeps the session, a root wider than the anchor drops it (the reach-mcp-dev flapping)", async () => {
   const anchored = new ClientDispatcher({ anchors: [readyProject] });
-  const inside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: readyProject, mode: "read_only" })]);
+  const inside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: readyProject, capabilities: { read: true, write: false, execute: false } })]);
   const ok = new ClientTransport(boot(inside.port), opts(clock(), { handler: anchored }));
   ok.start();
   await until(() => anchored.projects().includes("reach"), "the in-anchor policy was applied");
@@ -481,7 +481,7 @@ test("admitted: a project root inside the local anchor keeps the session, a root
   await inside.close();
 
   const wider = new ClientDispatcher({ anchors: [readyProject] });
-  const outside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: path.dirname(readyProject), mode: "read_only" })]);
+  const outside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: path.dirname(readyProject), capabilities: { read: true, write: false, execute: false } })]);
   const bad = new ClientTransport(boot(outside.port), opts(clock(), { handler: wider }));
   bad.start();
   await until(() => bad.snapshot().state === "backoff", "the wider root is refused and the session dropped");
@@ -508,7 +508,7 @@ test("admitted: a handler that throws anything else is reported INTERNAL without
 });
 
 test("admitted: a refused snapshot drops the connection and keeps the last good snapshot; a malformed frame fails closed without echo", async () => {
-  const escape = { project_id: "bad", physical_root: path.dirname(root), mode: "read_only" };
+  const escape = { project_id: "bad", physical_root: path.dirname(root), capabilities: { read: true, write: false, execute: false } };
   const srv = await welcomingServer(() => [policyFrame(goodPolicy), policyFrame(goodPolicy, escape)]);
   const dispatcher = new ClientDispatcher({ anchors: [root] });
   const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));

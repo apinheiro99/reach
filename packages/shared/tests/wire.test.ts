@@ -16,8 +16,9 @@ import {
   MUTATION_INDETERMINATE_ERROR,
   HandshakeReply,
   incompatibleBuildError,
+  capabilityDenial,
   isMutation,
-  MUTATING_OPERATIONS,
+  requiredCapability,
   Operation,
   OperationResult,
   parseWire,
@@ -108,7 +109,7 @@ test("request envelope: needs request_id, project_id and a known typed operation
   assert.equal(RequestEnvelope.safeParse(request({ op: "fs_list" })).success, true);
 });
 
-const policyFrame = { kind: "policy_sync", policies: [{ project_id: "p1", physical_root: "/srv/p1", mode: "read_only" }] };
+const policyFrame = { kind: "policy_sync", policies: [{ project_id: "p1", physical_root: "/srv/p1", capabilities: { read: true, write: false, execute: false } }] };
 const responseFrame = { kind: "response", request_id: "req-1", ok: true, result: { op: "fs_write", path: "a.txt", bytes: 3 } };
 
 test("direction: the Client sends hello and responses, the Server sends challenge, welcome, reject, policy and requests", () => {
@@ -130,8 +131,8 @@ test("policy_sync: strict full snapshot, bounded, with absolute roots", () => {
   assert.equal(PolicySync.safeParse(policyFrame).success, true);
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [] }).success, true, "an empty snapshot removes every project");
   assert.equal(PolicySync.safeParse({ ...policyFrame, extra: 1 }).success, false);
-  assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [{ project_id: "p", physical_root: "rel", mode: "read_only" }] }).success, false);
-  const many = Array.from({ length: POLICY_SYNC_MAX_PROJECTS + 1 }, (_, i) => ({ project_id: `p${i}`, physical_root: "/r", mode: "read_only" }));
+  assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [{ project_id: "p", physical_root: "rel", capabilities: { read: true, write: false, execute: false } }] }).success, false);
+  const many = Array.from({ length: POLICY_SYNC_MAX_PROJECTS + 1 }, (_, i) => ({ project_id: `p${i}`, physical_root: "/r", capabilities: { read: true, write: false, execute: false } }));
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: many }).success, false);
 });
 
@@ -178,7 +179,11 @@ test("every filesystem operation validates its arguments; mutations are distinct
     { op: "fs_read", path: "x".repeat(5000) },
   ];
   for (const op of bad) assert.equal(Operation.safeParse(op).success, false, JSON.stringify(op).slice(0, 60));
-  assert.deepEqual([...MUTATING_OPERATIONS], ["fs_write", "fs_edit", "fs_remove"]);
+  const ops = Operation.options.map((o) => o.shape.op.value);
+  assert.deepEqual(ops.filter((op) => requiredCapability(op) === "write"), ["fs_write", "fs_edit", "fs_remove"]);
+  assert.ok(ops.every((op) => ["read", "write"].includes(requiredCapability(op))), "every operation is classified");
+  assert.equal(capabilityDenial({ read: false, write: true, execute: true }, "git_status")?.code, "DENIED", "capabilities never imply each other");
+  assert.equal(capabilityDenial({ read: false, write: true, execute: false }, "fs_write"), null);
   assert.equal(isMutation("fs_write"), true);
   assert.equal(isMutation("fs_read"), false);
   assert.equal(isMutation("git_diff"), false);

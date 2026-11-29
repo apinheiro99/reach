@@ -4,7 +4,7 @@ This file is the operational configuration reference. Architecture and rationale
 
 ## Server authority
 
-The Server is the single operational authority for Clients, public keys, logical projects, roots, access modes, limits, routing and runtime state. Client private keys never leave the Client.
+The Server is the single operational authority for Clients, public keys, logical projects, roots, capabilities, limits, routing and runtime state. Client private keys never leave the Client.
 
 Mutable Server configuration is file-backed under the deployment-provided persistent root and activates atomically. Invalid changes never replace the last-known-good state.
 
@@ -88,7 +88,7 @@ Every mutable runtime value has ONE owner: the `runtime` section of the Server c
 
 ## Access Rules: precedence, sensitive defaults and approval
 
-A project's Access Rules are its explicit rules: `deny_globs`, `allow_globs` and the write rules (`writable_globs`, `mode`). One evaluator (`buildPathPolicy` in `packages/shared/src/filesystem/path-policy.ts`) decides every path, in this order:
+A project's Access Rules are its explicit rules: `deny_globs`, `allow_globs` and the write rules (`writable_globs`). One evaluator (`buildPathPolicy` in `packages/shared/src/filesystem/path-policy.ts`) decides every path, in this order:
 
 1. **immutable safety deny**: the internal `.git` store. No Access Rule opens it. Root confinement, traversal and symlink refusal are outside this ACL layer and never overridable either;
 2. **explicit deny** (`deny_globs`);
@@ -96,7 +96,7 @@ A project's Access Rules are its explicit rules: `deny_globs`, `allow_globs` and
 4. **inherited sensitive deny**: the built-in defaults (private keys, credentials, secrets, tokens, databases, `.env` family; `.env.example`-style templates are not denied);
 5. **inherited allow**: everything else inside the root.
 
-So `.env` is denied with no rule, and a human can open exactly `.env` with an explicit allow while `.env.production` stays denied; an explicit deny still beats an explicit allow. One effective explicit rule per glob: the same glob in `allow_globs` and `deny_globs` of one project is refused at validation, never resolved by list order. Writing additionally needs `mode`/`writable_globs`; an allow rule only lifts a read/write denial, it does not make a project writable. The Git compatibility listing stays conservative (it still excludes the inherited defaults).
+So `.env` is denied with no rule, and a human can open exactly `.env` with an explicit allow while `.env.production` stays denied; an explicit deny still beats an explicit allow. One effective explicit rule per glob: the same glob in `allow_globs` and `deny_globs` of one project is refused at validation, never resolved by list order. Writing additionally needs `capabilities.write` (limited by `writable_globs` when present); an allow rule only lifts a read/write denial, it does not make a project writable. The Git compatibility listing stays conservative (it still excludes the inherited defaults).
 
 **Who approves what.** Direct edits in the Admin UI go through `PUT /admin/api/config` and are already human-authorized. Everything proposed through MCP (`reach_config_propose`, proposal only, no MCP tool approves or rejects) is split into independent review items (one per Access Rule glob added or removed, per project added or removed, per changed field), each with a stable id (`i1`, `i2`, ...) and a status. `GET /admin/api/proposal` lists them; `POST /admin/api/proposal/<id>/items/<item>/approve|reject` decides one; `POST /admin/api/proposal/<id>/approve|reject` is only a convenience over the items still pending. Rejecting one item changes nothing and leaves the rest reviewable. An approval is applied to the CURRENT configuration (never to the old edit) through the one config owner, then Clients are synced once. It is stale-safe: if the configuration changed after the proposal (or after its last approved item), the remaining items answer 409 stale and nothing is applied; rejecting never needs a fresh base. The proposal closes when every item is decided. **Stored format and migration.** The pending proposal is one file. A file in the previous format (the whole proposed edit next to the base, no items) is migrated on first read: the same `proposal_id`, `created_at` and base are kept, the items are derived deterministically from the edit versus the base (all `pending`), and the itemized file is written atomically; nothing is approved or applied, no policy is synced, the active configuration is untouched, and a second read changes nothing. A file that cannot be read or migrated (malformed, an unknown or secret field, or an edit that changes nothing) is an explicit unusable state: `GET /admin/api/proposal` answers `unusable: true`, a new proposal is refused, the file is never rewritten or deleted, and a human resolves it. It is never treated as no proposal.
 
@@ -108,18 +108,21 @@ Project roots are explicit. There is no default root.
 
 ## Project filesystem access policy
 
-Each logical project has one canonical access-policy object shared by Server configuration, wire sync, Client enforcement and Admin UI. The object describes one readable `physical_root`, an access mode, optional `writable_globs`, additive `deny_globs` and optional limits. There is no second UI-only permission model and nested permissions are not represented by duplicate projects.
+Each logical project has one canonical access-policy object shared by Server configuration, wire sync, Client enforcement and Admin UI. The object describes one `physical_root`, `capabilities` (`{ read, write, execute }`, three explicit booleans), optional `writable_globs`, additive `deny_globs` and optional limits. There is no second UI-only permission model and nested permissions are not represented by duplicate projects.
 
-The proven baseline is the Dev MCP contract: read access is rooted at the project root; controlled writes are an explicit allowlist of project-relative paths/globs; deny rules remain additive; bounded limits are part of the same policy; and delete moves allowed targets to `.lixeira` rather than unlinking them. REACH keeps those semantics while distributing policy from the Server to the Client. ADR-0006 extends the same project policy with a separate Execute capability; that capability is approved but not implemented until Sprint 192.
+The proven baseline is the Dev MCP contract: read access is rooted at the project root; controlled writes are an explicit allowlist of project-relative paths/globs; deny rules remain additive; bounded limits are part of the same policy; and delete moves allowed targets to `.lixeira` rather than unlinking them. REACH keeps those semantics while distributing policy from the Server to the Client. ADR-0006 extends the same project policy with a separate Execute capability: it is stored, but command execution is approved and not implemented yet. Read and Write are enforced twice, at Server admission (nothing is sent to the Client) and again by the Client against its active policy: filesystem reads and the read-only Git operations need `read`, filesystem mutations need `write`, neither implies the other, and a missing capability answers `DENIED`.
 
 Effective semantics are intentionally small:
 
-- `read_only`: the project root is readable, subject to deny/content policy, and no filesystem mutation surface exists;
-- `read_write` without `writable_globs`: the project root is writable, subject to deny/content policy and write limits;
-- `read_write` with `writable_globs`: the project root remains readable, but filesystem mutation is allowed only for matching project-relative files/directories;
+- `read: false`: every filesystem read and Git operation is denied, whatever the other capabilities say;
+- `write: false`: no filesystem mutation surface exists;
+- `write: true` without `writable_globs`: the project root is writable, subject to deny/content policy and write limits;
+- `write: true` with `writable_globs`: filesystem mutation is allowed only for matching project-relative files/directories;
 - `deny_globs` are additive restrictions and take precedence over writable allowlists;
 - delete of an allowed target is trash semantics, not immediate unlink;
 - `execute` is independent from filesystem write authority, defaults to disabled and, in Sprint 192, is Linux-only; enabling Write must never implicitly enable Execute.
+
+A stored configuration, edit or proposal that still carries the legacy `mode` is read as capabilities (`read_only` gives Read; `read_write` gives Read and Write; Execute is always `false`) with every rule and limit unchanged; the next write persists only `capabilities`. A record carrying both forms, or incomplete capabilities, is refused and the active configuration is kept. Server and Clients must run the same build: the wire accepts only `capabilities`.
 
 The Admin Projects view exposes this same object through the approved Project Access drawer (`docs/screens/REACH 08_MCP Project Access Dashboard.png`). The drawer opens over the Projects page and uses explicit Save changes/Cancel actions so an operator can review a complete policy change before it is applied (the scoped exception to autosave; inline fields on the table still autosave, and Save changes is then persisted by that same autosave). It has three tabs: Access & Permissions, Configuration (JSON) (the canonical object, read-only) and Details. Its visual hierarchy, layout and REACH dark/yellow design follow the approved reference rather than introducing a separate visual pattern.
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { ConfigError, hashCredential, ServerConfigStore, uniqueDisplayName } from "../src/index.ts";
 import { newIdentity } from "./identity-fixture.ts";
-import { POLICY_SYNC_MAX_PROJECTS, PolicySync } from "@reach-mcp/shared/wire";
+import { EffectiveProjectPolicy, POLICY_SYNC_MAX_PROJECTS, PolicySync, ProjectPolicyInput } from "@reach-mcp/shared/wire";
 import { RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
 
 /** An editable view's client without the two read-only facts the edit schema does not accept. */
@@ -23,7 +23,7 @@ const MARKER_A = KEY_A.publicKey;
 const MARKER_B = KEY_B.publicKey;
 
 const MCP = { mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40") };
-const project = (id: string, root: string, extra: object = {}) => ({ project_id: id, physical_root: root, mode: "read_only", ...extra });
+const project = (id: string, root: string, extra: object = {}) => ({ project_id: id, physical_root: root, capabilities: { read: true, write: false, execute: false }, ...extra });
 const client = (id: string, key: string | null, projects: object[], extra: object = {}) => ({
   client_id: id,
   enabled: true,
@@ -34,7 +34,7 @@ const client = (id: string, key: string | null, projects: object[], extra: objec
 const valid = () => ({
   mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"),
   clients: [
-    client("laptop", MARKER_A, [project("web", "/srv/web", { mode: "read_write", writable_globs: ["docs/**"], deny_globs: ["*.key"], limits: { maxReadLines: 100 } }), project("api", "C:\\work\\api")], { display_name: "Work laptop" }),
+    client("laptop", MARKER_A, [project("web", "/srv/web", { capabilities: { read: true, write: true, execute: false }, writable_globs: ["docs/**"], deny_globs: ["*.key"], limits: { maxReadLines: 100 } }), project("api", "C:\\work\\api")], { display_name: "Work laptop" }),
     client("desktop", MARKER_B, [project("web", "/home/u/web")]),
   ],
 });
@@ -54,6 +54,31 @@ const problems = (fn: () => void): string => {
   return "";
 };
 const load = (config: unknown, raw?: string) => problems(() => new ServerConfigStore(write(config, raw)).loadInitial());
+
+test("capabilities: legacy mode normalizes once, keeps every restriction, never grants Execute, and persists only the canonical form", () => {
+  const rules = { writable_globs: ["docs/**"], deny_globs: ["*.key"], allow_globs: [".env"], limits: { maxReadLines: 10 } };
+  const base = { project_id: "web", physical_root: "/srv/web" };
+  for (const [mode, write] of [["read_only", false], ["read_write", true]] as const) {
+    const canonical = { ...base, ...rules, capabilities: { read: true, write, execute: false } };
+    assert.deepEqual(ProjectPolicyInput.parse({ ...base, ...rules, mode }), canonical);
+    assert.deepEqual(ProjectPolicyInput.parse(canonical), canonical, "idempotent");
+  }
+  const capabilities = { read: true, write: false, execute: false };
+  for (const bad of [{ ...base, mode: "read_write", capabilities }, { ...base, mode: "admin" }, { ...base, capabilities: { read: true, write: true } }, { ...base, capabilities: { ...capabilities, execute: "yes" } }, base]) {
+    assert.equal(ProjectPolicyInput.safeParse(bad).success, false);
+  }
+  assert.equal(EffectiveProjectPolicy.safeParse({ ...base, mode: "read_only" }).success, false, "the wire takes only the canonical form");
+
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-caps-")), "config.json");
+  const store = new ServerConfigStore(file);
+  const config = (project: object) => ({ mcp_bearer_sha256: "0".repeat(64), clients: [{ client_id: "laptop", enabled: false, projects: [project] }] });
+  store.activateCandidate(config({ ...base, ...rules, mode: "read_write" }));
+  const persisted = readFileSync(file, "utf8");
+  assert.ok(!persisted.includes('"mode"') && persisted.includes('"capabilities"'));
+  assert.throws(() => store.activateCandidate(config({ ...base, mode: "read_only", capabilities })), ConfigError);
+  assert.equal(readFileSync(file, "utf8"), persisted, "a refused candidate persists nothing");
+  assert.equal(store.snapshot().clients[0]?.projects[0]?.capabilities.write, true);
+});
 
 test("a valid file loads; the same project name under two Clients is allowed; roots are not checked on this host", () => {
   const store = new ServerConfigStore(write(valid()));
@@ -135,15 +160,15 @@ test("effective policies are shared-valid, carry only operational fields, and ex
   store.loadInitial();
   const policies = store.effectivePoliciesFor("laptop")!;
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies }).success, true);
-  assert.deepEqual(policies[0], { project_id: "web", physical_root: "/srv/web", mode: "read_write", writable_globs: ["docs/**"], deny_globs: ["*.key"], limits: { maxReadLines: 100 } });
+  assert.deepEqual(policies[0], { project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: false }, writable_globs: ["docs/**"], deny_globs: ["*.key"], limits: { maxReadLines: 100 } });
   const text = JSON.stringify(policies);
   assert.ok(!text.includes("public_key") && !text.includes("display_name") && !text.includes("Work laptop"));
   assert.equal(store.effectivePoliciesFor("off"), null, "disabled");
   assert.equal(store.effectivePoliciesFor("nobody"), null, "unknown");
   assert.equal(store.admissionOf("nobody"), null);
   assert.equal(store.admissionOf("laptop")?.publicKey, MARKER_A);
-  policies[0]!.mode = "read_only";
-  assert.equal(store.effectivePoliciesFor("laptop")![0]!.mode, "read_write", "callers get copies");
+  policies[0]!.capabilities.write = false;
+  assert.equal(store.effectivePoliciesFor("laptop")![0]!.capabilities.write, true, "callers get copies");
 });
 
 test("keys: no public key appears in the public snapshot, and the file holds a public key but never a private one", () => {
