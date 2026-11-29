@@ -1305,7 +1305,7 @@ The core distributed architecture is no longer a design-only target. The product
 Current execution state:
 
 1. Sprint 191 is closed: SCOPE cutover/stabilization, production private-root cleanup and governed Client retirement are complete; Dev MCP remains available only until its separate retirement decision (Issue #48);
-2. Sprint 192 is prepared to make Read/Write/Execute explicit project capabilities, add bounded Linux `exec_run`, add Linux `--run-as-user`, and finish the Admin UI visual surface with explicit MOCK placeholders for telemetry not yet owned by an API;
+2. Sprint 192: Read/Write/Execute project capabilities, bounded Linux `exec_run` and Linux `--run-as-user` run on build `v2026.11.000093`; both real Linux Clients run as `dev` with Read/Write/Execute (live evidence in [install.md](install.md)). The Admin UI visual surface, with explicit MOCK placeholders for telemetry not yet owned by an API, remains;
 3. Windows Execute is deliberately excluded until the Client no longer exposes command execution as SYSTEM (Issue #190); Windows filesystem support remains in place;
 4. public status remains pre-alpha until the remaining hardening/release gates are complete and the Product Owner changes it.
 
