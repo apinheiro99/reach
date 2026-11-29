@@ -98,7 +98,7 @@ test("file permissions: 0600 and 0400 load; group/other access is refused; windo
   assert.throws(() => loadBootstrap(path.join(base, "missing.env")), BootstrapError);
 });
 
-const policy = (root: string, extra: object = {}) => ({ project_id: "p1", physical_root: root, mode: "read_only", ...extra });
+const policy = (root: string, extra: object = {}) => ({ project_id: "p1", physical_root: root, capabilities: { read: true, write: false, execute: false }, ...extra });
 const code = (fn: () => unknown) => {
   try {
     fn();

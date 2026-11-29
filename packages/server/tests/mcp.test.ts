@@ -52,7 +52,7 @@ test("discovery shows logical clients, projects, modes and online state, and not
   const r = await call(rt, "reach_discover", {});
   const { clients } = r.body.result.structuredContent;
   assert.deepEqual(clients.map((c: { client_id: string; online: boolean }) => [c.client_id, c.online]), [["laptop", true], ["idle", false]]);
-  assert.deepEqual(clients[0].projects, [{ project_id: "web", mode: "read_write" }, { project_id: "api", mode: "read_only" }]);
+  assert.deepEqual(clients[0].projects, [{ project_id: "web", capabilities: { read: true, write: true, execute: false } }, { project_id: "api", capabilities: { read: true, write: false, execute: false } }]);
   assert.equal(clients[0].display_name, "Work laptop");
   const text = r.text;
   for (const secret of [PHYSICAL_ROOT, "/srv/", hashCredential(MCP_MARKER), hashCredential(CLIENT_MARKER), MCP_MARKER, CLIENT_MARKER, "physical_root", "credential", "config.json"]) assert.ok(!text.includes(secret), `leaked ${secret}`);

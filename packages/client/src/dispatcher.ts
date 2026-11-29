@@ -46,11 +46,11 @@ export type DispatcherOptions = {
 
 const DEFAULT_MUTATION_TIMEOUT_MS = 30_000;
 
-/** The real primitives for one accepted policy. A read_only project never gets a writer. */
+/** The real primitives for one accepted policy. A project without Write never gets a writer. */
 export function buildRuntime(policy: EffectiveProjectPolicy): ProjectRuntime {
   const common = { root: policy.physical_root, limits: policy.limits, extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs };
   const reader = new FilesystemReader(common);
-  const writer = policy.mode === "read_write" ? new FilesystemWriter({ ...common, allowGlobs: policy.writable_globs }) : null;
+  const writer = policy.capabilities.write ? new FilesystemWriter({ ...common, allowGlobs: policy.writable_globs }) : null;
   const git = existsSync(path.join(policy.physical_root, ".git")) ? createGitCompat({ enabled: true, root: policy.physical_root, extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs }) : null;
   return { reader, writer, git, pdf: (input, options) => readPdf(reader, input, options) };
 }
@@ -160,7 +160,7 @@ export class ClientDispatcher {
   async #executeMutation(projectId: string, op: Operation): Promise<OperationResult> {
     const project = this.#projects.get(projectId);
     if (!project) throw new FsError("NOT_FOUND", "unknown project");
-    if (project.policy.mode !== "read_write") throw new FsError("DENIED", "project is read-only");
+    if (!project.policy.capabilities.write) throw new FsError("DENIED", "project is read-only");
     return this.#execute(project.runtime, op);
   }
 

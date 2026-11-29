@@ -27,7 +27,7 @@ async function start(initialConfig = false) {
   const a = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const d = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
   const put = (body: unknown) => fetch(`${a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  if (initialConfig) await put({ mcp_bearer: MCP_BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_only" }] }] });
+  if (initialConfig) await put({ mcp_bearer: MCP_BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: false, execute: false } }] }] });
   const close = async () => {
     connections.stop();
     for (const s of [server, service]) {
@@ -55,11 +55,11 @@ test("autosave: a valid edit persists and syncs policies once, an invalid one ch
   const rt = await start(true);
   const afterSetup = rt.syncs();
   const before = readFileSync(rt.file, "utf8");
-  const edit = { clients: [{ client_id: "laptop", display_name: "Laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_write" }] }] };
+  const edit = { clients: [{ client_id: "laptop", display_name: "Laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] };
   const ok = await rt.put(edit);
   assert.equal(ok.status, 200);
   assert.equal(rt.syncs(), afterSetup + 1);
-  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.mode, "read_write");
+  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.capabilities.write, true);
   const saved = readFileSync(rt.file, "utf8");
   assert.notEqual(saved, before);
   const secret = "too short";
@@ -69,7 +69,7 @@ test("autosave: a valid edit persists and syncs policies once, an invalid one ch
   assert.equal(body.ok, false);
   assert.ok(!JSON.stringify(body).includes(secret), "a submitted secret is not echoed");
   assert.equal(readFileSync(rt.file, "utf8"), saved, "the file is unchanged");
-  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.mode, "read_write", "the active snapshot is unchanged");
+  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.capabilities.write, true, "the active snapshot is unchanged");
   assert.equal(rt.syncs(), afterSetup + 1, "no sync after a refusal");
   assert.equal((await fetch(`${rt.a}/admin/api/config`, { method: "PUT", body: "{not json" })).status, 400);
   await rt.close();
@@ -110,14 +110,14 @@ test("admin proposal endpoints: diff, approve once, stale conflict, reject, unkn
   const first = rt.proposals.propose(edit("read_write")) as { proposal_id: string };
   const shown = (await body("/admin/api/proposal")).json.proposal as { proposal_id: string; diff: { path: string }[] };
   assert.equal(shown.proposal_id, first.proposal_id);
-  assert.deepEqual(shown.diff.map((d) => d.path), ["clients[laptop].projects[web].mode"]);
+  assert.deepEqual(shown.diff.map((d) => d.path), ["clients[laptop].projects[web].capabilities"]);
   const before = rt.syncs();
   assert.equal((await body(`/admin/api/proposal/${first.proposal_id}/approve`, "POST")).status, 200);
   assert.equal(rt.syncs(), before + 1, "exactly one sync for an approval");
-  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.mode, "read_write");
+  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.capabilities.write, true);
   const second = rt.proposals.propose(edit("read_only")) as { proposal_id: string };
   assert.equal((await rt.put(edit("read_write"))).status, 200);
-  rt.config.applyEdit({ clients: [{ client_id: "laptop", display_name: "changed", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_write" }] }] });
+  rt.config.applyEdit({ clients: [{ client_id: "laptop", display_name: "changed", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] });
   const stale = await body(`/admin/api/proposal/${second.proposal_id}/approve`, "POST");
   assert.equal(stale.status, 409);
   assert.equal(rt.syncs(), before + 1 + 1, "only the PUT synced; the stale approval did not");
@@ -274,7 +274,7 @@ test("runtime knobs over the Admin API: the state serves the autosave debounce, 
   const rt = await start(true);
   const debounce = async () => ((await (await fetch(`${rt.a}/admin/api/state`)).json()) as { runtime: { admin_autosave_debounce_ms: number } }).runtime.admin_autosave_debounce_ms;
   assert.equal(await debounce(), RUNTIME_DEFAULTS.admin_autosave_debounce_ms, "the canonical default before any override");
-  const clients = [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_only" }] }];
+  const clients = [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: false, execute: false } }] }];
   const syncs = rt.syncs();
   assert.equal((await rt.put({ runtime: { ...RUNTIME_DEFAULTS, admin_autosave_debounce_ms: 900 }, clients })).status, 200);
   assert.equal(await debounce(), 900, "applied live, no restart");
@@ -293,7 +293,7 @@ test("runtime knobs over the Admin API: the state serves the autosave debounce, 
 test("admin proposal item endpoints: review one rule at a time, approve-all as a convenience, MCP has no approval path", async () => {
   const rt = await start(true);
   const body = (path: string, method = "GET") => fetch(`${rt.a}${path}`, { method }).then(async (r) => ({ status: r.status, json: JSON.parse((await r.text()) || "{}") as Record<string, unknown> }));
-  const edit = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_only", deny_globs: ["a/**", "b/**", "c/**"] }] }] };
+  const edit = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: false, execute: false }, deny_globs: ["a/**", "b/**", "c/**"] }] }] };
   const made = rt.proposals.propose(edit) as { proposal_id: string };
   const shown = (await body("/admin/api/proposal")).json.proposal as { items: { item_id: string; path: string; status: string }[] };
   assert.equal(shown.items.length, 3);

@@ -34,10 +34,14 @@ export const EffectiveLimits = z.strictObject({
   trashRetentionDays: limit,
 }).partial();
 
+/** What a project grants (ADR-0006). All three are always explicit: nothing is defaulted into a grant. */
+export const ProjectCapabilities = z.strictObject({ read: z.boolean(), write: z.boolean(), execute: z.boolean() });
+export type ProjectCapabilities = z.infer<typeof ProjectCapabilities>;
+
 export const EffectiveProjectPolicy = z.strictObject({
   project_id: ProjectId,
   physical_root: AbsoluteHostPath,
-  mode: z.enum(["read_only", "read_write"]),
+  capabilities: ProjectCapabilities,
   writable_globs: globs.optional(),
   deny_globs: globs.optional(),
   /** Explicit allow rules: they open a path the inherited sensitive defaults would deny; an explicit deny and the immutable safety denies still win. */
@@ -45,6 +49,22 @@ export const EffectiveProjectPolicy = z.strictObject({
   limits: EffectiveLimits.optional(),
 });
 export type EffectiveProjectPolicy = z.infer<typeof EffectiveProjectPolicy>;
+
+const LegacyMode = z.enum(["read_only", "read_write"]);
+
+/** The one mapping of a legacy mode. It never grants Execute. */
+export const capabilitiesOfMode = (mode: z.infer<typeof LegacyMode>): ProjectCapabilities => ({ read: true, write: mode === "read_write", execute: false });
+
+/** A record carrying only a valid legacy mode becomes canonical; anything else, both forms included, is left for the strict schema to refuse. */
+function normalizeLegacyPolicy(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || "capabilities" in input || !("mode" in input)) return input;
+  const { mode, ...rest } = input;
+  const legacy = LegacyMode.safeParse(mode);
+  return legacy.success ? { ...rest, capabilities: capabilitiesOfMode(legacy.data) } : input;
+}
+
+/** For stored configuration and edits only: accepts the legacy form and yields the canonical policy. The wire takes EffectiveProjectPolicy. */
+export const ProjectPolicyInput = z.preprocess(normalizeLegacyPolicy, EffectiveProjectPolicy);
 
 /** Most project policies one snapshot may carry. */
 export const POLICY_SYNC_MAX_PROJECTS = 200;

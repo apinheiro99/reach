@@ -23,9 +23,9 @@ const configFile = path.join(dir, "config.json");
 const baseConfig = () => ({
   mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"),
   clients: [
-    { client_id: "laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", mode: "read_write" }, { project_id: "api", physical_root: "/srv/api", mode: "read_only" }] },
-    { client_id: "desktop", enabled: true, public_key: DESKTOP.publicKey, projects: [{ project_id: "web", physical_root: "/home/u/web", mode: "read_only" }] },
-    { client_id: "off", enabled: false, public_key: newIdentity().publicKey, projects: [{ project_id: "p", physical_root: "/x", mode: "read_only" }] },
+    { client_id: "laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: false } }, { project_id: "api", physical_root: "/srv/api", capabilities: { read: true, write: false, execute: false } }] },
+    { client_id: "desktop", enabled: true, public_key: DESKTOP.publicKey, projects: [{ project_id: "web", physical_root: "/home/u/web", capabilities: { read: true, write: false, execute: false } }] },
+    { client_id: "off", enabled: false, public_key: newIdentity().publicKey, projects: [{ project_id: "p", physical_root: "/x", capabilities: { read: true, write: false, execute: false } }] },
   ],
 });
 const writeConfig = (config: unknown) => writeFileSync(configFile, JSON.stringify(config));
@@ -391,7 +391,7 @@ test("syncPolicy sends the new full snapshot after a reload; a removed project d
   const c = await t.connect();
   await until(() => c.frames.length === 3, "admitted");
   const next = baseConfig();
-  next.clients[0]!.projects = [{ project_id: "only", physical_root: "/srv/only", mode: "read_only" }];
+  next.clients[0]!.projects = [{ project_id: "only", physical_root: "/srv/only", capabilities: { read: true, write: false, execute: false } }];
   writeConfig(next);
   t.config.reload();
   t.registry.syncAllPolicies();

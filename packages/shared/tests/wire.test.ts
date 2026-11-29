@@ -108,7 +108,7 @@ test("request envelope: needs request_id, project_id and a known typed operation
   assert.equal(RequestEnvelope.safeParse(request({ op: "fs_list" })).success, true);
 });
 
-const policyFrame = { kind: "policy_sync", policies: [{ project_id: "p1", physical_root: "/srv/p1", mode: "read_only" }] };
+const policyFrame = { kind: "policy_sync", policies: [{ project_id: "p1", physical_root: "/srv/p1", capabilities: { read: true, write: false, execute: false } }] };
 const responseFrame = { kind: "response", request_id: "req-1", ok: true, result: { op: "fs_write", path: "a.txt", bytes: 3 } };
 
 test("direction: the Client sends hello and responses, the Server sends challenge, welcome, reject, policy and requests", () => {
@@ -130,8 +130,8 @@ test("policy_sync: strict full snapshot, bounded, with absolute roots", () => {
   assert.equal(PolicySync.safeParse(policyFrame).success, true);
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [] }).success, true, "an empty snapshot removes every project");
   assert.equal(PolicySync.safeParse({ ...policyFrame, extra: 1 }).success, false);
-  assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [{ project_id: "p", physical_root: "rel", mode: "read_only" }] }).success, false);
-  const many = Array.from({ length: POLICY_SYNC_MAX_PROJECTS + 1 }, (_, i) => ({ project_id: `p${i}`, physical_root: "/r", mode: "read_only" }));
+  assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [{ project_id: "p", physical_root: "rel", capabilities: { read: true, write: false, execute: false } }] }).success, false);
+  const many = Array.from({ length: POLICY_SYNC_MAX_PROJECTS + 1 }, (_, i) => ({ project_id: `p${i}`, physical_root: "/r", capabilities: { read: true, write: false, execute: false } }));
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: many }).success, false);
 });
 
