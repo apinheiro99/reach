@@ -12,6 +12,7 @@ import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 import {
   ClientAuthBegin,
   capabilityDenial,
+  EXEC_INDETERMINATE_ERROR,
   ClientHello,
   type ClientPolicyResult,
   type ClientUpdateState,
@@ -22,6 +23,7 @@ import {
   MUTATION_INDETERMINATE_ERROR,
   parseWire,
   RequestEnvelope,
+  requiredCapability,
   ResponseEnvelope,
   SessionMessage,
   type Operation,
@@ -30,6 +32,7 @@ import {
   type WireError,
 } from "@reach-mcp/shared/wire";
 import { NO_AUDIT, type Audit } from "./audit.ts";
+import { NO_TRANSCRIPTS, type ExecTranscripts } from "./exec-transcripts.ts";
 import { clientRuntimeOf, type RuntimeSettings } from "@reach-mcp/shared/runtime-settings";
 import type { ClientAdmission, ServerConfigStore } from "./config.ts";
 import { NO_LOGGER, type Logger } from "./logging.ts";
@@ -62,6 +65,7 @@ export type ConnectionOptions = {
   /** Operational log and audit trail; the registry emits its own lifecycle events directly. Default: none. */
   logger?: Logger;
   audit?: Audit;
+  transcripts?: ExecTranscripts;
 };
 
 /** `compatible` false is a management-only session: authenticated and live, but never given policy, requests or key rotation. */
@@ -71,7 +75,7 @@ type Rotation = { id: string; session: Session; settle: (result: RotationResult)
 export type { UpdateStatus, UpdateView } from "./update-lifecycle.ts";
 export type UpdateResult = "accepted" | "offline" | "current" | "unsupported" | "busy";
 export type RotationResult = "rotated" | "offline" | "busy" | "timeout" | "refused";
-type Pending = { session: Session; mutation: boolean; settle: (response: ResponseEnvelope) => void; cancel: () => void };
+type Pending = { session: Session; op: Operation["op"]; settle: (response: ResponseEnvelope) => void; cancel: () => void };
 
 /** The policy refusal a Client has standing: its latest cause, when it was last reported (Server time) and how many times in a row. */
 export type PolicyRefusal = { reason: PolicyRefusalReason; project_id?: string; refused_at: number; occurrences: number };
@@ -104,6 +108,7 @@ export class ClientConnectionRegistry {
   readonly #schedule: Schedule;
   readonly #logger: Logger;
   readonly #audit: Audit;
+  readonly #transcripts: ExecTranscripts;
   #cancelSweep: (() => void) | null = null;
   /** Outcomes of requests that were sent; the only request counters in the Server. */
   #completed = 0;
@@ -121,11 +126,14 @@ export class ClientConnectionRegistry {
     this.#schedule = options.schedule ?? realSchedule;
     this.#logger = options.logger ?? NO_LOGGER;
     this.#audit = options.audit ?? NO_AUDIT;
+    this.#transcripts = options.transcripts ?? NO_TRANSCRIPTS;
   }
 
   #handshakeTimeoutMs = (): number => this.#options.handshakeTimeoutMs ?? this.#settings().handshake_timeout_ms;
   #staleMs = (): number => this.#options.staleMs ?? this.#settings().stale_ms;
   #requestTimeoutMs = (): number => this.#options.requestTimeoutMs ?? this.#settings().request_timeout_ms;
+  /** The Client's own deadline for a command; zero for anything else. */
+  #commandMs = (operation: Operation): number => (operation.op === "exec_run" ? (operation.timeout_ms ?? this.#settings().exec_default_timeout_ms) : 0);
 
   /** Starts the periodic stale check; stop() ends it. */
   start(): void {
@@ -354,7 +362,9 @@ export class ClientConnectionRegistry {
     if (this.#pending.has(requestId)) return refuse({ code: "BAD_REQUEST", message: "request id already in flight" });
     const envelope = parseWire(RequestEnvelope, { kind: "request", request_id: requestId, project_id: projectId, operation });
     if (!envelope.ok) return refuse(envelope.error);
-    const mutation = isMutation(operation.op);
+    const commandMs = this.#commandMs(operation);
+    // Durable before the Client can start anything.
+    if (operation.op === "exec_run") this.#transcripts.start({ request_id: requestId, client_id: clientId, project_id: projectId, timeout_ms: commandMs, command: operation.command, cwd: operation.cwd ?? "." });
     return new Promise<ResponseEnvelope>((resolve) => {
       let timedOut = false;
       const settle = (response: ResponseEnvelope) => {
@@ -368,10 +378,10 @@ export class ClientConnectionRegistry {
       };
       const cancel = this.#schedule(() => {
         timedOut = true;
-        settle(failureResponse(requestId, this.#lost(mutation, "request timed out")));
-      }, this.#requestTimeoutMs());
-      this.#pending.set(requestId, { session, mutation, settle, cancel });
-      if (!this.#send(session, envelope.data)) settle(failureResponse(requestId, this.#lost(mutation, "client is offline")));
+        settle(failureResponse(requestId, this.#lost(operation.op, "request timed out")));
+      }, commandMs + this.#requestTimeoutMs());
+      this.#pending.set(requestId, { session, op: operation.op, settle, cancel });
+      if (!this.#send(session, envelope.data)) settle(failureResponse(requestId, this.#lost(operation.op, "client is offline")));
     });
   }
 
@@ -386,21 +396,23 @@ export class ClientConnectionRegistry {
     return parts.flatMap(([key, value]) => (value ? [` ${key}=${value}`] : [])).join("");
   }
 
-  /** The one place a sent request is logged and, if it changes files, audited: exactly once, at its terminal outcome. */
+  /** The one place a sent request is logged and, unless it only reads, audited: exactly once, at its terminal outcome. */
   #recordOutcome(clientId: string, projectId: string, operation: Operation, response: ResponseEnvelope, timedOut: boolean): void {
     const where = `op=${operation.op} client_id=${clientId} project_id=${projectId}${this.#who(clientId)}`;
     const result = timedOut ? "timed_out" : response.ok ? "ok" : response.error.code;
     if (timedOut) this.#logger.log("ERROR", "connections", `request timed out ${where}`, response.request_id);
     else if (response.ok) this.#logger.log("INFO", "connections", `request completed ${where}`, response.request_id);
     else this.#logger.log("WARNING", "connections", `request failed ${where} code=${response.error.code}`, response.request_id);
-    if (isMutation(operation.op)) {
+    if (operation.op === "exec_run") this.#transcripts.finish({ request_id: response.request_id, client_id: clientId, project_id: projectId }, result, response);
+    if (requiredCapability(operation.op) !== "read") {
       this.#audit.record({ actor: "chatgpt", action: operation.op, client_id: clientId, project_id: projectId, ...("path" in operation ? { target: operation.path } : {}), request_id: response.request_id, result });
     }
   }
 
-  /** What a caller learns when no response arrived: a mutation may or may not have run, a read simply failed. */
-  #lost(mutation: boolean, text: string): WireError {
-    return mutation ? MUTATION_INDETERMINATE_ERROR : { code: "INTERNAL", message: text };
+  /** What a caller learns when no response arrived: a mutation or a command may or may not have run, a read simply failed. */
+  #lost(op: Operation["op"], text: string): WireError {
+    if (op === "exec_run") return EXEC_INDETERMINATE_ERROR;
+    return isMutation(op) ? MUTATION_INDETERMINATE_ERROR : { code: "INTERNAL", message: text };
   }
 
   /** The one id generator of the registry: a prefix and a random UUID, for requests and rotations alike. */
@@ -634,7 +646,7 @@ export class ClientConnectionRegistry {
     // The disconnect that follows an already logged refusal adds nothing; every other disconnect is logged.
     if (!session.repeatedRefusal) this.#logger.log("RUNNING", "connections", `client disconnected client_id=${session.clientId}${this.#who(session.clientId)}`);
     for (const [id, pending] of [...this.#pending]) {
-      if (pending.session === session) pending.settle(failureResponse(id, this.#lost(pending.mutation, "client disconnected")));
+      if (pending.session === session) pending.settle(failureResponse(id, this.#lost(pending.op, "client disconnected")));
     }
   }
 }

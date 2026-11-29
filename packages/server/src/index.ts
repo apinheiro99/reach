@@ -13,4 +13,5 @@ export { ProposalStore, type DecisionResult, type DiffEntry, type ProposalDeps, 
 export { RotatingTextWriter, oneLine, type LogSettings, type RotatingTextDeps } from "./rotating-text.ts";
 export { redact, REDACTED } from "./redact.ts";
 export { LOG_LEVELS, NO_LOGGER, OperationalLogger, type Level, type Logger } from "./logging.ts";
+export { ExecTranscriptStore, NO_TRANSCRIPTS, type ExecTranscript, type ExecTranscripts } from "./exec-transcripts.ts";
 export { AuditWriter, NO_AUDIT, type Audit, type AuditEvent } from "./audit.ts";

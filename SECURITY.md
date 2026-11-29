@@ -15,13 +15,13 @@ File content requested through REACH may be transmitted to ChatGPT and OpenAI as
 - Access is limited to explicitly configured project roots, inside the Client's local root anchors; paths outside them are refused.
 - Clients are outbound-only: they open the connection to the Server and accept no inbound REACH connections.
 - Secret-bearing files are not exposed through ordinary reads.
-- The running product executes no commands. Bounded Linux command execution is approved as an explicit, disabled-by-default per-project capability ([ADR-0006](docs/decisions/ADR-0006-read-write-execute-client-local-execution.md)) and is not implemented yet.
+- Commands run only where a project explicitly grants Execute, which is disabled by default, and only on a Linux Client: one bounded command at a time per project, as the Client's own account ([ADR-0006](docs/decisions/ADR-0006-read-write-execute-client-local-execution.md)). The project root and path rules do not confine what a command can reach. The Server keeps each command and its output in rotating transcript files with best-effort redaction, readable through MCP by anyone holding the MCP bearer for an Execute-enabled project; the audit trail never holds them.
 - No real secret is stored in this repository, and logs and CI output must not echo secrets.
 
 ## What REACH does not guarantee
 
 - It does not protect content once it has been delivered to ChatGPT or OpenAI.
-- It is not a sandbox: once implemented, Execute is shell-equivalent authority with the OS privileges of the Client's account. REACH does not defend a host that is already compromised.
+- It is not a sandbox: Execute is shell-equivalent authority with the OS privileges of the Client's account. REACH does not defend a host that is already compromised.
 - It is pre-release software: the behavior above describes the design, and features land in later versions.
 
 ## Reporting a security issue

@@ -22,7 +22,7 @@ type MissingFsCodes = Exclude<FsErrorCode, (typeof FS_ERROR_CODES)[number]>;
 const allFsCodesListed: MissingFsCodes extends never ? true : never = true;
 void allFsCodesListed;
 
-export const TRANSPORT_ERROR_CODES = ["AUTH_FAILED", "PENDING_APPROVAL", "CLIENT_DISABLED", "DUPLICATE_CLIENT", "INCOMPATIBLE_BUILD", "BAD_REQUEST", "INTERNAL", "MUTATION_INDETERMINATE"] as const;
+export const TRANSPORT_ERROR_CODES = ["AUTH_FAILED", "PENDING_APPROVAL", "CLIENT_DISABLED", "DUPLICATE_CLIENT", "INCOMPATIBLE_BUILD", "BAD_REQUEST", "BUSY", "INTERNAL", "MUTATION_INDETERMINATE", "EXEC_INDETERMINATE"] as const;
 
 export const WireErrorCode = z.enum([...FS_ERROR_CODES, ...TRANSPORT_ERROR_CODES]);
 export type WireErrorCode = z.infer<typeof WireErrorCode>;
@@ -64,3 +64,6 @@ export function incompatibleBuildError(clientBuild: string, serverBuild: string)
 
 /** What a caller learns when a mutation may or may not have run: never retried. The one canonical text for every component. */
 export const MUTATION_INDETERMINATE_ERROR: WireError = { code: "MUTATION_INDETERMINATE", message: "mutation outcome is unknown; it is not retried" };
+
+/** The same for a command, which may still have run or be running: never retried; its transcript tells what is known. */
+export const EXEC_INDETERMINATE_ERROR: WireError = { code: "EXEC_INDETERMINATE", message: "command outcome is unknown; it is not retried. Read its transcript by this request_id" };

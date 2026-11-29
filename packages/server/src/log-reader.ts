@@ -52,7 +52,7 @@ function parseAudit(line: string): LogEvent | null {
 }
 
 /** The last `bytes` of one canonical regular file; null for anything else (symlink, directory, vanished). Never follows a link. */
-function tail(file: string, bytes: number): string | null {
+export function tail(file: string, bytes: number): string | null {
   try {
     if (!lstatSync(file).isFile()) return null;
     const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));

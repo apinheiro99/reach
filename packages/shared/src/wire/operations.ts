@@ -1,15 +1,19 @@
-// The typed operation surface of the Story 5 capabilities (filesystem and the transitional read-only Git inspection),
-// as plain JSON data. Arguments mirror the shared reader, writer and the read-only Git inspector; nothing here implements them.
+// The typed operation surface (filesystem, command execution and the transitional read-only Git inspection), as plain JSON
+// data. Filesystem and Git arguments mirror the shared reader, writer and inspector; nothing here implements them.
 // No generic "operation: string / payload: unknown" escape hatch exists: an unknown op is a validation error.
 import { z } from "zod";
+import { RUNTIME_KNOBS } from "../runtime-settings.ts";
 import type { WireError } from "./errors.ts";
-import { WIRE_MAX_BASE64, WIRE_MAX_TEXT, WirePath } from "./ids.ts";
+import { WIRE_MAX_BASE64, WIRE_MAX_COMMAND, WIRE_MAX_TEXT, WirePath } from "./ids.ts";
 import type { ProjectCapabilities } from "./policy.ts";
 
 const count = z.int().min(0);
 const posInt = z.int().min(1);
 const text = z.string().max(WIRE_MAX_TEXT);
 const globs = z.array(z.string().max(512)).max(50);
+
+/** A directory inside the project, written relative to its root. The Client's path policy remains the confinement authority. */
+const ProjectRelativePath = WirePath.refine((p) => !/^([\\/]|[A-Za-z]:)/.test(p) && !p.split(/[\\/]/).includes(".."), { message: "must be relative to the project root" });
 
 // ---- requests -------------------------------------------------------------------------------------------------
 
@@ -34,6 +38,8 @@ export const Operation = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("fs_write"), path: WirePath, content: z.string().max(WIRE_MAX_BASE64), encoding: z.enum(["utf8", "base64"]).optional() }),
   z.strictObject({ op: z.literal("fs_edit"), path: WirePath, old_text: z.string().min(1).max(WIRE_MAX_TEXT), new_text: text, replace_all: z.boolean().optional() }),
   z.strictObject({ op: z.literal("fs_remove"), path: WirePath }),
+  // one non-interactive command; no stdin, environment, shell, user or elevation choice exists
+  z.strictObject({ op: z.literal("exec_run"), command: z.string().min(1).max(WIRE_MAX_COMMAND), cwd: ProjectRelativePath.optional(), timeout_ms: posInt.max(RUNTIME_KNOBS.exec_default_timeout_ms.max).optional() }),
   // transitional, read-only Git inspection
   z.strictObject({ op: z.literal("git_status") }),
   z.strictObject({ op: z.literal("git_diff"), base: z.string().max(100).optional(), head: z.string().max(100).optional(), staged: z.boolean().optional(), paths: z.array(WirePath).max(50).optional(), stat: z.boolean().optional() }),
@@ -55,6 +61,7 @@ const REQUIRED_CAPABILITY = {
   fs_write: "write",
   fs_edit: "write",
   fs_remove: "write",
+  exec_run: "execute",
   git_status: "read",
   git_diff: "read",
   git_log: "read",
@@ -63,7 +70,7 @@ const REQUIRED_CAPABILITY = {
 
 export const requiredCapability = (op: Operation["op"]) => REQUIRED_CAPABILITY[op];
 
-/** Operations that change the project; everything else is a read. The Client queues mutations per project. */
+/** Filesystem mutations, which the Client queues per project. A command is not one: it has its own concurrency rule. */
 export const isMutation = (op: Operation["op"]): boolean => requiredCapability(op) === "write";
 
 /** The refusal for an operation the project does not grant, or null when it does. Capabilities never imply each other. */
@@ -127,6 +134,16 @@ export const OperationResult = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("fs_write"), path: WirePath, bytes: count }),
   z.strictObject({ op: z.literal("fs_edit"), path: WirePath, bytes: count, replacements: posInt }),
   z.strictObject({ op: z.literal("fs_remove"), path: WirePath, moved_to: WirePath }),
+  z.strictObject({
+    op: z.literal("exec_run"),
+    exit_code: z.int().nullable(),
+    signal: z.string().max(32).nullable(),
+    timed_out: z.boolean(),
+    stdout: text,
+    stderr: text,
+    stdout_truncated: z.boolean(),
+    stderr_truncated: z.boolean(),
+  }),
   z.strictObject({
     op: z.literal("git_status"),
     branch: z.string().nullable(),
