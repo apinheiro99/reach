@@ -12,14 +12,16 @@ SERVICE_USER=reach-mcp
 DEFAULT_STATE_DIR=/var/lib/reach-mcp-client
 DEFAULT_INSTALL_DIR=/opt/reach-mcp-client
 DEFAULT_UNIT_DIR=/etc/systemd/system
+DEFAULT_CONTROL_DIR=/etc/reach-mcp-client
 
 usage() {
   cat >&2 <<EOF
-usage: install.sh --server-origin http://<host>[:<port>] [--root <abs-dir>] [--state-dir <abs-dir>] [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--staged <abs-file>] [--recover-trust] [--run-as-user <existing-user>] [--allow-whole-disk] [--test-no-system]
+usage: install.sh --server-origin http://<host>[:<port>] [--root <abs-dir>] [--state-dir <abs-dir>] [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--control-dir <abs-dir>] [--staged <abs-file>] [--recover-trust] [--run-as-user <existing-user>] [--allow-whole-disk] [--test-no-system]
   --root         the one physical root the Client may serve; default <state-dir>/root (any directory, including /)
   --run-as-user  run the Client as this existing account (Read, Write and Execute then have exactly its permissions); it is never created,
                  changed or removed. Without it an installed Client keeps the account of its unit; a first install uses the dedicated $SERVICE_USER account, created when absent
   --allow-whole-disk  required to share / (the whole disk) as the root; without it the installer stops and shows the warning
+  --control-dir  root-only directory of the privileged update control (Server origin and trust key), default $DEFAULT_CONTROL_DIR
   --staged       an already downloaded archive (an operator-triggered update stages it); it is still checked against the manifest's size and SHA-256 before anything changes
   --recover-trust  explicit recovery after the Server key was lost: replaces the pinned Server key and resets its epoch and generation, only when REACH_SERVER_TRUST_KEY (the new key, obtained out of band) is set and equals the key the Server publishes; never with --staged
   --test-no-system  tests only: no account, ownership or systemd change; the unit is written and not started
@@ -32,13 +34,13 @@ die() {
   exit 2
 }
 
-staged="" recover="" run_as_user="" origin="" root="" root_given="" whole_disk="" state_dir="$DEFAULT_STATE_DIR" install_dir="$DEFAULT_INSTALL_DIR" unit_dir="$DEFAULT_UNIT_DIR" system=1
+staged="" recover="" run_as_user="" origin="" root="" root_given="" whole_disk="" state_dir="$DEFAULT_STATE_DIR" install_dir="$DEFAULT_INSTALL_DIR" unit_dir="$DEFAULT_UNIT_DIR" control_dir="" system=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --test-no-system) system=0; shift; continue ;;
     --allow-whole-disk) whole_disk=1; shift; continue ;;
     --recover-trust) recover=1; shift; continue ;;
-    --server-origin | --root | --state-dir | --install-dir | --unit-dir | --staged | --run-as-user) [ $# -ge 2 ] || usage ;;
+    --server-origin | --root | --state-dir | --install-dir | --unit-dir | --control-dir | --staged | --run-as-user) [ $# -ge 2 ] || usage ;;
     *) usage ;;
   esac
   case "$1" in
@@ -47,6 +49,7 @@ while [ $# -gt 0 ]; do
     --state-dir) state_dir="$2" ;;
     --install-dir) install_dir="$2" ;;
     --unit-dir) unit_dir="$2" ;;
+    --control-dir) control_dir="$2" ;;
     --staged) staged="$2" ;;
     --run-as-user) run_as_user="$2"; [ -n "$run_as_user" ] || usage ;;
   esac
@@ -92,6 +95,14 @@ abs_path --state-dir "$state_dir"
 abs_path --install-dir "$install_dir"
 abs_path --unit-dir "$unit_dir"
 state_dir="${state_dir%/}"
+# A test install never writes under the host's /etc.
+if [ -z "$control_dir" ]; then if [ "$system" = 1 ]; then control_dir="$DEFAULT_CONTROL_DIR"; else control_dir="${unit_dir%/}/reach-mcp-client-control"; fi; fi
+abs_path --control-dir "$control_dir"
+control_dir="${control_dir%/}"
+case "$control_dir/" in "$state_dir"/*) die "--control-dir must be outside the state directory, which the runtime account can write" ;; esac
+control="$control_dir/update-control.env"
+# These files live where the runtime account can write and this script runs as root: a link there is never followed.
+for f in "$state_dir/bootstrap.env" "$state_dir/install-receipt.json"; do [ ! -L "$f" ] || die "$f is a symbolic link: refusing to use it"; done
 if [ -d "$state_dir" ] && [ -n "$(ls -A "$state_dir")" ] && [ ! -f "$state_dir/install-receipt.json" ] && [ ! -f "$state_dir/bootstrap.env" ]; then
   die "$state_dir exists, is not empty and is not a REACH Client state directory: refusing to use it"
 fi
@@ -211,6 +222,8 @@ if [ -n "$recover" ]; then
   [ -n "${REACH_SERVER_TRUST_KEY:-}" ] || die "--recover-trust needs REACH_SERVER_TRUST_KEY set to the new Server public key, obtained out of band: nothing was changed"
 elif [ -n "$existing_pin" ] && [ "$existing_pin" != "$server_key" ]; then
   die "the Server publishes a key that differs from the one pinned in $state_dir/bootstrap.env: nothing was changed. If the Server key was really replaced, rerun with --recover-trust and REACH_SERVER_TRUST_KEY set to the new key obtained out of band"
+elif [ -f "$control" ] && [ "$(sed -n 's/^REACH_SERVER_TRUST_KEY=//p' "$control")" != "$server_key" ]; then
+  die "the Server publishes a key that differs from the one in $control: nothing was changed. If the Server key was really replaced, rerun with --recover-trust and REACH_SERVER_TRUST_KEY set to the new key obtained out of band"
 fi
 
 # Read and validate the manifest, select the one client/linux/<arch> entry. Prints: relative path, sha256, size, build id.
@@ -278,19 +291,28 @@ if [ ! -f "$bootstrap" ] || [ -f "$receipt" ]; then
   fi
 fi
 ws="ws://$authority/client"
+# The bootstrap with this Server's pin and without the old pin's freshness state.
+repin() {
+  sed -e '/^REACH_SERVER_TRUST_KEY=/d' -e '/^REACH_RELEASE_EPOCH=/d' -e '/^REACH_RELEASE_DIGEST=/d' -e '/^REACH_ROTATION_GENERATION=/d' "$bootstrap"
+  printf 'REACH_SERVER_TRUST_KEY=%s\n' "$server_key"
+}
+# Writes a command's output to a private file that must not exist yet (noclobber opens it exclusively, so a planted link is not followed).
+new_file() {
+  target="$1"
+  shift
+  rm -f "$target"
+  (umask 077; set -C; "$@" >"$target")
+}
 if [ -f "$bootstrap" ]; then
   # A rerun keeps the identity and the root; only the endpoint follows the origin given now.
   if ! grep -qx "REACH_SERVER_URL=$ws" "$bootstrap"; then
-    sed "s|^REACH_SERVER_URL=.*|REACH_SERVER_URL=$ws|" "$bootstrap" >"$bootstrap.tmp.$$"
-    chmod 600 "$bootstrap.tmp.$$"
+    new_file "$bootstrap.tmp.$$" sed "s|^REACH_SERVER_URL=.*|REACH_SERVER_URL=$ws|" "$bootstrap"
     mv "$bootstrap.tmp.$$" "$bootstrap"
   fi
   # A bootstrap without a pin (a Client installed before pinning) gets it once; with --recover-trust a different pin is replaced and its epoch, digest and generation are reset
   # together, atomically, because a restarted Server restarts them too. Otherwise an existing pin was proved equal above and nothing about it changes.
   if { [ -z "$existing_pin" ] || { [ -n "$recover" ] && [ "$existing_pin" != "$server_key" ]; }; }; then
-    sed -e '/^REACH_SERVER_TRUST_KEY=/d' -e '/^REACH_RELEASE_EPOCH=/d' -e '/^REACH_RELEASE_DIGEST=/d' -e '/^REACH_ROTATION_GENERATION=/d' "$bootstrap" >"$bootstrap.tmp.$$"
-    printf 'REACH_SERVER_TRUST_KEY=%s\n' "$server_key" >>"$bootstrap.tmp.$$"
-    chmod 600 "$bootstrap.tmp.$$"
+    new_file "$bootstrap.tmp.$$" repin
     mv "$bootstrap.tmp.$$" "$bootstrap"
   fi
 else
@@ -299,7 +321,13 @@ else
 fi
 if [ "$system" = 1 ]; then chown -R "$run_user:" "$state_dir"; fi
 
-set -- --archive "$work/client.tgz" --bootstrap "$bootstrap" --build "$build" --install-dir "$install_dir" --unit-dir "$unit_dir" --node "$node_bin" --allow-insecure-ws
+# The privileged update takes the Server origin and trust key from here only: root-owned, never from anything the runtime account can write.
+mkdir -p "$control_dir"
+chmod 755 "$control_dir"
+new_file "$control.tmp" printf 'REACH_SERVER_ORIGIN=%s\nREACH_SERVER_TRUST_KEY=%s\n' "$origin" "$server_key"
+mv "$control.tmp" "$control"
+
+set -- --control-dir "$control_dir" --archive "$work/client.tgz" --bootstrap "$bootstrap" --build "$build" --install-dir "$install_dir" --unit-dir "$unit_dir" --node "$node_bin" --allow-insecure-ws
 if [ "$system" = 1 ]; then set -- "$@" --user "$run_user" --enable; fi
 sh "$work/reach-client/deploy/install-linux.sh" "$@"
 
@@ -308,7 +336,8 @@ WRITE_RECEIPT='
 const fs = require("node:fs");
 const [file, installDir, stateDir, bootstrap, root, unitDir, user, ownState, ownRoot, ownUser] = process.argv.slice(1);
 const receipt = { schema_version: 1, platform: "linux", install_dir: installDir, state_dir: stateDir, bootstrap, root, unit_dir: unitDir, unit_name: "reach-mcp-client.service", service_user: user === "" ? null : user, owned: { state_dir: ownState === "1", root: ownRoot === "1", service_user: ownUser === "1" } };
-fs.writeFileSync(file + ".tmp", JSON.stringify(receipt, null, 2) + "\n");
+fs.rmSync(file + ".tmp", { force: true });
+fs.writeFileSync(file + ".tmp", JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
 fs.renameSync(file + ".tmp", file);
 '
 if [ "$system" = 1 ]; then receipt_user="$run_user"; else receipt_user=""; fi

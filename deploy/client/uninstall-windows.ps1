@@ -56,6 +56,9 @@ if ($null -ne $Task) {
   Stop-ScheduledTask -TaskName $R.task_name -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $R.task_name -Confirm:$false
   Unregister-ScheduledTask -TaskName 'REACH Client Update' -Confirm:$false -ErrorAction SilentlyContinue
+  $PrivilegedDir = Join-Path $env:ProgramData 'REACH\Privileged'
+  foreach ($name in @('apply-update-windows.ps1', 'update-control.env')) { Remove-Item -LiteralPath (Join-Path $PrivilegedDir $name) -Force -ErrorAction SilentlyContinue }
+  if ((Test-Path -LiteralPath $PrivilegedDir) -and -not (Get-ChildItem -LiteralPath $PrivilegedDir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $PrivilegedDir -Force }
 }
 
 # Only Node processes started from the recorded install directory are stopped, then the runtime goes: only a directory that holds the REACH launcher.

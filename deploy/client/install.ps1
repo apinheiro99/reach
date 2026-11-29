@@ -16,6 +16,9 @@ $Root = if ($env:REACH_ROOT) { $env:REACH_ROOT } else { Join-Path $StateDir 'roo
 $Origin = "$env:REACH_SERVER_ORIGIN".TrimEnd('/')
 # An archive the Client already downloaded (an operator-triggered update); it is still checked against the manifest below before anything changes.
 $Staged = $env:REACH_STAGED
+# Root of the privileged update half: its script and control (Server origin and trust key), SYSTEM and Administrators only, never under the state directory.
+$PrivilegedDir = Join-Path $env:ProgramData 'REACH\Privileged'
+$Control = Join-Path $PrivilegedDir 'update-control.env'
 
 function Fail([string]$Message) { throw "install.ps1: $Message" }
 
@@ -98,6 +101,8 @@ try {
   if ($Recover) {
     if ($Staged) { Fail 'REACH_RECOVER_TRUST cannot be combined with an update: an update never changes the pinned Server key' }
     if ("$env:REACH_SERVER_TRUST_KEY" -eq '') { Fail 'REACH_RECOVER_TRUST needs REACH_SERVER_TRUST_KEY set to the new Server public key, obtained out of band: nothing was changed' }
+  } elseif ((Test-Path -LiteralPath $Control -PathType Leaf) -and -not ([IO.File]::ReadAllLines($Control) -ccontains "REACH_SERVER_TRUST_KEY=$ServerKey")) {
+    Fail "the Server publishes a key that differs from the one in ${Control}: nothing was changed. If the Server key was really replaced, set `$env:REACH_RECOVER_TRUST='1' and REACH_SERVER_TRUST_KEY to the new key obtained out of band, then rerun"
   } elseif ($ExistingPin -ne '' -and $ExistingPin -cne $ServerKey) {
     Fail 'the Server publishes a key that differs from the one pinned in the bootstrap: nothing was changed. If the Server key was really replaced, set $env:REACH_RECOVER_TRUST=''1'' and REACH_SERVER_TRUST_KEY to the new key obtained out of band, then rerun'
   }
@@ -160,9 +165,28 @@ try {
     [IO.File]::WriteAllText($Bootstrap, "REACH_SERVER_URL=$Endpoint`nREACH_ROOTS=[`"$RootJson`"]`nREACH_SERVER_TRUST_KEY=$ServerKey`n", $Utf8)
   }
 
+  # Anyone may create folders under ProgramData: ownership is taken and explicit rules are reset before anything is written, and a junction is refused.
+  New-Item -ItemType Directory -Path $PrivilegedDir -Force | Out-Null
+  foreach ($dir in @((Split-Path -Parent $PrivilegedDir), $PrivilegedDir)) {
+    if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "$dir is a link: refusing to use it" }
+    & icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "could not take ownership of $dir" }
+    & icacls.exe $dir /reset | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail "could not reset the ACL of $dir" }
+  }
+  & icacls.exe $PrivilegedDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+  if ($LASTEXITCODE -ne 0) { Fail 'could not restrict the ACL of the privileged directory' }
+  if (Get-ChildItem -LiteralPath $PrivilegedDir -Force) {
+    & icacls.exe "$PrivilegedDir\*" /setowner '*S-1-5-32-544' /T /L | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail 'could not take ownership of the privileged files' }
+    & icacls.exe "$PrivilegedDir\*" /reset /T /L | Out-Null
+    if ($LASTEXITCODE -ne 0) { Fail 'could not reset the ACL of the privileged files' }
+  }
+  [IO.File]::WriteAllText($Control, "REACH_SERVER_ORIGIN=$Origin`nREACH_SERVER_TRUST_KEY=$ServerKey`n", $Utf8)
+
   # A child process with a Bypass policy: a default Windows client refuses to run a .ps1 file, even though iex of this text is allowed.
   $Shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -AllowInsecureWs -Start
+  & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -AllowInsecureWs -Start
   if ($LASTEXITCODE -ne 0) { Fail 'the machine installer failed; see its message above' }
   # The receipt is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts.
   $ReceiptBody = [ordered]@{ schema_version = 1; platform = 'win32'; install_dir = $InstallDir; state_dir = $StateDir; bootstrap = $Bootstrap; root = $Root; task_name = 'REACH Client'; owned = [ordered]@{ state_dir = $OwnState; root = $OwnRoot } }

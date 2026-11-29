@@ -39,12 +39,18 @@ $Work = Join-Path ([IO.Path]::GetTempPath()) ("reach-update-" + [Guid]::NewGuid(
 $Failure = $null
 try {
   if (-not (Test-Path -LiteralPath $Staged -PathType Leaf)) { throw 'no staged archive' }
-  $Url = (Get-Content -LiteralPath $Bootstrap | Where-Object { $_ -like 'REACH_SERVER_URL=*' } | Select-Object -First 1)
-  if ($Url -notmatch '^REACH_SERVER_URL=ws://(?<authority>[^/]+)/client$') { throw 'the bootstrap endpoint is not a ws://host:port/client URL' }
+  # The only authority for where to update from: the control file beside this script, writable by SYSTEM and Administrators only. Never the bootstrap.
+  $Control = Join-Path $PSScriptRoot 'update-control.env'
+  if (-not (Test-Path -LiteralPath $Control -PathType Leaf)) { throw 'the privileged update control is missing: rerun the installer' }
+  $Lines = [IO.File]::ReadAllLines($Control)
+  $Origin = @($Lines | Where-Object { $_ -cmatch '^REACH_SERVER_ORIGIN=http://.+$' })
+  $TrustKey = @($Lines | Where-Object { $_ -cmatch '^REACH_SERVER_TRUST_KEY=[A-Za-z0-9_-]{43}$' })
+  if ($Origin.Count -ne 1 -or $TrustKey.Count -ne 1) { throw 'the privileged update control is malformed' }
   New-Item -ItemType Directory -Path $Work | Out-Null
   $Installer = Join-Path $Work 'install.ps1'
   Copy-Item -LiteralPath (Join-Path $InstallDir 'deploy\install.ps1') -Destination $Installer
-  $env:REACH_SERVER_ORIGIN = "http://$($Matches['authority'])"
+  $env:REACH_SERVER_ORIGIN = $Origin[0].Substring('REACH_SERVER_ORIGIN='.Length)
+  $env:REACH_SERVER_TRUST_KEY = $TrustKey[0].Substring('REACH_SERVER_TRUST_KEY='.Length)
   $env:REACH_STATE_DIR = $StateDir
   $env:REACH_INSTALL_DIR = $InstallDir
   $env:REACH_STAGED = $Staged
