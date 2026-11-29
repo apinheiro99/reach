@@ -125,7 +125,7 @@ const EXEC = { read: false, write: false, execute: true };
 const done = { exit_code: 0, signal: null, timed_out: false, stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: false };
 const exec = (extra: object = {}): Operation => ({ op: "exec_run", command: "true", ...extra });
 
-test("exec_run: Execute and Linux are required before anything runs; cwd goes through the project's path resolver", async () => {
+test("exec_run: Execute and a supported OS are required before anything runs; cwd goes through the project's path resolver", async () => {
   const calls: CommandRequest[] = [];
   const runner = async (request: CommandRequest) => (calls.push(request), done);
   const root = dir("exec-cwd");
@@ -142,8 +142,11 @@ test("exec_run: Execute and Linux are required before anything runs; cwd goes th
   assert.deepEqual(calls.map((c) => [c.cwd, c.timeoutMs]), [[root, RUNTIME_DEFAULTS.exec_default_timeout_ms], [path.join(root, "sub"), 7]]);
   const windows = new ClientDispatcher({ anchors: [anchor], os: "win32", runCommand: runner });
   windows.applyPolicy(snapshot(pol("p", root, { capabilities: EXEC })));
-  assert.equal(fail(await windows.handle(req("p", exec()))), "BAD_REQUEST");
-  assert.equal(calls.length, 2);
+  assert.equal(fail(await windows.handle(req("p", exec()))), "OK");
+  const other = new ClientDispatcher({ anchors: [anchor], os: "darwin", runCommand: runner });
+  other.applyPolicy(snapshot(pol("p", root, { capabilities: EXEC })));
+  assert.equal(fail(await other.handle(req("p", exec()))), "BAD_REQUEST");
+  assert.equal(calls.length, 3);
 });
 
 test("exec_run: a second command of one project is BUSY at once, another project overlaps, and the slot is freed after a failure", async () => {

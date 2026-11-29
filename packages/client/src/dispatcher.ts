@@ -187,7 +187,7 @@ export class ClientDispatcher {
 
   /** One command per project at a time, under the policy and settings active as it starts. */
   async #command(projectId: string, runtime: ProjectRuntime, op: CommandOperation): Promise<OperationResult> {
-    if (this.#os !== "linux") throw new WireFault("BAD_REQUEST", "command execution is supported only on Linux");
+    if (this.#os !== "linux" && this.#os !== "win32") throw new WireFault("BAD_REQUEST", "command execution is supported only on Linux and Windows");
     if (this.#running.has(projectId)) throw new WireFault("BUSY", "a command is already running in this project");
     const { exec_default_timeout_ms, exec_output_bytes } = this.#execution;
     this.#running.add(projectId);
