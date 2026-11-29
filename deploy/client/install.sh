@@ -15,8 +15,10 @@ DEFAULT_UNIT_DIR=/etc/systemd/system
 
 usage() {
   cat >&2 <<EOF
-usage: install.sh --server-origin http://<host>[:<port>] [--root <abs-dir>] [--state-dir <abs-dir>] [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--staged <abs-file>] [--recover-trust] [--allow-whole-disk] [--test-no-system]
+usage: install.sh --server-origin http://<host>[:<port>] [--root <abs-dir>] [--state-dir <abs-dir>] [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--staged <abs-file>] [--recover-trust] [--run-as-user <existing-user>] [--allow-whole-disk] [--test-no-system]
   --root         the one physical root the Client may serve; default <state-dir>/root (any directory, including /)
+  --run-as-user  run the Client as this existing account (Read, Write and Execute then have exactly its permissions); it is never created,
+                 changed or removed. Without it an installed Client keeps the account of its unit; a first install uses the dedicated $SERVICE_USER account, created when absent
   --allow-whole-disk  required to share / (the whole disk) as the root; without it the installer stops and shows the warning
   --staged       an already downloaded archive (an operator-triggered update stages it); it is still checked against the manifest's size and SHA-256 before anything changes
   --recover-trust  explicit recovery after the Server key was lost: replaces the pinned Server key and resets its epoch and generation, only when REACH_SERVER_TRUST_KEY (the new key, obtained out of band) is set and equals the key the Server publishes; never with --staged
@@ -30,13 +32,13 @@ die() {
   exit 2
 }
 
-staged="" recover="" origin="" root="" root_given="" whole_disk="" state_dir="$DEFAULT_STATE_DIR" install_dir="$DEFAULT_INSTALL_DIR" unit_dir="$DEFAULT_UNIT_DIR" system=1
+staged="" recover="" run_as_user="" origin="" root="" root_given="" whole_disk="" state_dir="$DEFAULT_STATE_DIR" install_dir="$DEFAULT_INSTALL_DIR" unit_dir="$DEFAULT_UNIT_DIR" system=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --test-no-system) system=0; shift; continue ;;
     --allow-whole-disk) whole_disk=1; shift; continue ;;
     --recover-trust) recover=1; shift; continue ;;
-    --server-origin | --root | --state-dir | --install-dir | --unit-dir | --staged) [ $# -ge 2 ] || usage ;;
+    --server-origin | --root | --state-dir | --install-dir | --unit-dir | --staged | --run-as-user) [ $# -ge 2 ] || usage ;;
     *) usage ;;
   esac
   case "$1" in
@@ -46,10 +48,15 @@ while [ $# -gt 0 ]; do
     --install-dir) install_dir="$2" ;;
     --unit-dir) unit_dir="$2" ;;
     --staged) staged="$2" ;;
+    --run-as-user) run_as_user="$2"; [ -n "$run_as_user" ] || usage ;;
   esac
   shift 2
 done
 [ -n "$origin" ] || usage
+case "$run_as_user" in
+  "") ;;
+  [!a-z_]* | *[!a-z0-9_-]*) die "--run-as-user is not a plain account name" ;;
+esac
 
 # A plain http:// authority: host name, IPv4 or bracketed IPv6, an optional port, an optional trailing slash, nothing else.
 origin="${origin%/}"
@@ -108,27 +115,10 @@ node_bin="$(command -v node)" || die "Node >= 24 was not found on PATH (sudo may
 [ "$("$node_bin" -p 'process.versions.node.split(".")[0]')" -ge 24 ] 2>/dev/null || die "Node >= 24 is required, found $("$node_bin" -v)"
 [ "$system" = 0 ] || [ "$(id -u)" = 0 ] || die "run as root (sudo sh)"
 
-# The unit runs this exact Node as the service user, so that user must be able to execute it (and traverse every parent directory). Prove it
-# directly, before anything on the machine changes: a Node inside a private home would otherwise install fine and then die with systemd 203/EXEC.
-# An account that does not exist yet is created later with no group memberships, so it can only act as "others": uid 65534 with no groups
-# stands in for it, and nothing is created for the check. The Node runs under sh because setpriv execs its target in a way that skips the parent-directory traversal check of the new uid. Switching users needs root; in --test-no-system as a normal user there is no way to do it, so the check is skipped there.
-if [ "$system" = 1 ] || [ "$(id -u)" = 0 ]; then
-  # runuser and setpriv are util-linux tools that live in /usr/sbin or /usr/bin, which a sudo PATH may not include.
-  sys_path="$PATH:/usr/sbin:/sbin:/usr/bin:/bin"
-  if id "$SERVICE_USER" >/dev/null 2>&1; then
-    runuser_bin="$(PATH="$sys_path" command -v runuser)" || die "runuser was not found: cannot prove that $SERVICE_USER can run $node_bin"
-    (cd / && "$runuser_bin" -u "$SERVICE_USER" -- "$node_bin" -v >/dev/null 2>&1) && node_ok=1 || node_ok=0
-  else
-    setpriv_bin="$(PATH="$sys_path" command -v setpriv)" || die "setpriv was not found: cannot prove that the new $SERVICE_USER account can run $node_bin"
-    (cd / && "$setpriv_bin" --reuid=65534 --regid=65534 --clear-groups sh -c '"$1" -v' sh "$node_bin" >/dev/null 2>&1) && node_ok=1 || node_ok=0
-  fi
-  [ "$node_ok" = 1 ] || die "the service user $SERVICE_USER cannot run $node_bin (a parent directory is probably not traversable, for example a Node inside a private home): install a system Node such as /usr/local/bin/node, put it first on PATH and run again. Nothing was changed."
-fi
-
 # Ownership is decided before the first change: what this installer creates is recorded as owned, anything that already existed is never claimed.
 # A rerun keeps the original flags and the root of the first install; a different --root has to wait for an uninstall.
 receipt="$state_dir/install-receipt.json"
-own_state=0 own_root=0 own_user=0
+own_state=0 own_root=0 own_user=0 prior_user=""
 if [ -f "$receipt" ]; then
   READ_RECEIPT='
 const fs = require("node:fs");
@@ -137,13 +127,15 @@ try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { proces
 if (r.schema_version !== 1 || r.platform !== "linux" || typeof r.root !== "string" || !r.owned) process.exit(2);
 for (const k of ["install_dir", "state_dir", "bootstrap", "unit_dir"]) if (typeof r[k] !== "string") process.exit(2);
 if (r.unit_name !== "reach-mcp-client.service" || r.bootstrap !== r.state_dir + "/bootstrap.env") process.exit(2);
-process.stdout.write([r.root, r.owned.state_dir ? 1 : 0, r.owned.root ? 1 : 0, r.owned.service_user ? 1 : 0, r.install_dir, r.unit_dir, r.state_dir].join("\n") + "\n");
+if (r.service_user !== null && !(typeof r.service_user === "string" && /^[a-z_][a-z0-9_-]*$/.test(r.service_user))) process.exit(2);
+process.stdout.write([r.root, r.owned.state_dir ? 1 : 0, r.owned.root ? 1 : 0, r.owned.service_user ? 1 : 0, r.install_dir, r.unit_dir, r.state_dir, r.service_user ?? ""].join("\n") + "\n");
 '
   prior="$("$node_bin" -e "$READ_RECEIPT" "$receipt")" || die "the install receipt $receipt is unreadable"
   prior_root="$(printf '%s\n' "$prior" | sed -n 1p)"
   own_state="$(printf '%s\n' "$prior" | sed -n 2p)" own_root="$(printf '%s\n' "$prior" | sed -n 3p)" own_user="$(printf '%s\n' "$prior" | sed -n 4p)"
   # The receipt is the identity of one installation: its runtime and unit coordinates cannot be redefined by a rerun.
   prior_install="$(printf '%s\n' "$prior" | sed -n 5p)" prior_unit_dir="$(printf '%s\n' "$prior" | sed -n 6p)" prior_state="$(printf '%s\n' "$prior" | sed -n 7p)"
+  prior_user="$(printf '%s\n' "$prior" | sed -n 8p)"
   [ "$prior_state" = "${state_dir%/}" ] || die "the install receipt $receipt belongs to another state directory"
   if [ "${install_dir%/}" != "$prior_install" ]; then die "this machine is already installed in $prior_install: uninstall first to change --install-dir"; fi
   if [ "${unit_dir%/}" != "$prior_unit_dir" ]; then die "this machine is already installed with units in $prior_unit_dir: uninstall first to change --unit-dir"; fi
@@ -152,7 +144,46 @@ process.stdout.write([r.root, r.owned.state_dir ? 1 : 0, r.owned.root ? 1 : 0, r
 else
   [ -d "$state_dir" ] || own_state=1
   [ -d "$root" ] || own_root=1
-  if [ "$system" = 1 ] && ! id "$SERVICE_USER" >/dev/null 2>&1; then own_user=1; fi
+fi
+# The one runtime identity: the operator's explicit choice, else the User= of the installed REACH unit, else the receipt, else the dedicated
+# default. The unit is root-owned; the receipt sits in a directory the runtime account can write, so it never overrides the unit (an update runs
+# as root) and is rewritten after a successful install. Only the default account may be created here.
+unit="$unit_dir/reach-mcp-client.service"
+unit_user=""
+if [ -f "$unit" ] && grep '^ExecStart=' "$unit" | grep -Fq "\"${install_dir%/}/reach-client.mjs\""; then unit_user="$(sed -n 's/^User=//p' "$unit" | sed -n 1p)"; fi
+run_user="${run_as_user:-${unit_user:-${prior_user:-$SERVICE_USER}}}"
+# Ownership belongs to the account REACH created, which is only ever the default one: another account is never REACH's to remove.
+[ "$run_user" = "$SERVICE_USER" ] || own_user=0
+if [ "$system" = 1 ]; then
+  if ! id "$run_user" >/dev/null 2>&1; then
+    { [ -z "$run_as_user" ] && [ "$run_user" = "$SERVICE_USER" ]; } || die "the account $run_user does not exist: REACH does not create it. Nothing was changed."
+  elif [ "$(id -u "$run_user")" = 0 ]; then
+    die "the account $run_user is root: the Client never runs as root. Nothing was changed."
+  fi
+fi
+
+# The unit runs this exact Node as the runtime account, so that account must be able to execute it (and traverse every parent directory) and to
+# enter and list an existing root. Prove it directly, before anything on the machine changes: a Node inside a private home would otherwise install
+# fine and then die with systemd 203/EXEC. Nothing is chowned or chmodded to make a check pass.
+# An account that does not exist yet is created later with no group memberships, so it can only act as "others": uid 65534 with no groups
+# stands in for it, and nothing is created for the check. Commands run under sh because setpriv execs its target in a way that skips the parent-directory traversal check of the new uid. Switching users needs root; in --test-no-system as a normal user there is no way to do it, so the checks are skipped there.
+if [ "$system" = 1 ] || [ "$(id -u)" = 0 ]; then
+  # runuser and setpriv are util-linux tools that live in /usr/sbin or /usr/bin, which a sudo PATH may not include.
+  sys_path="$PATH:/usr/sbin:/sbin:/usr/bin:/bin"
+  if id "$run_user" >/dev/null 2>&1; then
+    runuser_bin="$(PATH="$sys_path" command -v runuser)" || die "runuser was not found: cannot prove what $run_user can access"
+    as_run_user() { (cd / && "$runuser_bin" -u "$run_user" -- "$@" >/dev/null 2>&1); }
+  else
+    setpriv_bin="$(PATH="$sys_path" command -v setpriv)" || die "setpriv was not found: cannot prove what the new $run_user account can access"
+    as_run_user() { (cd / && "$setpriv_bin" --reuid=65534 --regid=65534 --clear-groups "$@" >/dev/null 2>&1); }
+  fi
+  as_run_user sh -c '"$1" -v' sh "$node_bin" || die "the service user $run_user cannot run $node_bin (a parent directory is probably not traversable, for example a Node inside a private home): install a system Node such as /usr/local/bin/node, put it first on PATH and run again. Nothing was changed."
+  # A root inside the state directory is REACH's own and is handed to the account below. --test-no-system installs no runtime identity, so
+  # there is no account whose access to the root could be proved.
+  case "$root/" in
+    "$state_dir"/*) ;;
+    *) [ "$system" = 0 ] || [ ! -d "$root" ] || as_run_user sh -c 'cd "$1" && ls . >/dev/null' sh "$root" || die "the service user $run_user cannot enter and list the root $root: grant that account access or choose another --run-as-user. Nothing was changed." ;;
+  esac
 fi
 
 work="$(mktemp -d)"
@@ -230,15 +261,21 @@ fi
 
 # Machine changes start here, after everything above was validated.
 bootstrap="$state_dir/bootstrap.env"
-if [ "$system" = 1 ] && ! id "$SERVICE_USER" >/dev/null 2>&1; then
-  useradd --system --home-dir "$state_dir" --no-create-home --shell /usr/sbin/nologin "$SERVICE_USER"
+# Reached with a missing account only for the default one, which is then REACH's to remove.
+if [ "$system" = 1 ] && ! id "$run_user" >/dev/null 2>&1; then
+  useradd --system --home-dir "$state_dir" --no-create-home --shell /usr/sbin/nologin "$run_user"
+  own_user=1
 fi
 # An older install without a receipt keeps its bootstrap and its root untouched: no new path is created for it.
 if [ ! -f "$bootstrap" ] || [ -f "$receipt" ]; then
   mkdir -p "$state_dir" "$root"
   chmod 700 "$state_dir"
-  # Only a root this install created is restricted; an existing root (for example a shared project tree) keeps its owner and mode.
-  if [ "$own_root" = 1 ]; then chmod 700 "$root"; fi
+  # Only a root this run creates on a first install is restricted and handed over; an existing root (for example a shared project tree) keeps its
+  # owner and mode. A rerun trusts no receipt path for this: a root inside the state directory follows the account through the chown below.
+  if [ "$own_root" = 1 ] && [ ! -f "$receipt" ]; then
+    chmod 700 "$root"
+    if [ "$system" = 1 ]; then chown "$run_user:" "$root"; fi
+  fi
 fi
 ws="ws://$authority/client"
 if [ -f "$bootstrap" ]; then
@@ -260,10 +297,10 @@ else
   # The restrictive umask is only for the bootstrap: it must not leak into the low-level installer, whose extracted tree the service user has to read.
   (umask 077; printf 'REACH_SERVER_URL=%s\nREACH_ROOTS=["%s"]\nREACH_SERVER_TRUST_KEY=%s\n' "$ws" "$root" "$server_key" >"$bootstrap")
 fi
-if [ "$system" = 1 ]; then chown -R "$SERVICE_USER:$SERVICE_USER" "$state_dir"; fi
+if [ "$system" = 1 ]; then chown -R "$run_user:" "$state_dir"; fi
 
 set -- --archive "$work/client.tgz" --bootstrap "$bootstrap" --build "$build" --install-dir "$install_dir" --unit-dir "$unit_dir" --node "$node_bin" --allow-insecure-ws
-if [ "$system" = 1 ]; then set -- "$@" --user "$SERVICE_USER" --enable; fi
+if [ "$system" = 1 ]; then set -- "$@" --user "$run_user" --enable; fi
 sh "$work/reach-client/deploy/install-linux.sh" "$@"
 
 # The receipt is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts.
@@ -274,7 +311,7 @@ const receipt = { schema_version: 1, platform: "linux", install_dir: installDir,
 fs.writeFileSync(file + ".tmp", JSON.stringify(receipt, null, 2) + "\n");
 fs.renameSync(file + ".tmp", file);
 '
-if [ "$system" = 1 ]; then receipt_user="$SERVICE_USER"; else receipt_user=""; fi
+if [ "$system" = 1 ]; then receipt_user="$run_user"; else receipt_user=""; fi
 "$node_bin" -e "$WRITE_RECEIPT" "$receipt" "$install_dir" "$state_dir" "$bootstrap" "$root" "$unit_dir" "$receipt_user" "$own_state" "$own_root" "$own_user"
 echo "To remove it later: sudo sh \"$install_dir/deploy/uninstall-linux.sh\" --state-dir \"$state_dir\""
 echo "REACH Client installed. It registers with $origin as Pending; an administrator must Enable it in the Admin UI."
