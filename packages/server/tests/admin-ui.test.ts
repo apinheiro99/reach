@@ -11,7 +11,7 @@ import path from "node:path";
 import { ClientConnectionRegistry, createAdminHandler, ProposalStore, ServerConfigStore } from "../src/index.ts";
 import { renderAdminPage } from "../src/admin-page.ts";
 import { NAV_ITEMS } from "../src/admin-ui/nav.ts";
-import { REDRAW_JS } from "../src/admin-ui/components.ts";
+import { COMPONENT_JS, REDRAW_JS } from "../src/admin-ui/components.ts";
 import { CLIENTS_JS } from "../src/admin-ui/clients.ts";
 import { watchSources } from "../src/admin-ui/dev-reload.ts";
 
@@ -395,6 +395,20 @@ test("Clients table: the unlabeled Access and Auto Update toggles render in thei
   (toggles[0]!.args[2] as (on: boolean) => void)(false);
   (toggles[1]!.args[2] as (on: boolean) => void)(true);
   assert.deepEqual(calls.filter((c) => c[0] !== "GET"), [["POST", "/admin/api/clients/c1/disable"], ["PUT", "/admin/api/clients/c1/auto-update", { auto_update: true }]]);
+});
+
+test("Projects access toggle: the accessible name identifies the Client, in both states, and shows no visible label", () => {
+  const nameOf = (checked: boolean, accessibleName?: string) => {
+    const attrs: Record<string, string> = {};
+    const el = (tag: string) => ({ tag, setAttribute: (k: string, v: string) => { attrs[k] = v; }, addEventListener() {} });
+    const ui = new Function(`${COMPONENT_JS}; return UI;`)() as { el: unknown; toggle(...args: unknown[]): unknown };
+    ui.el = el;
+    ui.toggle("", checked, () => {}, accessibleName);
+    return attrs["aria-label"];
+  };
+  assert.deepEqual([nameOf(true, "Client access: Argus"), nameOf(false, "Client access: Argus")], ["Client access: Argus", "Client access: Argus"]);
+  assert.deepEqual([nameOf(true), nameOf(false)], ["On", "Off"], "callers without a name keep their behaviour");
+  assert.match(uiSource["projects.ts"] as string, /UI\.toggle\("", c\.enabled, \(on\) => setAccess\(c, on\), "Client access: " \+ \(c\.display_name \|\| c\.client_id\)\)/);
 });
 
 test("Clients Status shows the standing policy refusal with project and count, and nothing once it is gone", () => {
