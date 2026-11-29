@@ -245,7 +245,7 @@ test("composition owner audit: each owner is built once, in runtime.ts only", as
   const count = (re: RegExp) => files.filter((f) => !f.endsWith("runtime.ts")).filter((f) => re.test(readFileSync(f, "utf8")));
   assert.deepEqual(count(/new ServerConfigStore\(|new ClientConnectionRegistry\(|new ProposalStore\(|new RotatingTextWriter\(|= createHttpServer\(|= createAdminHandler\(|= createReleaseHandler\(|new ClientTransport\(|new ClientDispatcher\(/), []);
   const runtime = readFileSync(path.join(SRC, "runtime.ts"), "utf8");
-  for (const [name, expected] of [["new ServerConfigStore(", 1], ["new ClientConnectionRegistry(", 1], ["new ProposalStore(", 1], ["new RotatingTextWriter(", 2], ["createHttpServer({ ...common", 1], ["createAdminHandler(", 1], ["createReleaseHandler(", 1]] as const) {
+  for (const [name, expected] of [["new ServerConfigStore(", 1], ["new ClientConnectionRegistry(", 1], ["new ProposalStore(", 1], ["new RotatingTextWriter(", 3], ["createHttpServer({ ...common", 1], ["createAdminHandler(", 1], ["createReleaseHandler(", 1]] as const) {
     assert.equal(runtime.split(name).length - 1, expected, name);
   }
   assert.ok(!/process\.env|child_process|spawn|setInterval/.test(runtime), "no env contract, subprocess or supervisor loop");

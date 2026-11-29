@@ -6,6 +6,7 @@ import { WebSocketServer } from "ws";
 import { authenticateBearer } from "./auth.ts";
 import type { ClientConnectionRegistry } from "./connections.ts";
 import type { ServerConfigStore } from "./config.ts";
+import type { ExecTranscripts } from "./exec-transcripts.ts";
 import { buildHealth } from "./health.ts";
 import { buildMcpServer } from "./mcp.ts";
 import type { ProposalStore } from "./proposals.ts";
@@ -17,6 +18,7 @@ export type HttpServerDeps = {
   connections: ClientConnectionRegistry;
   proposals: ProposalStore;
   serverBuild: string;
+  transcripts?: ExecTranscripts;
   /** Injected build metadata; omitted means the health snapshot reports null. */
   repositoryCommit?: string;
   uptimeSeconds?: () => number;

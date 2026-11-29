@@ -19,6 +19,7 @@ import { createReleaseHandler } from "./release.ts";
 import { OperationalLogger } from "./logging.ts";
 import { parseTrustedSources } from "./trusted-network.ts";
 import { ProposalStore } from "./proposals.ts";
+import { ExecTranscriptStore } from "./exec-transcripts.ts";
 import { RotatingTextWriter } from "./rotating-text.ts";
 import { ServerTrustStore } from "./server-trust.ts";
 
@@ -106,6 +107,7 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const settings = () => config.loggingSettings();
   const logger = new OperationalLogger(new RotatingTextWriter({ dir: args.logs, base: "reach", settings }), undefined, () => config.loggingSettings().level);
   const audit = new AuditWriter(new RotatingTextWriter({ dir: args.logs, base: "audit", settings }));
+  const transcripts = new ExecTranscriptStore({ dir: args.logs, writer: new RotatingTextWriter({ dir: args.logs, base: "exec", settings }), settings });
   try {
     config.loadInitial();
   } catch (error) {
@@ -114,14 +116,14 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   }
   // The one Server trust key, in the same private persistent root as the config; created once, never regenerated when the file exists.
   const trust = new ServerTrustStore(path.join(path.dirname(args.config), SERVER_TRUST_FILE));
-  const connections = new ClientConnectionRegistry({ config, trust, serverBuild: args.build, isBuildCompatible: (clientBuild) => clientBuild === args.build, logger, audit });
+  const connections = new ClientConnectionRegistry({ config, trust, serverBuild: args.build, isBuildCompatible: (clientBuild) => clientBuild === args.build, logger, audit, transcripts });
   const proposals = new ProposalStore({ path: args.proposal, config, connections, logger, audit });
   const common = { config, connections, proposals, serverBuild: args.build, ...(args.repositoryCommit === undefined ? {} : { repositoryCommit: args.repositoryCommit }) };
   const artifacts = args.artifacts === undefined ? undefined : new DirectoryArtifactSource(args.artifacts);
   const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), devLiveReload: args.devLiveReload, logsDir: args.logs, ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
   const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
   const install = createInstallHandler({ audit, ...(artifacts === undefined ? {} : { artifacts }) });
-  const server = createHttpServer({ ...common, release, install });
+  const server = createHttpServer({ ...common, transcripts, release, install });
   const stop = async () => {
     connections.stop();
     await Promise.all([close(server), close(admin)]);

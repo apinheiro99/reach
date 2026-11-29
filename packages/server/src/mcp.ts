@@ -3,12 +3,13 @@
 // schemas are derived from the shared Operation schemas, never copied. Annotations are hints, never authorization.
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { ClientId, Operation, ProjectId, type ResponseEnvelope } from "@reach-mcp/shared/wire";
+import { capabilityDenial, ClientId, Operation, ProjectId, RequestId, type ResponseEnvelope, type WireError } from "@reach-mcp/shared/wire";
 import { ProposedEdit, type ServerConfigStore } from "./config.ts";
 import type { ClientConnectionRegistry } from "./connections.ts";
+import { NO_TRANSCRIPTS, type ExecTranscripts } from "./exec-transcripts.ts";
 import type { ProposalStore } from "./proposals.ts";
 
-export type McpDeps = { config: ServerConfigStore; connections: ClientConnectionRegistry; proposals: ProposalStore; serverBuild: string };
+export type McpDeps = { config: ServerConfigStore; connections: ClientConnectionRegistry; proposals: ProposalStore; serverBuild: string; transcripts?: ExecTranscripts };
 
 type Op = Operation["op"];
 
@@ -53,11 +54,13 @@ const TARGET = { client_id: ClientId, project_id: ProjectId };
 function toToolResult(response: ResponseEnvelope): CallToolResult {
   const request_id = response.request_id;
   if (response.ok) return { content: [{ type: "text", text: JSON.stringify({ request_id, result: response.result }) }], structuredContent: response.result, _meta: { request_id } };
-  return { isError: true, content: [{ type: "text", text: `${response.error.code}: ${response.error.message} (request_id ${request_id})` }], _meta: { request_id } };
+  return { ...toolError(response.error, ` (request_id ${request_id})`), _meta: { request_id } };
 }
 
+const toolError = (error: WireError, suffix = ""): CallToolResult => ({ isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}${suffix}` }] });
+
 /** A fresh server per HTTP request: the stateless transport keeps no MCP session. */
-export function buildMcpServer({ config, connections, proposals, serverBuild }: McpDeps): McpServer {
+export function buildMcpServer({ config, connections, proposals, serverBuild, transcripts = NO_TRANSCRIPTS }: McpDeps): McpServer {
   const server = new McpServer({ name: "reach", version: serverBuild });
 
   server.registerTool(
@@ -95,6 +98,25 @@ export function buildMcpServer({ config, connections, proposals, serverBuild }: 
     (args: unknown): CallToolResult => {
       const result = proposals.propose(args);
       return { ...(result.status === "pending" ? {} : { isError: true }), content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+    },
+  );
+
+  // Server-local: it reads what this Server kept, so the Client may be offline. It takes no path.
+  server.registerTool(
+    "reach_exec_log_get",
+    {
+      description: "Read the transcript of an exec_run (command, directory, output and outcome): the one with request_id, or the latest of the project. Needs the project's Execute capability; secrets are redacted.",
+      inputSchema: z.strictObject({ ...TARGET, request_id: RequestId.optional() }),
+      annotations: { ...READ, title: "Read a command transcript" },
+    },
+    ({ client_id, project_id, request_id }: { client_id: string; project_id: string; request_id?: string | undefined }): CallToolResult => {
+      const project = config.effectivePoliciesFor(client_id)?.find((p) => p.project_id === project_id);
+      if (!project) return toolError({ code: "NOT_FOUND", message: "unknown client or project" });
+      const denial = capabilityDenial(project.capabilities, "exec_run");
+      if (denial) return toolError(denial);
+      const transcript = transcripts.read(client_id, project_id, request_id);
+      if (!transcript) return toolError({ code: "NOT_FOUND", message: "no transcript found" });
+      return { content: [{ type: "text", text: JSON.stringify(transcript) }], structuredContent: transcript };
     },
   );
 
