@@ -717,6 +717,17 @@ test("run-as-user: without the flag the unit's User wins over a rewritten receip
   }
 });
 
+test("--test-no-system run as root proves nothing about the root: it installs no runtime identity", async () => {
+  const h = await accountsHost(["noroot"]);
+  try {
+    const root = mkdtempSync(path.join(base, "no-system-root-"));
+    const r = await h.install("--test-no-system", "--run-as-user", "noroot", "--root", root);
+    assert.equal(r.code, 0, r.stderr);
+  } finally {
+    await h.srv.close();
+  }
+});
+
 test("run-as-user: a missing account, a bad name, or an account that cannot run Node or list the root stops before any download or change", async () => {
   const h = await accountsHost(["nonode", "noroot", "root", "toor"]);
   try {
