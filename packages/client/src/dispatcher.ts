@@ -1,8 +1,9 @@
 // Executes Server requests on this host. The active project policy is whatever the Server last sent and every root
 // passed the local anchors; this module adds no policy of its own and enforces the granted
 // capabilities. Reads run at once; mutations of one project run one at a time in arrival order, and a mutation that
-// outlives its response deadline is reported indeterminate but keeps its place in the queue until it really settles. Nothing is ever replayed.
-import { existsSync } from "node:fs";
+// outlives its response deadline is reported indeterminate but keeps its place in the queue until it really settles. A
+// command is not queued: a project runs one at a time and refuses a second as BUSY. Nothing is ever replayed.
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { createGitCompat, type GitInspector } from "@reach-mcp/git-compat";
 import { FilesystemReader, FilesystemWriter, FsError, HOST_PLATFORM, readPdf, type PathPlatform, type PdfReadResult } from "@reach-mcp/shared/filesystem";
@@ -22,6 +23,8 @@ import {
   type RequestEnvelope,
   WireFault,
 } from "@reach-mcp/shared/wire";
+import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
+import { runCommand, type CommandRunner } from "./command-runner.ts";
 import { acceptEffectivePolicy } from "./root-anchors.ts";
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 
@@ -29,7 +32,7 @@ type Async<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (
 
 /** What the dispatcher needs from one project. Tests substitute slow or recording implementations. */
 export type ProjectRuntime = {
-  reader: Async<Pick<FilesystemReader, "list" | "find" | "read" | "search" | "readImage">>;
+  reader: Async<Pick<FilesystemReader, "resolve" | "list" | "find" | "read" | "search" | "readImage">>;
   writer: Async<Pick<FilesystemWriter, "write" | "edit" | "remove">> | null;
   git: Async<Pick<GitInspector, "status" | "diff" | "log" | "show">> | null;
   pdf: (path: string, options: { startPage?: number; maxPages?: number }) => Promise<PdfReadResult>;
@@ -43,7 +46,14 @@ export type DispatcherOptions = {
   schedule?: Schedule;
   platform?: PathPlatform;
   createRuntime?: (policy: EffectiveProjectPolicy) => ProjectRuntime;
+  /** The operating system commands would run on. */
+  os?: NodeJS.Platform;
+  runCommand?: CommandRunner;
 };
+
+type CommandOperation = Extract<Operation, { op: "exec_run" }>;
+type ProjectOperation = Exclude<Operation, CommandOperation>;
+type ExecutionSettings = Pick<ClientRuntime, "exec_default_timeout_ms" | "exec_output_bytes">;
 
 const DEFAULT_MUTATION_TIMEOUT_MS = 30_000;
 
@@ -78,6 +88,12 @@ export class ClientDispatcher {
   readonly #schedule: Schedule;
   readonly #platform: PathPlatform;
   readonly #createRuntime: (policy: EffectiveProjectPolicy) => ProjectRuntime;
+  readonly #os: NodeJS.Platform;
+  readonly #runCommand: CommandRunner;
+  /** Projects with a command in flight. */
+  #running = new Set<string>();
+  /** The latest the Server pushed; the canonical defaults until then. */
+  #execution: ExecutionSettings = RUNTIME_DEFAULTS;
 
   constructor(options: DispatcherOptions) {
     this.#anchors = options.anchors;
@@ -86,6 +102,8 @@ export class ClientDispatcher {
     this.#schedule = options.schedule ?? realSchedule;
     this.#platform = options.platform ?? HOST_PLATFORM;
     this.#createRuntime = options.createRuntime ?? buildRuntime;
+    this.#os = options.os ?? process.platform;
+    this.#runCommand = options.runCommand ?? runCommand;
   }
 
   /** Project ids of the active snapshot. */
@@ -109,6 +127,7 @@ export class ClientDispatcher {
       }
     }
     this.#projects = next;
+    if (frame.runtime) this.#execution = frame.runtime;
   }
 
   /** Always resolves with exactly one response carrying the request's own id. */
@@ -118,9 +137,9 @@ export class ClientDispatcher {
     if (!project) return failureResponse(id, { code: "NOT_FOUND", message: "unknown project" });
     const op = request.operation;
     try {
-      if (isMutation(op.op)) return await this.#mutate(id, request.project_id, op);
+      if (op.op !== "exec_run" && isMutation(op.op)) return await this.#mutate(id, request.project_id, op);
       authorize(project.policy, op);
-      return this.#respond(id, await this.#execute(project.runtime, op));
+      return this.#respond(id, op.op === "exec_run" ? await this.#command(request.project_id, project.runtime, op) : await this.#execute(project.runtime, op));
     } catch (err) {
       return failureResponse(id, toWireError(err));
     }
@@ -132,7 +151,7 @@ export class ClientDispatcher {
   }
 
   /** Queues the real operation; the caller-facing deadline never touches the queue. */
-  #mutate(id: string, project: string, op: Operation): Promise<ResponseEnvelope> {
+  #mutate(id: string, project: string, op: ProjectOperation): Promise<ResponseEnvelope> {
     const previous = this.#tails.get(project) ?? Promise.resolve();
     const run = previous.then(() => this.#executeMutation(project, op));
     const tail = run.then(
@@ -159,14 +178,30 @@ export class ClientDispatcher {
   }
 
   /** Runs when the mutation's turn starts, under the policy active right now, never the one seen when it was queued. */
-  async #executeMutation(projectId: string, op: Operation): Promise<OperationResult> {
+  async #executeMutation(projectId: string, op: ProjectOperation): Promise<OperationResult> {
     const project = this.#projects.get(projectId);
     if (!project) throw new FsError("NOT_FOUND", "unknown project");
     authorize(project.policy, op);
     return this.#execute(project.runtime, op);
   }
 
-  async #execute(runtime: ProjectRuntime, op: Operation): Promise<OperationResult> {
+  /** One command per project at a time, under the policy and settings active as it starts. */
+  async #command(projectId: string, runtime: ProjectRuntime, op: CommandOperation): Promise<OperationResult> {
+    if (this.#os !== "linux") throw new WireFault("BAD_REQUEST", "command execution is supported only on Linux");
+    if (this.#running.has(projectId)) throw new WireFault("BUSY", "a command is already running in this project");
+    const { exec_default_timeout_ms, exec_output_bytes } = this.#execution;
+    this.#running.add(projectId);
+    try {
+      const { abs, rel } = await runtime.reader.resolve(op.cwd ?? "");
+      if (!statSync(abs).isDirectory()) throw new FsError("NOT_DIRECTORY", `not a directory: ${rel || "."}`);
+      const outcome = await this.#runCommand({ command: op.command, cwd: abs, timeoutMs: op.timeout_ms ?? exec_default_timeout_ms, outputBytes: exec_output_bytes });
+      return { op: op.op, ...outcome };
+    } finally {
+      this.#running.delete(projectId);
+    }
+  }
+
+  async #execute(runtime: ProjectRuntime, op: ProjectOperation): Promise<OperationResult> {
     const { reader, writer, git } = runtime;
     switch (op.op) {
       case "fs_list":
@@ -212,9 +247,6 @@ export class ClientDispatcher {
         const r = await writeable(writer).remove(op.path);
         return { op: op.op, path: r.path, moved_to: r.movedTo };
       }
-      // The contract exists before the executor: a granted project is told so instead of getting an invented result.
-      case "exec_run":
-        throw new WireFault("BAD_REQUEST", "this Client cannot run commands yet");
       case "git_status": {
         const r = await inspector(git).status();
         return { op: op.op, branch: r.branch, clean: r.clean, entries: r.entries, hidden_by_policy: r.hiddenByPolicy };

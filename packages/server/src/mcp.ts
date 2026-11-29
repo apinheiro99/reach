@@ -22,7 +22,7 @@ const DESCRIPTIONS: Record<Op, string> = {
   fs_write: "Create or overwrite a text or base64 file inside the project's writable area.",
   fs_edit: "Replace text inside an existing file.",
   fs_remove: "Move a file to the project's trash folder.",
-  exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Command execution is not available on any Client yet.",
+  exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Linux only; one command per project at a time (BUSY).",
   git_status: "Read-only Git status of the project.",
   git_diff: "Read-only Git diff of the project.",
   git_log: "Read-only Git history of the project.",

@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { FsError } from "@reach-mcp/shared/filesystem";
-import { ClientDispatcher, buildRuntime, type ProjectRuntime } from "../src/index.ts";
+import { clientRuntimeOf, RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
+import { ClientDispatcher, buildRuntime, type CommandRequest, type ProjectRuntime } from "../src/index.ts";
 import { OperationResult, ResponseEnvelope, type Operation, type PolicySync } from "@reach-mcp/shared/wire";
 import { textPdf } from "@reach-mcp/shared/testing/pdf-fixture";
 
@@ -120,11 +121,65 @@ test("read=false denies every read and Git without touching a primitive, and wri
   assert.deepEqual(touched, []);
 });
 
-test("exec_run needs Execute; a granted project is told this Client cannot run commands yet", async () => {
+const EXEC = { read: false, write: false, execute: true };
+const done = { exit_code: 0, signal: null, timed_out: false, stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: false };
+const exec = (extra: object = {}): Operation => ({ op: "exec_run", command: "true", ...extra });
+
+test("exec_run: Execute and Linux are required before anything runs; cwd goes through the project's path resolver", async () => {
+  const calls: CommandRequest[] = [];
+  const runner = async (request: CommandRequest) => (calls.push(request), done);
+  const root = dir("exec-cwd");
+  mkdirSync(path.join(root, "sub"));
+  writeFileSync(path.join(root, "file"), "x");
+  symlinkSync(outside, path.join(root, "link"));
+  const d = new ClientDispatcher({ anchors: [anchor], os: "linux", runCommand: runner });
+  d.applyPolicy(snapshot(pol("no", dir("exec-no")), pol("p", root, { capabilities: EXEC, deny_globs: ["secret/**"] })));
+  assert.equal(fail(await d.handle(req("no", exec()))), "DENIED");
+  for (const [cwd, code] of [["../exec-no", "OUTSIDE_ROOT"], ["link", "SYMLINK_REFUSED"], ["secret/x", "DENIED"], ["missing", "NOT_FOUND"], ["file", "NOT_DIRECTORY"]] as const) assert.equal(fail(await d.handle(req("p", exec({ cwd })))), code, cwd);
+  assert.equal(calls.length, 0);
+  assert.equal(fail(await d.handle(req("p", exec()))), "OK");
+  assert.equal(fail(await d.handle(req("p", exec({ cwd: "sub", timeout_ms: 7 })))), "OK");
+  assert.deepEqual(calls.map((c) => [c.cwd, c.timeoutMs]), [[root, RUNTIME_DEFAULTS.exec_default_timeout_ms], [path.join(root, "sub"), 7]]);
+  const windows = new ClientDispatcher({ anchors: [anchor], os: "win32", runCommand: runner });
+  windows.applyPolicy(snapshot(pol("p", root, { capabilities: EXEC })));
+  assert.equal(fail(await windows.handle(req("p", exec()))), "BAD_REQUEST");
+  assert.equal(calls.length, 2);
+});
+
+test("exec_run: a second command of one project is BUSY at once, another project overlaps, and the slot is freed after a failure", async () => {
+  const gate = deferred();
+  let started = 0;
+  const d = new ClientDispatcher({ anchors: [anchor], os: "linux", runCommand: async () => (started++, await gate.promise, done) });
+  d.applyPolicy(snapshot(pol("a", dir("busy-a"), { capabilities: EXEC }), pol("b", dir("busy-b"), { capabilities: EXEC })));
+  const a = d.handle(req("a", exec()));
+  const b = d.handle(req("b", exec()));
+  assert.equal(fail(await d.handle(req("a", exec()))), "BUSY");
+  await tick();
+  assert.equal(started, 2);
+  gate.resolve();
+  assert.deepEqual((await Promise.all([a, b])).map(fail), ["OK", "OK"]);
+  assert.equal(fail(await d.handle(req("a", exec({ cwd: "missing" })))), "NOT_FOUND");
+  assert.equal(fail(await d.handle(req("a", exec()))), "OK");
+});
+
+test("exec_run: runtime settings pushed with a snapshot apply to later commands; a snapshot without them keeps the current ones", async () => {
+  const limits: number[][] = [];
+  const d = new ClientDispatcher({ anchors: [anchor], os: "linux", runCommand: async (r) => (limits.push([r.timeoutMs, r.outputBytes]), done) });
+  const project = pol("p", dir("exec-runtime"), { capabilities: EXEC });
+  const runtime = { ...clientRuntimeOf(RUNTIME_DEFAULTS), exec_default_timeout_ms: 2_000, exec_output_bytes: 5_000 };
+  d.applyPolicy({ ...snapshot(project), runtime });
+  await d.handle(req("p", exec()));
+  d.applyPolicy(snapshot(project));
+  await d.handle(req("p", exec()));
+  assert.deepEqual(limits, [[2_000, 5_000], [2_000, 5_000]]);
+});
+
+test("exec_run: the real runner answers a wire-valid result from the project root", { skip: process.platform !== "linux" }, async () => {
+  const root = dir("exec-real");
   const d = new ClientDispatcher({ anchors: [anchor] });
-  d.applyPolicy(snapshot(pol("no", dir("exec-no")), pol("yes", dir("exec-yes"), { capabilities: { read: false, write: false, execute: true } })));
-  assert.equal(fail(await d.handle(req("no", { op: "exec_run", command: "ls" }))), "DENIED");
-  assert.equal(fail(await d.handle(req("yes", { op: "exec_run", command: "ls" }))), "BAD_REQUEST");
+  d.applyPolicy(snapshot(pol("p", root, { capabilities: EXEC })));
+  const r = await d.handle(req("p", exec({ command: "pwd" })));
+  assert.ok(r.ok && r.result.op === "exec_run" && r.result.stdout === `${root}\n` && OperationResult.safeParse(r.result).success);
 });
 
 test("restricted write: temp/** and exact files are writable, an unlisted path is denied, deny beats the allowlist and delete moves to .lixeira", async () => {
@@ -201,6 +256,7 @@ function gated() {
   };
   const runtime = (project: string): ProjectRuntime => ({
     reader: {
+      resolve: () => { throw new Error("unused"); },
       list: async (p = "") => (await gate(`${project}:list:${p}`), { path: p, entries: [], truncated: false }),
       find: async () => ({ path: "", pattern: "", matches: [], truncated: false, scanned: 0 }),
       read: async () => { throw new Error("unused"); },
