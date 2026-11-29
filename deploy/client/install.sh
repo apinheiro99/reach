@@ -18,7 +18,7 @@ usage() {
 usage: install.sh --server-origin http://<host>[:<port>] [--root <abs-dir>] [--state-dir <abs-dir>] [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--staged <abs-file>] [--recover-trust] [--run-as-user <existing-user>] [--allow-whole-disk] [--test-no-system]
   --root         the one physical root the Client may serve; default <state-dir>/root (any directory, including /)
   --run-as-user  run the Client as this existing account (Read, Write and Execute then have exactly its permissions); it is never created,
-                 changed or removed. Default: the dedicated $SERVICE_USER account, created when absent. An installed identity never changes: uninstall first
+                 changed or removed. Without it an installed Client keeps the account of its unit; a first install uses the dedicated $SERVICE_USER account, created when absent
   --allow-whole-disk  required to share / (the whole disk) as the root; without it the installer stops and shows the warning
   --staged       an already downloaded archive (an operator-triggered update stages it); it is still checked against the manifest's size and SHA-256 before anything changes
   --recover-trust  explicit recovery after the Server key was lost: replaces the pinned Server key and resets its epoch and generation, only when REACH_SERVER_TRUST_KEY (the new key, obtained out of band) is set and equals the key the Server publishes; never with --staged
@@ -141,22 +141,25 @@ process.stdout.write([r.root, r.owned.state_dir ? 1 : 0, r.owned.root ? 1 : 0, r
   if [ "${unit_dir%/}" != "$prior_unit_dir" ]; then die "this machine is already installed with units in $prior_unit_dir: uninstall first to change --unit-dir"; fi
   if [ -n "$root_given" ] && [ "$root" != "$prior_root" ]; then die "this machine is already installed with root $prior_root: uninstall first to change it"; fi
   root="$prior_root"
-  if [ -n "$run_as_user" ] && [ "$run_as_user" != "$prior_user" ]; then die "this machine is already installed to run as ${prior_user:-no recorded account}: uninstall first to change --run-as-user"; fi
 else
   [ -d "$state_dir" ] || own_state=1
   [ -d "$root" ] || own_root=1
-  # An install from before receipts always ran as the default account.
-  if [ -f "$state_dir/bootstrap.env" ] && [ -n "$run_as_user" ] && [ "$run_as_user" != "$SERVICE_USER" ]; then die "this machine is already installed to run as $SERVICE_USER: uninstall first to change --run-as-user"; fi
 fi
-# The one runtime identity: the installed one, else the requested one, else the dedicated default. Only the default may be created here.
-run_user="${prior_user:-${run_as_user:-$SERVICE_USER}}"
+# The one runtime identity: the operator's explicit choice, else the User= of the installed REACH unit, else the receipt, else the dedicated
+# default. The unit is root-owned; the receipt sits in a directory the runtime account can write, so it never overrides the unit (an update runs
+# as root) and is rewritten after a successful install. Only the default account may be created here.
+unit="$unit_dir/reach-mcp-client.service"
+unit_user=""
+if [ -f "$unit" ] && grep '^ExecStart=' "$unit" | grep -Fq "\"${install_dir%/}/reach-client.mjs\""; then unit_user="$(sed -n 's/^User=//p' "$unit" | sed -n 1p)"; fi
+run_user="${run_as_user:-${unit_user:-${prior_user:-$SERVICE_USER}}}"
+# Ownership belongs to the account REACH created, which is only ever the default one: another account is never REACH's to remove.
+[ "$run_user" = "$SERVICE_USER" ] || own_user=0
 if [ "$system" = 1 ]; then
-  if { [ -n "$run_as_user" ] || [ "$run_user" != "$SERVICE_USER" ]; } && ! id "$run_user" >/dev/null 2>&1; then die "the account $run_user does not exist: REACH does not create it. Nothing was changed."; fi
-  # The receipt sits in a directory the runtime account can write; the unit is root-owned. They must agree, so an update (which runs as root)
-  # can never be led to run the Client as another account.
-  unit_user=""
-  if [ -f "$receipt" ] && [ -f "$unit_dir/reach-mcp-client.service" ]; then unit_user="$(sed -n 's/^User=//p' "$unit_dir/reach-mcp-client.service" | sed -n 1p)"; fi
-  if [ -n "$unit_user" ] && [ "$unit_user" != "$run_user" ]; then die "the installed unit runs as $unit_user but the receipt names $run_user: refusing to change the runtime account. Nothing was changed."; fi
+  if ! id "$run_user" >/dev/null 2>&1; then
+    { [ -z "$run_as_user" ] && [ "$run_user" = "$SERVICE_USER" ]; } || die "the account $run_user does not exist: REACH does not create it. Nothing was changed."
+  elif [ "$(id -u "$run_user")" = 0 ]; then
+    die "the account $run_user is root: the Client never runs as root. Nothing was changed."
+  fi
 fi
 
 # The unit runs this exact Node as the runtime account, so that account must be able to execute it (and traverse every parent directory) and to
@@ -266,8 +269,9 @@ fi
 if [ ! -f "$bootstrap" ] || [ -f "$receipt" ]; then
   mkdir -p "$state_dir" "$root"
   chmod 700 "$state_dir"
-  # Only a root this install created is restricted; an existing root (for example a shared project tree) keeps its owner and mode.
-  if [ "$own_root" = 1 ]; then
+  # Only a root this run creates on a first install is restricted and handed over; an existing root (for example a shared project tree) keeps its
+  # owner and mode. A rerun trusts no receipt path for this: a root inside the state directory follows the account through the chown below.
+  if [ "$own_root" = 1 ] && [ ! -f "$receipt" ]; then
     chmod 700 "$root"
     if [ "$system" = 1 ]; then chown "$run_user:" "$root"; fi
   fi

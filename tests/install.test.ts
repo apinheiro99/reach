@@ -628,7 +628,7 @@ async function accountsHost(existing: string[]) {
   writeFileSync(log, "");
   writeFileSync(accounts, existing.map((a) => `${a}\n`).join(""));
   const tool = (name: string, body: string) => writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  tool("id", `[ "$1" = -u ] && { echo 0; exit 0; }\ngrep -qx "$1" "${accounts}"`);
+  tool("id", `[ "$1" = -u ] && { case "$2" in "" | root | toor) echo 0 ;; *) echo 1000 ;; esac; exit 0; }\ngrep -qx "$1" "${accounts}"`);
   tool("useradd", `echo "useradd $*" >>"${log}"\nfor a; do last="$a"; done\necho "$last" >>"${accounts}"`);
   tool("chown", `echo "chown $*" >>"${log}"`);
   // "nonode" cannot execute anything; "noroot" runs Node but cannot list a root.
@@ -661,7 +661,7 @@ test("run-as-user: the default account is created and owned only when absent", a
 });
 
 test("run-as-user: an explicit existing account is the unit's User, is never owned, and an existing root is not re-owned or re-moded", async () => {
-  const h = await accountsHost(["dev", "root"]);
+  const h = await accountsHost(["dev"]);
   try {
     const root = mkdtempSync(path.join(base, "operator-root-"));
     const mode = statSync(root).mode;
@@ -678,24 +678,47 @@ test("run-as-user: an explicit existing account is the unit's User, is never own
       assert.equal(again.code, 0, again.stderr);
       assert.match(readFileSync(h.unit, "utf8"), /^User=dev$/m);
     }
-    const before = h.log();
-    const other = await h.install("--run-as-user", "reach-mcp");
-    assert.match(other.stderr, /already installed to run as dev: uninstall first/);
-    // The runtime account can write the receipt; the root-owned unit still decides.
+  } finally {
+    await h.srv.close();
+  }
+});
+
+test("run-as-user: an explicit flag switches an installed Client in place and the new account is never owned, nor the old one deleted", async () => {
+  const h = await accountsHost(["alice"]);
+  try {
+    assert.equal((await h.install()).code, 0);
+    const switched = await h.install("--run-as-user", "alice");
+    assert.equal(switched.code, 0, switched.stderr);
+    assert.match(readFileSync(h.unit, "utf8"), /^User=alice$/m);
+    assert.deepEqual([h.receipt().service_user, h.receipt().owned.service_user], ["alice", false]);
+    assert.ok(h.log().includes(`chown -R alice: ${h.state}`));
+    assert.doesNotMatch(h.log(), /userdel/);
+  } finally {
+    await h.srv.close();
+  }
+});
+
+test("run-as-user: without the flag the unit's User wins over a rewritten receipt, which is repaired and can no longer claim the account or a root", async () => {
+  const h = await accountsHost(["dev", "other"]);
+  try {
+    const root = mkdtempSync(path.join(base, "kept-root-"));
+    assert.equal((await h.install("--run-as-user", "dev", "--root", root)).code, 0);
     const receiptFile = path.join(h.state, "install-receipt.json");
-    writeFileSync(receiptFile, readFileSync(receiptFile, "utf8").replace('"service_user": "dev"', '"service_user": "root"'));
-    const forged = await h.install();
-    assert.notEqual(forged.code, 0);
-    assert.match(forged.stderr, /the installed unit runs as dev but the receipt names root/);
+    const forged = { ...h.receipt(), service_user: "other", owned: { state_dir: true, root: true, service_user: true } };
+    writeFileSync(receiptFile, JSON.stringify(forged));
+    const before = h.log().length;
+    const r = await h.install();
+    assert.equal(r.code, 0, r.stderr);
     assert.match(readFileSync(h.unit, "utf8"), /^User=dev$/m);
-    assert.equal(h.log(), before, "refusals change nothing");
+    assert.deepEqual([h.receipt().service_user, h.receipt().owned.service_user], ["dev", false]);
+    assert.equal(h.log().slice(before), `chown -R dev: ${h.state}\n`);
   } finally {
     await h.srv.close();
   }
 });
 
 test("run-as-user: a missing account, a bad name, or an account that cannot run Node or list the root stops before any download or change", async () => {
-  const h = await accountsHost(["nonode", "noroot"]);
+  const h = await accountsHost(["nonode", "noroot", "root", "toor"]);
   try {
     const root = mkdtempSync(path.join(base, "closed-root-"));
     for (const [args, message] of [
@@ -703,6 +726,8 @@ test("run-as-user: a missing account, a bad name, or an account that cannot run 
       [["--run-as-user", "reach-mcp"], /the account reach-mcp does not exist/],
       [["--run-as-user", "-x"], /not a plain account name/],
       [["--run-as-user", "1000"], /not a plain account name/],
+      [["--run-as-user", "root"], /never runs as root/],
+      [["--run-as-user", "toor"], /never runs as root/],
       [["--run-as-user", "nonode"], /nonode cannot run .*Nothing was changed/],
       [["--run-as-user", "noroot", "--root", root], /noroot cannot enter and list the root .*Nothing was changed/],
     ] as const) {
