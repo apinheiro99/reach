@@ -8,7 +8,7 @@
 
 ## 1. Product purpose and boundary
 
-REACH gives **ChatGPT Web** controlled access to explicitly authorized files and project environments through one MCP endpoint. The approved next capability is governed Client-local command execution for explicitly Execute-enabled Linux projects; until Sprint 192 implements it, the running product remains filesystem-only.
+REACH gives **ChatGPT Web** controlled access to explicitly authorized files and project environments through one MCP endpoint. Linux Clients also run governed, Client-local commands for explicitly Execute-enabled projects.
 
 ### REACH owns
 
@@ -20,7 +20,7 @@ REACH gives **ChatGPT Web** controlled access to explicitly authorized files and
 - controlled filesystem list/find/read/search;
 - bounded image reads;
 - policy-restricted write/edit/delete-as-trash;
-- explicitly authorized Client-local command execution for Execute-enabled projects (approved in ADR-0006; Linux implementation pending Sprint 192);
+- explicitly authorized Client-local command execution for Execute-enabled projects (ADR-0006; Linux Clients only);
 - filesystem confinement and safety invariants;
 - Web UI configuration and operational visibility;
 - health/status;
@@ -553,7 +553,7 @@ It owns:
 - client registration;
 - client/project mapping;
 - project roots;
-- Read/Write/Execute capability configuration: each project stores explicit `capabilities { read, write, execute }`, Read, Write and Execute are enforced at Server admission and Client execution (the `exec_run` contract is defined; no Client runs commands yet), and a legacy `mode` record is normalized one way, never granting Execute ([configuration.md](configuration.md)); Execute is approved by ADR-0006 and its Linux implementation is pending Sprint 192;
+- Read/Write/Execute capability configuration: each project stores explicit `capabilities { read, write, execute }`, Read, Write and Execute are enforced at Server admission and Client execution (Linux Clients run `exec_run` as described in [configuration.md](configuration.md)), and a legacy `mode` record is normalized one way, never granting Execute ([configuration.md](configuration.md)); Execute follows ADR-0006 and is implemented for Linux Clients only;
 - routing;
 - safe limits;
 - observability;

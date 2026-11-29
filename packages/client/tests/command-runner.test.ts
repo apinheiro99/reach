@@ -1,0 +1,49 @@
+// Real processes: only meaningful on Linux, the one platform that runs commands.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { runCommand } from "../src/command-runner.ts";
+
+const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), "reach-exec-")));
+const run = (command: string, extra: { timeoutMs?: number; outputBytes?: number } = {}) => runCommand({ command, cwd, timeoutMs: 10_000, outputBytes: 1_000, ...extra });
+const linux = { skip: process.platform !== "linux" };
+
+/** A killed process may linger as a zombie until its new parent reaps it; that is dead too. */
+const alive = (pid: number): boolean => existsSync(`/proc/${pid}/stat`) && !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+const untilDead = async (pid: number) => {
+  for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(alive(pid), false, `process ${pid} survived`);
+};
+
+test("cwd, exit code, both streams and the Client's own account; stdin is already at its end", linux, async () => {
+  const r = await run("pwd; id -u; cat; echo problem >&2; exit 3");
+  assert.deepEqual(r, { exit_code: 3, signal: null, timed_out: false, stdout: `${cwd}\n${process.getuid!()}\n`, stderr: "problem\n", stdout_truncated: false, stderr_truncated: false });
+});
+
+test("the deadline kills the whole process group", linux, async () => {
+  const r = await run("sleep 30 & echo $!; wait", { timeoutMs: 200 });
+  assert.deepEqual([r.timed_out, r.exit_code, r.signal], [true, null, "SIGKILL"]);
+  await untilDead(Number(r.stdout.trim()));
+});
+
+test("a background job left by a finished command is killed", linux, async () => {
+  const r = await run("sleep 30 & echo $!");
+  assert.deepEqual([r.exit_code, r.timed_out], [0, false]);
+  await untilDead(Number(r.stdout.trim()));
+});
+
+test("a descendant that left the group cannot keep the command open", linux, async () => {
+  const r = await run("setsid sleep 5 & echo started");
+  assert.deepEqual([r.exit_code, r.stdout], [0, "started\n"]);
+});
+
+test("each stream is drained to the end and keeps only its byte cap", linux, async () => {
+  const r = await run("head -c 5000000 /dev/zero | tr '\\0' o; head -c 5000000 /dev/zero | tr '\\0' e >&2", { outputBytes: 64 });
+  assert.deepEqual([r.exit_code, r.stdout, r.stderr, r.stdout_truncated, r.stderr_truncated], [0, "o".repeat(64), "e".repeat(64), true, true]);
+});
+
+test("a directory that cannot be used fails compactly", linux, async () => {
+  await assert.rejects(runCommand({ command: "true", cwd: path.join(cwd, "missing"), timeoutMs: 1_000, outputBytes: 10 }), { code: "INTERNAL", message: "the command could not be started" });
+});
