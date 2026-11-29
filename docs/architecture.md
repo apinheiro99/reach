@@ -1,6 +1,6 @@
 # REACH MCP — Architecture
 
-**Status:** approved architecture with a working production implementation. REACH remains pre-alpha while SCOPE migration and the remaining production hardening backlog are completed; this document describes the architecture that exists now, not a future target.
+**Status:** approved architecture with a working production implementation. Sprint 191 completed the SCOPE cutover/stabilization; REACH remains pre-alpha while Sprint 192 adds explicit Read/Write/Execute capabilities and the remaining bounded hardening backlog is completed. Implemented and approved-but-pending behavior is called out explicitly.
 **Product:** REACH MCP — Remote Environment Access & Context Hub.
 **Purpose:** the canonical architecture authority, for design, implementation, review and future AI context. The other documents link here instead of restating it: [development-environment.md](development-environment.md) (develop and rebuild the environment), [configuration.md](configuration.md) (configure and operate), [install.md](install.md) (install, distribution and current state).
 
@@ -8,7 +8,7 @@
 
 ## 1. Product purpose and boundary
 
-REACH gives **ChatGPT Web** controlled access to explicitly authorized files and project environments through one MCP endpoint.
+REACH gives **ChatGPT Web** controlled access to explicitly authorized files and project environments through one MCP endpoint. The approved next capability is governed Client-local command execution for explicitly Execute-enabled Linux projects; until Sprint 192 implements it, the running product remains filesystem-only.
 
 ### REACH owns
 
@@ -20,6 +20,7 @@ REACH gives **ChatGPT Web** controlled access to explicitly authorized files and
 - controlled filesystem list/find/read/search;
 - bounded image reads;
 - policy-restricted write/edit/delete-as-trash;
+- explicitly authorized Client-local command execution for Execute-enabled projects (approved in ADR-0006; Linux implementation pending Sprint 192);
 - filesystem confinement and safety invariants;
 - Web UI configuration and operational visibility;
 - health/status;
@@ -28,8 +29,8 @@ REACH gives **ChatGPT Web** controlled access to explicitly authorized files and
 
 ### REACH does not own
 
-- arbitrary shell execution;
 - generic SSH command execution;
+- implicit/unscoped shell authority;
 - Git workflow governance;
 - Taiga workflow;
 - generic remote administration;
@@ -87,8 +88,8 @@ REACH is Node/TypeScript. **All first-party source, tooling and tests are TypeSc
 - atomic writes;
 - delete-as-trash;
 - trash retention/purge behavior;
-- no arbitrary shell;
-- focused security, confinement, portability and write tests;
+- no SSH/SSHFS transport layer in REACH; Execute reuses the authenticated Client channel and remains explicit per project;
+- focused security, confinement, portability, write and execution tests;
 - MCP tool annotations/hints where useful.
 
 Temporary Git inspection may be retained only as isolated compatibility during migration if still required. It must remain architecturally disposable and must not become a permanent REACH responsibility.
@@ -552,7 +553,7 @@ It owns:
 - client registration;
 - client/project mapping;
 - project roots;
-- read/write capability configuration;
+- Read/Write/Execute capability configuration (Execute approved by ADR-0006; Linux implementation pending Sprint 192);
 - routing;
 - safe limits;
 - observability;
@@ -569,8 +570,8 @@ It:
 - keeps the private key local and never transmits it;
 - establishes/re-establishes the persistent outbound WebSocket connection;
 - proves identity once per connection by signing a Server challenge with Ed25519;
-- receives typed filesystem operations;
-- executes them locally;
+- receives typed project operations;
+- executes filesystem operations locally and, when explicitly authorized, bounded Linux command execution;
 - enforces non-negotiable code-level safety invariants.
 
 The Client is an execution/enforcement point and identity-key owner, not an independent operational policy authority.
@@ -633,7 +634,7 @@ Requests operate inside an explicitly configured project root.
 - reject lexical traversal such as `../`;
 - reject absolute-path escape from the requested root;
 - never permit deletion of the configured project root itself;
-- no arbitrary shell;
+- Execute is explicit per project and disabled by default; there is no SSH, PTY, persistent shell session or implicit command authority;
 - typed operations only;
 - bounded reads/writes/search/results;
 - delete uses trash behavior rather than immediate unlink where applicable.
@@ -1186,7 +1187,7 @@ Do not hide limitations and do not overstate maturity.
    - root confinement;
    - symlink refusal;
    - default secret protection;
-   - no arbitrary shell.
+   - Execute, when enabled, is explicit per project, Client-local and audited; no SSH/PTY/persistent-shell side channel.
 
 2. **Reliability baseline**
    - reconnect behavior;
@@ -1303,10 +1304,10 @@ The core distributed architecture is no longer a design-only target. The product
 
 Current execution state:
 
-1. SCOPE migration is active and intentionally coexists with Dev MCP until comparison, write/security, cutover and restart/rollback evidence are complete;
-2. the canonical Linux installer is being hardened against assumptions about operator-owned roots discovered by that migration;
-3. production private-root bootstrap/legacy-state cleanup, explicit Client retirement, Windows elevation robustness, GitGate mirror repair and Bridge wake/reconnect remain bounded follow-up work;
-4. public status remains pre-alpha until the remaining migration/hardening gates are complete and the Product Owner changes it.
+1. Sprint 191 is closed: SCOPE cutover/stabilization, production private-root cleanup and governed Client retirement are complete; Dev MCP remains available only until its separate retirement decision (Issue #48);
+2. Sprint 192 is prepared to make Read/Write/Execute explicit project capabilities, add bounded Linux `exec_run`, add Linux `--run-as-user`, and finish the Admin UI visual surface with explicit MOCK placeholders for telemetry not yet owned by an API;
+3. Windows Execute is deliberately excluded until the Client no longer exposes command execution as SYSTEM (Issue #190); Windows filesystem support remains in place;
+4. public status remains pre-alpha until the remaining hardening/release gates are complete and the Product Owner changes it.
 
 Architecture decisions that materially restrict valid operator behavior are Product Owner decisions. Implementation must not invent structural rules such as arbitrary path-depth requirements, fixed topology assumptions or new lifecycle constraints merely as safety proxies. Security guards must protect a concrete invariant and should be expressed directly in terms of that invariant.
 
