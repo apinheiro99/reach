@@ -9,33 +9,38 @@ export const PROJECTS_CSS = `
 .pj-empty{padding:var(--sp-5);text-align:center}
 `;
 
-// The pure mapping between the one canonical policy object and the drawer's rule list. No second policy model: a rule is a
-// view of writable_globs (Read / Write) or deny_globs (Deny); the default mode plus the write rules derive the Write
-// capability. The mode shown by this screen is only a view of that capability; Read and Execute are carried unchanged.
+// The pure mapping between the one canonical policy object and the drawer's draft. No second policy model: capabilities are edited
+// as they are stored, and a rule is a view of writable_globs (Writable), deny_globs (Deny) or allow_globs (Allow).
+// `restricted` keeps a stored allowlist an allowlist, so removing its last rule never widens writing to the whole root.
 export const ACCESS_RULES_JS = `
 const rulesOf = (p) => ({
-  defaultMode: p.capabilities.write && p.writable_globs === undefined ? "read_write" : "read_only",
+  capabilities: { ...p.capabilities },
+  restricted: p.writable_globs !== undefined,
   rules: [...(p.writable_globs || []).map((path) => ({ path, perm: "write" })), ...(p.deny_globs || []).map((path) => ({ path, perm: "deny" })), ...(p.allow_globs || []).map((path) => ({ path, perm: "allow" }))],
 });
-const withWrite = (p, write) => ({ ...(p.capabilities || { read: true, execute: false }), write });
-const modeOf = (p) => (p.capabilities.write ? "read_write" : "read_only");
+// Turning Write off discards the writable paths: turning it on again never revives them.
+const setCapability = (draft, name, on) => {
+  draft.capabilities[name] = on;
+  if (name === "write" && !on) { draft.restricted = false; draft.rules = draft.rules.filter((r) => r.perm !== "write"); }
+};
 const globsOf = (rules, perm) => [...new Set(rules.filter((r) => r.perm === perm).map((r) => r.path.trim()).filter(Boolean))];
-const policyOf = (p, name, root, defaultMode, rules) => {
+const policyOf = (p, name, root, { capabilities, restricted, rules }) => {
   const { writable_globs, deny_globs, allow_globs, ...rest } = p;
   const writes = globsOf(rules, "write"), denies = globsOf(rules, "deny"), allows = globsOf(rules, "allow");
-  return { ...rest, project_id: name.trim(), physical_root: root.trim(),
-    capabilities: withWrite(p, defaultMode === "read_write" || writes.length > 0),
-    ...(defaultMode !== "read_write" && writes.length ? { writable_globs: writes } : {}),
+  return { ...rest, project_id: name.trim(), physical_root: root.trim(), capabilities: { ...capabilities },
+    ...(capabilities.write && (restricted || writes.length) ? { writable_globs: writes } : {}),
     ...(denies.length ? { deny_globs: denies } : {}),
     ...(allows.length ? { allow_globs: allows } : {}) };
 };
+const newPolicy = () => ({ project_id: "", physical_root: "", capabilities: { read: true, write: false, execute: false } });
+const CAPABILITIES = [["read", "Read"], ["write", "Write"], ["execute", "Execute"]];
+const grantedOf = (p) => CAPABILITIES.filter(([name]) => p.capabilities[name]).map(([name, label]) => (name === "write" && p.writable_globs ? "Write (listed paths)" : label));
 // A UX warning only: the POSIX root or a Windows drive root. The Server stays the authority on whether a root is valid.
 const isBroadRoot = (root) => /^(\\/+|[A-Za-z]:[\\\\/]*)$/.test(String(root).trim());
 `;
 
 export const PROJECTS_JS = ACCESS_RULES_JS + `
-const MODES = [["read_only", "Read Only"], ["read_write", "Read / Write"]];
-const RULE_PERMS = [["write", "Read / Write"], ["allow", "Allow"], ["deny", "Deny"]];
+const RULE_PERMS = [["write", "Writable"], ["allow", "Allow"], ["deny", "Deny"]];
 const statusOfClient = (c) => (c.enabled ? "enabled" : c.pending ? "pending" : "disabled");
 // Only a brand-new draft that is still empty is held back. A persisted project is always sent, even with a cleared id or root, so the
 // Server's canonical schema refuses it atomically instead of the replacement silently deleting it.
@@ -100,7 +105,7 @@ async function renderProjects(view) {
     await load(true);
   }
 
-  const newProject = (c) => { c.projects.push({ project_id: "", physical_root: "", capabilities: withWrite({}, false), _draft: true }); drawTable(); };
+  const newProject = (c) => { c.projects.push({ ...newPolicy(), _draft: true }); drawTable(); };
   const host = UI.el("div", {});
   document.body.append(host);
 
@@ -109,7 +114,7 @@ async function renderProjects(view) {
     const draft = { name: p.project_id, root: p.physical_root, tab: "access", ...rulesOf(p) };
     const close = () => { host.replaceChildren(); drawTable(); };
     const body = UI.el("div", { className: "stack" });
-    const current = () => policyOf(p, draft.name, draft.root, draft.defaultMode, draft.rules);
+    const current = () => policyOf(p, draft.name, draft.root, draft);
     const tone = (perm) => (perm === "deny" ? "bad" : "ok");
     const commit = async () => {
       const { _draft, ...next } = current();
@@ -123,22 +128,24 @@ async function renderProjects(view) {
     };
     const pathBox = (value, onInput) => { const input = UI.input({ kind: "path", value, placeholder: "/absolute/path/on/the/client", onInput }); input.dataset.root = "1"; return UI.el("div", { className: "pj-root" }, UI.icon("folder"), input); };
     function accessTab() {
-      const defaults = UI.select(MODES, draft.defaultMode, (v) => { draft.defaultMode = v; redraw(); });
+      const perms = draft.capabilities.write ? RULE_PERMS : RULE_PERMS.filter(([v]) => v !== "write");
+      const switches = CAPABILITIES.map(([name, label]) => UI.toggle(label, draft.capabilities[name], (on) => { setCapability(draft, name, on); redraw(); }));
       const ruleRows = draft.rules.map((r, i) => {
-        const perm = UI.select(draft.defaultMode === "read_write" ? RULE_PERMS.filter(([v]) => v !== "write") : RULE_PERMS, r.perm, (v) => { r.perm = v; perm.dataset.tone = tone(v); });
+        const perm = UI.select(perms, r.perm, (v) => { r.perm = v; perm.dataset.tone = tone(v); });
         perm.dataset.tone = tone(r.perm);
         const path = UI.el("div", { className: "rule-path" }, UI.icon("folder"), UI.input({ kind: "path", value: r.path, placeholder: "temp/** or docs/readme.md", onInput: (v) => { r.path = v; } }));
         return [String(i + 1), path, perm, UI.iconButton("trash", "Remove this rule", () => { draft.rules.splice(i, 1); redraw(); })];
       });
       return [
-        UI.card({ title: "Project configuration", children: [UI.el("div", { className: "form-grid" }, UI.field("Project name", UI.input({ value: draft.name, placeholder: "project-id", onInput: (v) => { draft.name = v; } })), UI.field("Root (base path on the client)", pathBox(draft.root, (v) => { draft.root = v; }))), UI.field("Default access mode", defaults),
-          UI.el("p", { className: "hint", textContent: "Applies to the whole project. Read / Write makes the whole root writable; Read Only lets the Read / Write rules below open only the paths they name." })] }),
+        UI.card({ title: "Project configuration", children: [UI.el("div", { className: "form-grid" }, UI.field("Project name", UI.input({ value: draft.name, placeholder: "project-id", onInput: (v) => { draft.name = v; } })), UI.field("Root (base path on the client)", pathBox(draft.root, (v) => { draft.root = v; }))), UI.el("div", { className: "actions" }, ...switches),
+          UI.el("p", { className: "hint", textContent: "Each capability is granted on its own. Execute is stored only: command execution is not available yet." })] }),
         UI.card({ title: "Access rules", subtitle: "Exact files or globs relative to the root. The order of rules does not matter; the Server decides which rule applies (Deny, then Allow, then the built-in protections).", children: [
-          UI.el("div", { className: "actions" }, UI.button("Add rule", { variant: "accent", icon: "plus", onClick: () => { draft.rules.push({ path: "", perm: draft.defaultMode === "read_write" ? "deny" : "write" }); redraw(); } })),
-          ruleRows.length ? UI.table(["#", "Path (relative to root)", "Permission", "Actions"], ruleRows) : UI.unavailable("No rules: the default access applies to the whole project")] }),
+          UI.el("div", { className: "actions" }, UI.button("Add rule", { variant: "accent", icon: "plus", onClick: () => { draft.rules.push({ path: "", perm: "deny" }); redraw(); } })),
+          ruleRows.length ? UI.table(["#", "Path (relative to root)", "Permission", "Actions"], ruleRows) : UI.unavailable("No rules: the capabilities apply to the whole project"),
+          draft.restricted && !draft.rules.some((r) => r.perm === "write") ? UI.el("p", { className: "hint", textContent: "No writable path left: nothing can be written. Turn Write off and on to open the whole root." }) : ""] }),
         UI.card({ variant: "inset", icon: "info", title: "How it works", children: [UI.el("ul", { className: "info-list" },
-          UI.el("li", { textContent: "The default access applies to the whole project root and reading stays open everywhere except Deny paths." }),
-          UI.el("li", { textContent: "Under Read Only, a Read / Write rule (temp/**, docs/**, .gitlab-ci.yml, .githooks/**) opens only that path for writing." }),
+          UI.el("li", { textContent: "Read covers the whole project root except Deny paths." }),
+          UI.el("li", { textContent: "With Write on and no Writable rule the whole root is writable; Writable rules (temp/**, docs/**, .gitlab-ci.yml) limit writing to those paths." }),
           UI.el("li", { textContent: "Globs: ** crosses folders, * stays in one folder. An Allow rule explicitly opens a path the built-in protections would deny (for example .env); the .git store always stays closed." }),
           UI.el("li", { textContent: "Write actions (create, edit, delete) work inside the root; delete moves the file to .lixeira and never unlinks." }))] })];
     }
@@ -147,8 +154,8 @@ async function renderProjects(view) {
       UI.row({ icon: "user", title: "Client", detail: c.display_name || c.client_id, aside: c.client_id }),
       UI.row({ icon: "box", title: "Project", detail: draft.name || "(new)" }),
       UI.row({ icon: "folder", title: "Root", detail: draft.root || "(not set)" }),
-      UI.row({ icon: "shield", title: "Default access", detail: draft.defaultMode === "read_write" ? "Read / Write" : "Read Only" }),
-      UI.row({ icon: "check-circle", title: "Rules", detail: draft.rules.filter((r) => r.perm === "write").length + " Read / Write, " + draft.rules.filter((r) => r.perm === "allow").length + " Allow, " + draft.rules.filter((r) => r.perm === "deny").length + " Deny" })] })];
+      UI.row({ icon: "shield", title: "Capabilities", detail: grantedOf(current()).join(", ") || "None" }),
+      UI.row({ icon: "check-circle", title: "Rules", detail: draft.rules.filter((r) => r.perm === "write").length + " Writable, " + draft.rules.filter((r) => r.perm === "allow").length + " Allow, " + draft.rules.filter((r) => r.perm === "deny").length + " Deny" })] })];
     const TABS = [["access", "Access & Permissions", "shield"], ["config", "Configuration (JSON)", "code"], ["details", "Details", "info"]];
     function redraw() {
       body.replaceChildren(UI.tabs(TABS, draft.tab, (id) => { draft.tab = id; redraw(); }), ...(draft.tab === "config" ? configTab() : draft.tab === "details" ? detailsTab() : accessTab()));
@@ -169,10 +176,11 @@ async function renderProjects(view) {
     const rootInput = UI.input({ kind: "path", value: p.physical_root, placeholder: "/absolute/path/on/the/client", onInput: (v) => { p.physical_root = v.trim(); change(); } });
     rootInput.dataset.root = "1";
     const root = UI.el("div", { className: "pj-root" }, UI.icon("folder"), rootInput);
-    const mode = UI.select(MODES, modeOf(p), (v) => { p.capabilities = withWrite(p, v === "read_write"); if (v === "read_only") delete p.writable_globs; change(); });
+    const granted = grantedOf(p);
+    const policy = UI.el("div", { className: "pj-actions" }, ...(granted.length ? granted.map((label) => UI.pill(label)) : [UI.unavailable("No access")]));
     return {
       tone: status === "pending" ? "warn" : undefined,
-      cells: [who, id, root, mode, access, UI.el("div", { className: "pj-actions" }, UI.iconButton("shield", "Edit access and permissions", () => openAccess(c, p)), UI.iconButton("trash", "Remove this project", () => removeProject(c, p)))],
+      cells: [who, id, root, policy, access, UI.el("div", { className: "pj-actions" }, UI.iconButton("shield", "Edit access and permissions", () => openAccess(c, p)), UI.iconButton("trash", "Remove this project", () => removeProject(c, p)))],
     };
   };
 
