@@ -121,3 +121,19 @@ test("admin and proposal actions are each audited once, without secret values", 
   await new Promise<void>((r) => admin.close(() => r()));
   await rt.close();
 });
+
+test("a command is audited by name and outcome only: never its text, directory or output", async () => {
+  const w = writers();
+  const rt = await startRuntime({ logger: w.logger, audit: w.audit } as Partial<ConnectionOptions>);
+  const clients = rt.config.editableView().clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, display_name, enabled, projects: projects.map((p) => ({ ...p, capabilities: { ...p.capabilities, execute: true } })) }));
+  rt.config.applyEdit({ clients });
+  const client = await rt.connectClient();
+  await until(() => client.frames.length === 3, "admitted");
+  const run = rt.connections.route("laptop", "web", { op: "exec_run", command: "echo command-marker", cwd: "cwd-marker" }, { requestId: "req-x" });
+  await until(() => requestsOf(client).length === 1, "exec request");
+  answerOk(client, requestsOf(client)[0] as { request_id?: string }, { op: "exec_run", exit_code: 0, signal: null, timed_out: false, stdout: "output-marker", stderr: "", stdout_truncated: false, stderr_truncated: false });
+  assert.equal((await run).ok, true);
+  assert.deepEqual(w.trail().map((l) => l.replace(/^\S+\t/, "")), ["actor=chatgpt\taction=exec_run\tclient_id=laptop\tproject_id=web\trequest_id=req-x\tresult=ok"]);
+  assert.ok(!/command-marker|cwd-marker|output-marker/.test(w.everything()));
+  await rt.close();
+});

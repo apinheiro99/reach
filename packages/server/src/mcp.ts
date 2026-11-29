@@ -22,6 +22,7 @@ const DESCRIPTIONS: Record<Op, string> = {
   fs_write: "Create or overwrite a text or base64 file inside the project's writable area.",
   fs_edit: "Replace text inside an existing file.",
   fs_remove: "Move a file to the project's trash folder.",
+  exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Command execution is not available on any Client yet.",
   git_status: "Read-only Git status of the project.",
   git_diff: "Read-only Git diff of the project.",
   git_log: "Read-only Git history of the project.",
@@ -43,6 +44,7 @@ const ANNOTATIONS: Record<Op, typeof READ | { readOnlyHint: false; destructiveHi
   fs_write: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   fs_edit: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   fs_remove: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  exec_run: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
 };
 
 const TARGET = { client_id: ClientId, project_id: ProjectId };
