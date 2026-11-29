@@ -259,9 +259,10 @@ test("Linux preflight (structural): the service user's Node check runs before an
   const sh = strip("install.sh");
   const check = sh.indexOf("cannot run $node_bin");
   assert.ok(check > 0);
-  for (const change of ['useradd', 'mkdir -p "$state_dir"', "fetch /release/manifest", "install-linux.sh"]) assert.ok(check < sh.indexOf(change), `the check precedes ${change}`);
-  assert.match(sh, /"\$runuser_bin" -u "\$SERVICE_USER" -- "\$node_bin" -v/, "an existing account runs the exact Node itself");
-  assert.match(sh, /"\$setpriv_bin" --reuid=65534 --regid=65534 --clear-groups sh -c '"\$1" -v' sh "\$node_bin"/, "an account that does not exist yet is stood in for by an unprivileged identity, nothing is created");
+  for (const change of ['useradd --system', 'mkdir -p "$state_dir"', "fetch /release/manifest", 'sh "$work/reach-client/deploy/install-linux.sh"']) assert.ok(check < sh.indexOf(change), `the check precedes ${change}`);
+  assert.match(sh, /"\$runuser_bin" -u "\$run_user" -- "\$@"/, "an existing account runs the checks itself");
+  assert.match(sh, /"\$setpriv_bin" --reuid=65534 --regid=65534 --clear-groups "\$@"/, "an account that does not exist yet is stood in for by an unprivileged identity, nothing is created");
+  assert.match(sh, /as_run_user sh -c '"\$1" -v' sh "\$node_bin"/, "the exact Node");
 });
 
 test("Linux preflight: a Node inside a directory the service user cannot traverse is refused before anything is created", { skip: !asRoot && "switching users needs root" }, () => {
@@ -611,3 +612,107 @@ test("Windows elevation (structural only): install and uninstall share one capab
     assert.ok(first > at, `${file} checks elevation before it changes anything`);
   }
 });
+
+// ---- --run-as-user: the real script in system mode with stand-in account tools, so no account, owner or unit of this host is touched ----
+async function accountsHost(existing: string[]) {
+  const srv = await standInServer(KEY_A, archive(`run-as-${Math.random().toString(36).slice(2)}.tgz`, (top) => {
+    mkdirSync(path.join(top, "deploy"), { recursive: true });
+    // The machine installer stand-in writes only what identity depends on: the unit's User=.
+    writeFileSync(path.join(top, "deploy", "install-linux.sh"), '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --user) u="$2" ;; --unit-dir) d="$2" ;; --install-dir) i="$2" ;; esac; shift; done\nmkdir -p "$d"\nprintf \'ExecStart="node" "%s/reach-client.mjs"\\nUser=%s\\n\' "$i" "$u" >"$d/reach-mcp-client.service"\n');
+  }));
+  const host = mkdtempSync(path.join(base, "run-as-"));
+  const bin = path.join(host, "bin");
+  const log = path.join(host, "tools.log");
+  const accounts = path.join(host, "accounts");
+  mkdirSync(bin);
+  writeFileSync(log, "");
+  writeFileSync(accounts, existing.map((a) => `${a}\n`).join(""));
+  const tool = (name: string, body: string) => writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  tool("id", `[ "$1" = -u ] && { echo 0; exit 0; }\ngrep -qx "$1" "${accounts}"`);
+  tool("useradd", `echo "useradd $*" >>"${log}"\nfor a; do last="$a"; done\necho "$last" >>"${accounts}"`);
+  tool("chown", `echo "chown $*" >>"${log}"`);
+  // "nonode" cannot execute anything; "noroot" runs Node but cannot list a root.
+  tool("runuser", `u="$2"; shift 3\n[ "$u" != nonode ] || exit 1\n[ "$u" != noroot ] || case "$3" in *ls*) exit 1 ;; esac\nexec "$@"`);
+  tool("setpriv", 'shift 3\nexec "$@"');
+  const state = path.join(host, "state");
+  const unit = path.join(host, "units", "reach-mcp-client.service");
+  const install = (...args: string[]) =>
+    new Promise<{ code: number; stderr: string }>((resolve) => {
+      const argv = [path.join(CLIENT_DIR, "install.sh"), "--server-origin", `http://127.0.0.1:${srv.port}`, "--state-dir", state, "--install-dir", path.join(host, "opt"), "--unit-dir", path.dirname(unit), ...args];
+      execFile("sh", argv, { env: { PATH: `${bin}:${process.env.PATH}` } }, (error, _out, stderr) => resolve({ code: error ? 1 : 0, stderr }));
+    });
+  const receipt = () => JSON.parse(readFileSync(path.join(state, "install-receipt.json"), "utf8"));
+  return { host, state, unit, install, receipt, srv, log: () => readFileSync(log, "utf8") };
+}
+
+test("run-as-user: the default account is created and owned only when absent", async () => {
+  for (const [existing, owned] of [[[], true], [["reach-mcp"], false]] as const) {
+    const h = await accountsHost([...existing]);
+    try {
+      const r = await h.install();
+      assert.equal(r.code, 0, r.stderr);
+      assert.deepEqual([h.receipt().service_user, h.receipt().owned.service_user, h.log().includes("useradd")], ["reach-mcp", owned, owned]);
+      assert.equal((await h.install()).code, 0);
+      assert.equal(h.receipt().owned.service_user, owned, "a rerun keeps the ownership flag");
+    } finally {
+      await h.srv.close();
+    }
+  }
+});
+
+test("run-as-user: an explicit existing account is the unit's User, is never owned, and an existing root is not re-owned or re-moded", async () => {
+  const h = await accountsHost(["dev", "root"]);
+  try {
+    const root = mkdtempSync(path.join(base, "operator-root-"));
+    const mode = statSync(root).mode;
+    const r = await h.install("--run-as-user", "dev", "--root", root);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual([h.receipt().service_user, h.receipt().owned.service_user], ["dev", false]);
+    assert.match(readFileSync(h.unit, "utf8"), /^User=dev$/m);
+    assert.doesNotMatch(h.log(), /useradd/);
+    assert.deepEqual(h.log().split("\n").filter((l) => l.startsWith("chown")), [`chown -R dev: ${h.state}`]);
+    assert.equal(statSync(root).mode, mode);
+    // A rerun, which is what an update does (no flag), and the same flag both keep the identity.
+    for (const args of [[], ["--run-as-user", "dev"]]) {
+      const again = await h.install(...args);
+      assert.equal(again.code, 0, again.stderr);
+      assert.match(readFileSync(h.unit, "utf8"), /^User=dev$/m);
+    }
+    const before = h.log();
+    const other = await h.install("--run-as-user", "reach-mcp");
+    assert.match(other.stderr, /already installed to run as dev: uninstall first/);
+    // The runtime account can write the receipt; the root-owned unit still decides.
+    const receiptFile = path.join(h.state, "install-receipt.json");
+    writeFileSync(receiptFile, readFileSync(receiptFile, "utf8").replace('"service_user": "dev"', '"service_user": "root"'));
+    const forged = await h.install();
+    assert.notEqual(forged.code, 0);
+    assert.match(forged.stderr, /the installed unit runs as dev but the receipt names root/);
+    assert.match(readFileSync(h.unit, "utf8"), /^User=dev$/m);
+    assert.equal(h.log(), before, "refusals change nothing");
+  } finally {
+    await h.srv.close();
+  }
+});
+
+test("run-as-user: a missing account, a bad name, or an account that cannot run Node or list the root stops before any download or change", async () => {
+  const h = await accountsHost(["nonode", "noroot"]);
+  try {
+    const root = mkdtempSync(path.join(base, "closed-root-"));
+    for (const [args, message] of [
+      [["--run-as-user", "ghost"], /the account ghost does not exist/],
+      [["--run-as-user", "reach-mcp"], /the account reach-mcp does not exist/],
+      [["--run-as-user", "-x"], /not a plain account name/],
+      [["--run-as-user", "1000"], /not a plain account name/],
+      [["--run-as-user", "nonode"], /nonode cannot run .*Nothing was changed/],
+      [["--run-as-user", "noroot", "--root", root], /noroot cannot enter and list the root .*Nothing was changed/],
+    ] as const) {
+      const r = await h.install(...args);
+      assert.notEqual(r.code, 0, args.join(" "));
+      assert.match(r.stderr, message);
+    }
+    assert.deepEqual([h.srv.seen, h.log(), existsSync(h.state), existsSync(h.unit)], [[], "", false, false]);
+  } finally {
+    await h.srv.close();
+  }
+});
+
