@@ -69,6 +69,9 @@ if (Test-Path -LiteralPath $Receipt -PathType Leaf) {
   $OwnRootAcl = $false
 }
 
+# A root rule this attempt creates is provisional until the receipt that records it is written.
+$AddedRootAcl = $false
+$Committed = $false
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("reach-install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Work | Out-Null
 try {
@@ -140,6 +143,20 @@ try {
   $Occupant = Get-ScheduledTask -TaskName 'REACH Client' -ErrorAction SilentlyContinue
   if ($null -ne $Occupant -and (($Occupant.Actions | ForEach-Object { "$($_.Arguments)" }) -join ' ').IndexOf("`"$($InstallDir.TrimEnd('\'))\reach-client.mjs`"", [StringComparison]::OrdinalIgnoreCase) -lt 0) { Fail "scheduled task 'REACH Client' exists and is not a REACH Client task: refusing to replace it" }
 
+  # The root: the Client (LocalService) needs Read, Write, Delete and Execute (Modify). A rule that already gives that is left alone and is not
+  # REACH's. A weaker explicit rule of the same shape is the operator's: adding to it would merge into it, so the install refuses instead.
+  $LocalService = New-Object Security.Principal.SecurityIdentifier('S-1-5-19')
+  $Inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
+  $Modify = [Security.AccessControl.FileSystemRights]'Modify, Synchronize'
+  function Get-LocalServiceAccess($Acl) {
+    $Mine = @($Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -eq $LocalService -and $_.AccessControlType -eq 'Allow' -and $_.InheritanceFlags -eq $Inherit -and $_.PropagationFlags -eq 'None' })
+    return @{ Sufficient = [bool]($Mine | Where-Object { ($_.FileSystemRights -band $Modify) -eq $Modify }); ExplicitRule = [bool]($Mine | Where-Object { -not $_.IsInherited }) }
+  }
+  if (Test-Path -LiteralPath $Root -PathType Container) {
+    $Access = Get-LocalServiceAccess ((Get-Item -LiteralPath $Root -Force).GetAccessControl('Access'))
+    if (-not $Access.Sufficient -and $Access.ExplicitRule) { Fail "LocalService already has a weaker explicit rule on ${Root}: it is not widened. Give it Modify or remove it, then run again. Nothing was changed" }
+  }
+
   # Machine changes start here, after everything above was validated.
   $Endpoint = "ws://$Authority/client"
   # An older install without a receipt keeps its bootstrap and its root untouched: no new path is created for it.
@@ -150,17 +167,15 @@ try {
   # The Client (LocalService, S-1-5-19) reads and writes its bootstrap and update files here; it cannot change permissions or ownership.
   & icacls.exe $StateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'could not restrict the ACL of the state directory' }
-  # The root: Read, Write, Delete and Execute (Modify) for LocalService, added beside the operator's rules. A rule that already gives that is
-  # left alone and is not REACH's; the rule is REACH's (and removed by uninstall) only when REACH created it, never when it widened an existing one.
+  # The rule on the root was classified above; now that the directories exist, a missing right is added as REACH's own separate rule.
   if (Test-Path -LiteralPath $Root -PathType Container) {
-    $LocalService = New-Object Security.Principal.SecurityIdentifier('S-1-5-19')
-    $Inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit'
-    $Modify = [Security.AccessControl.FileSystemRights]'Modify, Synchronize'
     $RootItem = Get-Item -LiteralPath $Root -Force
     $Acl = $RootItem.GetAccessControl('Access')
-    $Mine = @($Acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference -eq $LocalService -and $_.AccessControlType -eq 'Allow' -and $_.InheritanceFlags -eq $Inherit -and $_.PropagationFlags -eq 'None' })
-    if (-not ($Mine | Where-Object { ($_.FileSystemRights -band $Modify) -eq $Modify })) {
-      $OwnRootAcl = -not ($Mine | Where-Object { -not $_.IsInherited })
+    $Access = Get-LocalServiceAccess $Acl
+    if (-not $Access.Sufficient) {
+      if ($Access.ExplicitRule) { Fail "LocalService already has a weaker explicit rule on ${Root}: it is not widened. Give it Modify or remove it, then run again" }
+      $AddedRootAcl = $true
+      $OwnRootAcl = $true
       $Acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($LocalService, $Modify, $Inherit, 'None', 'Allow')))
       $RootItem.SetAccessControl($Acl)
     }
@@ -210,8 +225,18 @@ try {
   $ReceiptBody = [ordered]@{ schema_version = 1; platform = 'win32'; install_dir = $InstallDir; state_dir = $StateDir; bootstrap = $Bootstrap; root = $Root; task_name = 'REACH Client'; owned = [ordered]@{ state_dir = $OwnState; root = $OwnRoot; root_acl = [bool]$OwnRootAcl } }
   [IO.File]::WriteAllText("$Receipt.tmp", ($ReceiptBody | ConvertTo-Json -Depth 4), $Utf8)
   Move-Item -LiteralPath "$Receipt.tmp" -Destination $Receipt -Force
+  $Committed = $true
   Write-Output "To remove it later (elevated): powershell -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\deploy\uninstall-windows.ps1`" -StateDir `"$StateDir`""
   Write-Output "REACH Client installed. It registers with $Origin as Pending; an administrator must Enable it in the Admin UI."
 } finally {
+  if ($AddedRootAcl -and -not $Committed) {
+    # The original failure is what the operator sees; a failed cleanup is only reported beside it.
+    try {
+      $RootItem = Get-Item -LiteralPath $Root -Force
+      $Acl = $RootItem.GetAccessControl('Access')
+      $Acl.RemoveAccessRuleSpecific((New-Object Security.AccessControl.FileSystemAccessRule($LocalService, $Modify, $Inherit, 'None', 'Allow')))
+      $RootItem.SetAccessControl($Acl)
+    } catch { Write-Warning "could not remove the LocalService rule this attempt added on ${Root}: $($_.Exception.Message)" }
+  }
   Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -199,7 +199,13 @@ test("Windows root ACL (structural only): LocalService gets Modify beside existi
     assert.doesNotMatch(script, /FullControl|S-1-1-0|S-1-5-32-545|SetOwner|PurgeAccessRules|RemoveAccessRuleAll/);
   }
   assert.match(install, /\$OwnRootAcl = \$Prior\.owned\.root_acl -eq \$true/, "a rerun keeps the first fact; an old receipt owns nothing");
-  assert.match(install, /if \(-not \(\$Mine \| Where-Object [^\n]*\n\s*\$OwnRootAcl = -not \(\$Mine \| Where-Object \{ -not \$_\.IsInherited \}\)\n\s*\$Acl\.AddAccessRule/, "only a missing right is added, and only a newly created rule is owned");
+  assert.equal([...install.matchAll(/\.AddAccessRule\(/g)].length, 1);
+  assert.match(install, /if \(-not \$Access\.Sufficient\) \{\s*if \(\$Access\.ExplicitRule\) \{ Fail [^\n]*\}\s*\$AddedRootAcl = \$true\s*\$OwnRootAcl = \$true\s*\$Acl\.AddAccessRule/, "a weaker explicit rule is refused before the only grant, which happens only when nothing sufficient exists");
+  const refusal = install.indexOf("-not $Access.Sufficient -and $Access.ExplicitRule) { Fail");
+  assert.ok(refusal > 0 && refusal < install.indexOf("New-Item -ItemType Directory -Path $Create"), "the refusal also comes before any machine change");
+  const commit = install.indexOf("$Committed = $true");
+  assert.ok(commit > install.indexOf("Move-Item -LiteralPath \"$Receipt.tmp\""), "committed only once the receipt is in place");
+  assert.match(install, /\} finally \{\s*if \(\$AddedRootAcl -and -not \$Committed\) \{\s*try \{[\s\S]*?RemoveAccessRuleSpecific[\s\S]*?\} catch \{ Write-Warning/, "any failure before the receipt removes exactly the rule this attempt added, without masking the error");
   assert.match(install, /root_acl = \[bool\]\$OwnRootAcl/);
   assert.match(uninstall, /if \(\$R\.owned\.root_acl -eq \$true -and/);
   assert.match(uninstall, /RemoveAccessRuleSpecific\(\$Rule\)/);
