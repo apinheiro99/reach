@@ -94,9 +94,11 @@ $Arguments = "`"$Launcher`" --bootstrap `"$Bootstrap`" --build $Build"
 if ($AllowInsecureWs) { $Arguments += ' --allow-insecure-ws' }
 $Action = New-ScheduledTaskAction -Execute $NodePath -Argument $Arguments -WorkingDirectory $InstallDir
 $Trigger = New-ScheduledTaskTrigger -AtStartup
-$Principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+# The Client, and every command it runs, is the unprivileged built-in LocalService account; only the update task below is SYSTEM.
+$ClientPrincipal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\LOCAL SERVICE' -LogonType ServiceAccount -RunLevel Limited
+$UpdatePrincipal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $Principal -Settings $Settings -Force | Out-Null
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Principal $ClientPrincipal -Settings $Settings -Force | Out-Null
 # The operator-triggered update: the Client cannot replace the files it is running from, and Stopping its own task would end the installer
 # too, so the installer registers a separate one-shot task (no trigger, never started here) that the Client runs by name after it staged a
 # verified archive. Its script runs as SYSTEM, so it lives in the privileged directory the public installer restricted, never in the state directory.
@@ -108,7 +110,7 @@ Remove-Item -LiteralPath (Join-Path (Split-Path -Parent $Bootstrap) 'update\appl
 $UpdateShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $UpdateArguments = "-NoProfile -ExecutionPolicy Bypass -File `"$UpdateScript`" -Bootstrap `"$Bootstrap`" -InstallDir `"$InstallDir`""
 $UpdateAction = New-ScheduledTaskAction -Execute $UpdateShell -Argument $UpdateArguments
-Register-ScheduledTask -TaskName 'REACH Client Update' -Action $UpdateAction -Principal $Principal -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30)) -Force | Out-Null
+Register-ScheduledTask -TaskName 'REACH Client Update' -Action $UpdateAction -Principal $UpdatePrincipal -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 30)) -Force | Out-Null
 # LocalService may read and run the update task, never change or delete it; SYSTEM and Administrators manage it.
 $Scheduler = New-Object -ComObject Schedule.Service
 $Scheduler.Connect()

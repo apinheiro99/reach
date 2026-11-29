@@ -76,6 +76,15 @@ function Remove-IfEmpty([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1) { $script:Kept += $Path } else { Remove-Item -LiteralPath $Path -Force }
 }
+# The LocalService rule on the root is removed only when the receipt says REACH created it, and only that exact rule. An older receipt says nothing.
+if ($R.owned.root_acl -eq $true -and (Test-Path -LiteralPath $Root -PathType Container)) {
+  $LocalService = New-Object Security.Principal.SecurityIdentifier('S-1-5-19')
+  $Rule = New-Object Security.AccessControl.FileSystemAccessRule($LocalService, [Security.AccessControl.FileSystemRights]'Modify, Synchronize', [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', 'None', 'Allow')
+  $RootItem = Get-Item -LiteralPath $Root -Force
+  $Acl = $RootItem.GetAccessControl('Access')
+  $Acl.RemoveAccessRuleSpecific($Rule)
+  $RootItem.SetAccessControl($Acl)
+}
 # A drive root is never removed, whatever the receipt says.
 if ([bool]$R.owned.root -and $Root.Length -gt 3) { Remove-IfEmpty $Root }
 Remove-Item -LiteralPath $Receipt -Force
