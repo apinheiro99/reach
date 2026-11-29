@@ -120,6 +120,13 @@ test("read=false denies every read and Git without touching a primitive, and wri
   assert.deepEqual(touched, []);
 });
 
+test("exec_run needs Execute; a granted project is told this Client cannot run commands yet", async () => {
+  const d = new ClientDispatcher({ anchors: [anchor] });
+  d.applyPolicy(snapshot(pol("no", dir("exec-no")), pol("yes", dir("exec-yes"), { capabilities: { read: false, write: false, execute: true } })));
+  assert.equal(fail(await d.handle(req("no", { op: "exec_run", command: "ls" }))), "DENIED");
+  assert.equal(fail(await d.handle(req("yes", { op: "exec_run", command: "ls" }))), "BAD_REQUEST");
+});
+
 test("restricted write: temp/** and exact files are writable, an unlisted path is denied, deny beats the allowlist and delete moves to .lixeira", async () => {
   const root = dir("restricted");
   mkdirSync(path.join(root, "temp"));

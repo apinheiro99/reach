@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { hashCredential } from "../src/index.ts";
 import { PHYSICAL_ROOT, requestsOf, startRuntime, until, CLIENT_MARKER, MCP_MARKER } from "./runtime-fixture.ts";
 
-const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "git_status", "git_diff", "git_log", "git_show"];
+const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "exec_run", "git_status", "git_diff", "git_log", "git_show"];
 const initialize = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
 
 type Tool = { name: string; annotations?: Record<string, unknown>; inputSchema: { properties: Record<string, unknown>; required?: string[] } };
@@ -19,11 +19,11 @@ test("the SDK answers initialize with the injected build as its version", async 
   await rt.close();
 });
 
-test("tools/list is exactly discovery, two config tools and the 13 shared operations; no shell, Git mutation, approve or activate tool", async () => {
+test("tools/list is exactly discovery, two config tools and the 14 shared operations; no free shell, Git mutation, approve or activate tool", async () => {
   const rt = await startRuntime();
   const tools = await listTools(rt);
   assert.deepEqual(tools.map((t) => t.name).sort(), ["reach_discover", "reach_config_get", "reach_config_propose", ...OPS].sort());
-  assert.ok(!tools.some((t) => /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
+  assert.ok(!tools.some((t) => t.name !== "exec_run" && /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
   for (const tool of tools.filter((t) => OPS.includes(t.name))) {
     assert.ok("client_id" in tool.inputSchema.properties && "project_id" in tool.inputSchema.properties, `${tool.name} is qualified`);
     assert.ok(tool.inputSchema.required?.includes("client_id") && tool.inputSchema.required.includes("project_id"));
@@ -97,6 +97,8 @@ test("failures are compact tool errors: unknown project, offline Client, bad arg
   }
   const denied = (await call(rt, "fs_write", { client_id: "laptop", project_id: "api", path: "a", content: "x" })).body.result;
   assert.ok(denied?.isError && JSON.stringify(denied).includes("DENIED: project does not grant write"));
+  const exec = (await call(rt, "exec_run", { client_id: "laptop", project_id: "web", command: "ls" })).body.result;
+  assert.ok(exec?.isError && JSON.stringify(exec).includes("DENIED: project does not grant execute"));
   assert.equal(requestsOf(client).length, 0, "nothing was sent to the Client");
   await rt.close();
 });

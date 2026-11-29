@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { FsError } from "../src/filesystem/index.ts";
+import { RUNTIME_KNOBS } from "../src/runtime-settings.ts";
+import { WIRE_MAX_COMMAND, WIRE_MAX_TEXT } from "../src/wire/ids.ts";
 import {
   BuildCompatibility,
   ClientHello,
@@ -181,7 +183,8 @@ test("every filesystem operation validates its arguments; mutations are distinct
   for (const op of bad) assert.equal(Operation.safeParse(op).success, false, JSON.stringify(op).slice(0, 60));
   const ops = Operation.options.map((o) => o.shape.op.value);
   assert.deepEqual(ops.filter((op) => requiredCapability(op) === "write"), ["fs_write", "fs_edit", "fs_remove"]);
-  assert.ok(ops.every((op) => ["read", "write"].includes(requiredCapability(op))), "every operation is classified");
+  assert.deepEqual(ops.filter((op) => requiredCapability(op) === "execute"), ["exec_run"]);
+  assert.equal(isMutation("exec_run"), false, "a command never enters the filesystem mutation queue");
   assert.equal(capabilityDenial({ read: false, write: true, execute: true }, "git_status")?.code, "DENIED", "capabilities never imply each other");
   assert.equal(capabilityDenial({ read: false, write: true, execute: false }, "fs_write"), null);
   assert.equal(isMutation("fs_write"), true);
@@ -370,4 +373,14 @@ test("policy outcome frames: applied or refused with a closed reason and optiona
   for (const good of [{ kind: "policy_result", state: "applied" }, { ...refused, project_id: "web" }, ...POLICY_REFUSAL_REASONS.map((reason) => ({ ...refused, reason }))]) assert.equal(SessionMessage.safeParse(good).success, true, JSON.stringify(good));
   for (const bad of [{ kind: "policy_result", state: "refused" }, { ...refused, reason: "DENIED" }, { ...refused, reason: "/srv/web is outside" }, { ...refused, message: "x" }, { ...refused, root: "/srv" }, { kind: "policy_result", state: "applied", reason: "INTERNAL" }]) assert.equal(ClientPolicyResult.safeParse(bad).success, false, JSON.stringify(bad));
   assert.equal(ServerMessage.safeParse(refused).success, false, "the Server never sends an outcome");
+});
+
+test("exec_run: one bounded command, a relative cwd and a bounded timeout; the result is typed and strict", () => {
+  const max = RUNTIME_KNOBS.exec_default_timeout_ms.max;
+  const ok = (value: object) => Operation.safeParse({ op: "exec_run", command: "ls", ...value }).success;
+  assert.ok(ok({}) && ok({ cwd: "sub/dir", timeout_ms: max }) && ok({ cwd: "a..b" }));
+  for (const bad of [{ command: "" }, { command: "x".repeat(WIRE_MAX_COMMAND + 1) }, { cwd: "/etc" }, { cwd: "C:\\x" }, { cwd: "\\\\host\\x" }, { cwd: "a/../.." }, { timeout_ms: 0 }, { timeout_ms: max + 1 }, { env: {} }, { stdin: "x" }, { user: "root" }]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
+  const result = { op: "exec_run", exit_code: null, signal: "SIGKILL", timed_out: true, stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: true };
+  assert.ok(OperationResult.safeParse(result).success && OperationResult.safeParse({ ...result, exit_code: 1, signal: null }).success);
+  for (const bad of [{ ...result, stdout: "x".repeat(WIRE_MAX_TEXT + 1) }, { ...result, command: "ls" }, { ...result, timed_out: undefined }]) assert.equal(OperationResult.safeParse(bad).success, false);
 });

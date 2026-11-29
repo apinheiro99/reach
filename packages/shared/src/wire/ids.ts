@@ -6,6 +6,7 @@ import { z } from "zod";
 export const WIRE_MAX_PATH = 4096;
 export const WIRE_MAX_TEXT = 10_000_000;
 export const WIRE_MAX_BASE64 = 28_000_000;
+export const WIRE_MAX_COMMAND = 32_768;
 
 const hasControlCharacter = (value: string): boolean => [...value].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 const printable = (max: number) => z.string().min(1).max(max).refine((v) => !hasControlCharacter(v), { message: "must not contain control characters" });

@@ -553,7 +553,7 @@ It owns:
 - client registration;
 - client/project mapping;
 - project roots;
-- Read/Write/Execute capability configuration: each project stores explicit `capabilities { read, write, execute }`, Read and Write are enforced at Server admission and Client execution, and a legacy `mode` record is normalized one way, never granting Execute ([configuration.md](configuration.md)); Execute is approved by ADR-0006 and its Linux implementation is pending Sprint 192;
+- Read/Write/Execute capability configuration: each project stores explicit `capabilities { read, write, execute }`, Read, Write and Execute are enforced at Server admission and Client execution (the `exec_run` contract is defined; no Client runs commands yet), and a legacy `mode` record is normalized one way, never granting Execute ([configuration.md](configuration.md)); Execute is approved by ADR-0006 and its Linux implementation is pending Sprint 192;
 - routing;
 - safe limits;
 - observability;

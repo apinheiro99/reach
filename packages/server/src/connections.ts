@@ -22,6 +22,7 @@ import {
   MUTATION_INDETERMINATE_ERROR,
   parseWire,
   RequestEnvelope,
+  requiredCapability,
   ResponseEnvelope,
   SessionMessage,
   type Operation,
@@ -386,14 +387,14 @@ export class ClientConnectionRegistry {
     return parts.flatMap(([key, value]) => (value ? [` ${key}=${value}`] : [])).join("");
   }
 
-  /** The one place a sent request is logged and, if it changes files, audited: exactly once, at its terminal outcome. */
+  /** The one place a sent request is logged and, unless it only reads, audited: exactly once, at its terminal outcome. */
   #recordOutcome(clientId: string, projectId: string, operation: Operation, response: ResponseEnvelope, timedOut: boolean): void {
     const where = `op=${operation.op} client_id=${clientId} project_id=${projectId}${this.#who(clientId)}`;
     const result = timedOut ? "timed_out" : response.ok ? "ok" : response.error.code;
     if (timedOut) this.#logger.log("ERROR", "connections", `request timed out ${where}`, response.request_id);
     else if (response.ok) this.#logger.log("INFO", "connections", `request completed ${where}`, response.request_id);
     else this.#logger.log("WARNING", "connections", `request failed ${where} code=${response.error.code}`, response.request_id);
-    if (isMutation(operation.op)) {
+    if (requiredCapability(operation.op) !== "read") {
       this.#audit.record({ actor: "chatgpt", action: operation.op, client_id: clientId, project_id: projectId, ...("path" in operation ? { target: operation.path } : {}), request_id: response.request_id, result });
     }
   }

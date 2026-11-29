@@ -212,6 +212,9 @@ export class ClientDispatcher {
         const r = await writeable(writer).remove(op.path);
         return { op: op.op, path: r.path, moved_to: r.movedTo };
       }
+      // The contract exists before the executor: a granted project is told so instead of getting an invented result.
+      case "exec_run":
+        throw new WireFault("BAD_REQUEST", "this Client cannot run commands yet");
       case "git_status": {
         const r = await inspector(git).status();
         return { op: op.op, branch: r.branch, clean: r.clean, entries: r.entries, hidden_by_policy: r.hiddenByPolicy };
