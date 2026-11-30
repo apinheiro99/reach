@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { AuditWriter } from "../src/audit.ts";
-import { OperationalLogger } from "../src/logging.ts";
-import { RotatingTextWriter } from "../src/rotating-text.ts";
+import { OperationalLogger } from "@reach-mcp/shared/logging";
+import { RotatingTextWriter } from "@reach-mcp/shared/logging";
 import { readLogs } from "../src/log-reader.ts";
 
 const SETTINGS = () => ({ max_bytes: 1_000_000, retention_days: 5 });

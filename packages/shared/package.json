@@ -13,6 +13,7 @@
     "./wire": "./src/wire/index.ts",
     "./identity": "./src/identity.ts",
     "./runtime-settings": "./src/runtime-settings.ts",
+    "./logging": "./src/logging/index.ts",
     "./cli": "./src/cli.ts",
     "./timers": "./src/timers.ts",
     "./testing/pdf-fixture": "./src/testing/pdf-fixture.ts"

@@ -134,6 +134,8 @@ The Admin Projects view exposes this same object through the approved Project Ac
 
 ## Logging
 
+**Client logging.** Every Client writes `reach-client-YYYY-MM-DD.log` (same format, redaction, size rotation and retention) in `logs` next to its bootstrap file: the state directory on Linux, `C:\ProgramData\REACH\Client\logs` on a default Windows install. Without a `--bootstrap` argument it falls back to `~/.local/state/reach-client/logs` (Windows: `%ProgramData%\REACH\Client\logs`). It starts on the defaults (level `RUNNING`, 10 MiB, 5 days), so failures before the first connection are recorded. The Server config's `client_logging` section (System > Client Logging) is the one global policy: it is pushed with each policy snapshot, applies to a connected Client without restart and is not persisted by the Client. It is independent of the Server's own `logging`.
+
 The `logging` section of the Server config (the one owner; editable in the Admin API `PUT /admin/api/config`, any single field at a time) holds `level` (`DEBUG`, `INFO`, `RUNNING`, `WARNING`, `ERROR`, `CRITICAL`; default `RUNNING`), `max_bytes` (default 10 MiB) and `retention_days` (default 5). All three apply to the next line written, with no restart. A line below `level` is not written to the operational log; the audit trail ignores `level` and always records governance and security events.
 
 Files are `reach-YYYY-MM-DD.log` and `audit-YYYY-MM-DD.log`. When a line would pass `max_bytes`, the same-day segment `...log.1`, then `.2`, is used (a restart continues in the highest segment). A line larger than `max_bytes` is refused whole. After `retention_days`, every segment of an expired date is deleted together, never only some.

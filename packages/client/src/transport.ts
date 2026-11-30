@@ -3,6 +3,7 @@
 // Liveness uses ws ping/pong control frames. The Server opens every connection with a fresh challenge; the Client answers with ONLY its own
 // nonce, verifies the Server's signed proof against the pinned key, and only then sends its hello (public key and Ed25519 signature over both nonces).
 // Nothing built here (state, error, log) ever holds the private key.
+import { NO_LOGGER, type Level, type Logger, type LoggingSettings } from "@reach-mcp/shared/logging";
 import { followTrustRotations, newNonce, verifyServerAuth } from "@reach-mcp/shared/identity";
 import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
 import WebSocket from "ws";
@@ -43,6 +44,10 @@ export type TransportOptions = {
   onTerminal?: (error: WireError) => void;
   /** Called when the Server key was pinned for the first time (a Client from before pinning) or moved by a verified rotation, so the process owner can log it. */
   onPin?: (event: "first" | "rotated") => void;
+  /** Receives the Server's Client logging policy whenever a policy snapshot carries one. */
+  onLogging?: (settings: LoggingSettings) => void;
+  /** Lifecycle events only: never a frame, a request, a key or a path's contents. */
+  logger?: Logger;
   /** Delays in ms; `jitter` is the fraction (0..1) a delay may shrink or grow. */
   backoff?: { initialMs: number; maxMs: number; jitter: number };
   /** Ping every `intervalMs`; the connection is stale when nothing came back for `staleMs`. */
@@ -100,6 +105,8 @@ export class ClientTransport {
   #updating = false;
   readonly #onTerminal: ((error: WireError) => void) | undefined;
   readonly #onPin: ((event: "first" | "rotated") => void) | undefined;
+  readonly #onLogging: ((settings: LoggingSettings) => void) | undefined;
+  readonly #logger: Logger;
   readonly #now: () => number;
   readonly #schedule: Schedule;
   readonly #random: () => number;
@@ -115,6 +122,8 @@ export class ClientTransport {
     this.#receipt = options.receipt;
     this.#onTerminal = options.onTerminal;
     this.#onPin = options.onPin;
+    this.#onLogging = options.onLogging;
+    this.#logger = options.logger ?? NO_LOGGER;
     this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     validateTiming(this.#backoff, this.#heartbeat, this.#handshakeTimeoutMs);
     this.#now = options.now ?? Date.now;
@@ -151,6 +160,7 @@ export class ClientTransport {
     this.#answered = false;
     this.#nonces = null;
     this.#rotation = null;
+    this.#log("DEBUG", `connecting attempt=${this.#attempts + 1}`);
     const socket = this.#createSocket(this.#bootstrap.endpoint);
     this.#socket = socket;
     socket.on("open", () => this.#onOpen(socket));
@@ -199,10 +209,12 @@ export class ClientTransport {
       this.#lastError = null;
       this.#lastHealthyAt = this.#now();
       if (reply.data.runtime) this.#applyRuntime(socket, reply.data.runtime);
+      this.#log("RUNNING", `connected server_build=${reply.data.server_build}`);
       this.#reportReceipt(socket);
       return;
     }
     this.#lastError = reply.data.error;
+    this.#log(TERMINAL_REJECTS.has(reply.data.error.code) ? "ERROR" : "WARNING", `the Server refused the connection: ${reply.data.error.code}: ${reply.data.error.message}`);
     if (TERMINAL_REJECTS.has(reply.data.error.code)) {
       this.#stopHeartbeat();
       this.#state = "terminal_error";
@@ -265,12 +277,14 @@ export class ClientTransport {
     if (message.data.kind === "rotate_committed") return this.#commitRotation(socket, message.data.rotation_id);
     if (message.data.kind === "update") return this.#update(socket, message.data.update_id);
     if (message.data.kind === "policy_sync") {
+      if (message.data.logging) this.#onLogging?.(message.data.logging);
       if (message.data.runtime) this.#applyRuntime(socket, message.data.runtime);
       try {
         this.#handler.applyPolicy(message.data);
       } catch (error) {
         return this.#refusePolicy(socket, error);
       }
+      this.#log("INFO", `policy applied projects=${message.data.policies.length}`);
       return this.#sendPolicyResult(socket, { kind: "policy_result", state: "applied" });
     }
     this.#handler.handle(message.data).then(
@@ -294,6 +308,7 @@ export class ClientTransport {
     this.#refusedSocket = socket;
     this.#lastError = { code: "BAD_REQUEST", message: "policy snapshot refused" };
     const refusal = error instanceof PolicyRefused ? { reason: error.code, project_id: error.projectId } : { reason: "INTERNAL" as const };
+    this.#log("ERROR", `policy snapshot refused reason=${refusal.reason}`);
     this.#sendPolicyResult(socket, { kind: "policy_result", state: "refused", ...refusal }, () => socket.terminate());
   }
 
@@ -303,9 +318,17 @@ export class ClientTransport {
     if (this.#updating) return;
     this.#updating = true;
     const send = (frame: object) => socket === this.#socket && this.#state === "connected" && socket.send(JSON.stringify(frame));
-    this.#updater(updateId, (state) => send({ kind: "update_state", update_id: updateId, state })).then(
+    this.#log("RUNNING", `update requested update_id=${updateId}`);
+    this.#updater(updateId, (state) => {
+      this.#log("RUNNING", `update ${state} update_id=${updateId}`);
+      send({ kind: "update_state", update_id: updateId, state });
+    }).then(
       () => undefined,
-      (error: unknown) => send({ kind: "update_state", update_id: updateId, state: "failed", reason: error instanceof UpdateError ? error.reason : "staging" }),
+      (error: unknown) => {
+        const reason = error instanceof UpdateError ? error.reason : "staging";
+        this.#log("ERROR", `update failed reason=${reason} update_id=${updateId}`);
+        send({ kind: "update_state", update_id: updateId, state: "failed", reason });
+      },
     ).finally(() => {
       this.#updating = false;
     });
@@ -314,7 +337,9 @@ export class ClientTransport {
   /** The latest terminal apply result, reported once per admitted session; the Server treats a repeat as idempotent. A missing or unreadable receipt reports nothing and is never replaced by a guess. */
   #reportReceipt(socket: WebSocket): void {
     const receipt = this.#receipt?.();
-    if (receipt) socket.send(JSON.stringify({ kind: "update_receipt", receipt }));
+    if (!receipt) return;
+    this.#log("INFO", `update receipt reported update_id=${receipt.update_id} state=${receipt.state}`);
+    socket.send(JSON.stringify({ kind: "update_receipt", receipt }));
   }
 
   /** Rotation step 1: the Bootstrap owner generates a CANDIDATE pair; only its public key goes back. The valid key stays the identity. */
@@ -366,11 +391,16 @@ export class ClientTransport {
     const base = Math.min(maxMs, initialMs * 2 ** this.#attempts);
     const delay = Math.min(maxMs, Math.max(0, Math.round(base * (1 + jitter * (this.#random() * 2 - 1)))));
     this.#attempts += 1;
+    this.#log("WARNING", `disconnected: ${this.#lastError?.message ?? "connection lost"}; retry in ${delay} ms`);
     this.#state = "backoff";
     this.#cancelRetry = this.#schedule(() => {
       this.#cancelRetry = null;
       this.#connect();
     }, delay);
+  }
+
+  #log(level: Level, message: string): void {
+    this.#logger.log(level, "transport", message);
   }
 
   /** Takes the Server's live timing: the next retry uses the new backoff and the heartbeat is re-armed once, never doubled. */

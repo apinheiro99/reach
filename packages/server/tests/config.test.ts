@@ -442,6 +442,20 @@ test("runtime knobs: absent config yields the canonical defaults; applyEdit pers
   assert.deepEqual(store.runtimeSettings(), override, "an edit without a runtime section keeps the current one");
 });
 
+test("Client logging and Server logging are edited and persisted independently", () => {
+  const file = write(valid());
+  const store = new ServerConfigStore(file);
+  store.loadInitial();
+  const server = store.loggingSettings();
+  const clients = () => store.editableView().clients.map(editableClient);
+  store.applyEdit({ client_logging: { level: "DEBUG", retention_days: 9 }, clients: clients() });
+  assert.deepEqual(store.loggingSettings(), server);
+  store.applyEdit({ logging: { level: "ERROR" }, clients: clients() });
+  const reloaded = new ServerConfigStore(file);
+  reloaded.loadInitial();
+  assert.deepEqual([reloaded.loggingSettings().level, reloaded.clientLoggingSettings().level, reloaded.clientLoggingSettings().retention_days], ["ERROR", "DEBUG", 9]);
+});
+
 test("runtime knobs: invalid ranges and unknown fields fail validation and change nothing; an AI proposal can never carry them", () => {
   const store = new ServerConfigStore(write(valid()));
   store.loadInitial();

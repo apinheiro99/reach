@@ -631,9 +631,12 @@ test("policy snapshots carry the live Client timing so a connected Client can fo
   const c = await t.connect();
   await until(() => c.frames.length === 3, "admitted");
   const live = { ...RUNTIME_DEFAULTS, heartbeat_interval_ms: 5_000, stale_ms: 20_000, reconnect_initial_ms: 200 };
-  t.config.applyEdit({ runtime: live, clients: t.config.editableView().clients.map(editableClient) });
+  const client_logging = { level: "DEBUG" as const };
+  t.config.applyEdit({ runtime: live, client_logging, clients: t.config.editableView().clients.map(editableClient) });
   t.registry.syncAllPolicies();
   await until(() => c.frames.length === 4, "second policy snapshot");
+  assert.deepEqual((c.frames[3] as { logging?: unknown }).logging, t.config.clientLoggingSettings());
+  assert.equal(t.config.clientLoggingSettings().level, "DEBUG");
   assert.deepEqual((c.frames[3] as { runtime?: unknown }).runtime, clientRuntimeOf(live));
   await t.done();
 });

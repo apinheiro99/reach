@@ -35,7 +35,7 @@ import { NO_AUDIT, type Audit } from "./audit.ts";
 import { NO_TRANSCRIPTS, type ExecTranscripts } from "./exec-transcripts.ts";
 import { clientRuntimeOf, type RuntimeSettings } from "@reach-mcp/shared/runtime-settings";
 import type { ClientAdmission, ServerConfigStore } from "./config.ts";
-import { NO_LOGGER, type Logger } from "./logging.ts";
+import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 import { UpdateLifecycle, type UpdateStatus, type UpdateView } from "./update-lifecycle.ts";
 
 export type ConnectionOptions = {
@@ -189,7 +189,7 @@ export class ClientConnectionRegistry {
     const session = this.#sessions.get(clientId);
     const policies = this.#options.config.effectivePoliciesFor(clientId);
     if (!session || !session.compatible || !policies) return false;
-    return this.#send(session, { kind: "policy_sync", policies, runtime: clientRuntimeOf(this.#settings()) });
+    return this.#send(session, { kind: "policy_sync", policies, runtime: clientRuntimeOf(this.#settings()), logging: this.#options.config.clientLoggingSettings() });
   }
 
   /** Call after a known config reload. */

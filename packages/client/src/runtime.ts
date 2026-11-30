@@ -8,6 +8,7 @@ import { ClientTransport } from "./transport.ts";
 import { readApplyReceipt } from "./apply-receipt.ts";
 import { runUpdate } from "./updater.ts";
 import path from "node:path";
+import type { ClientLog } from "./client-log.ts";
 
 export type ClientArgs = { bootstrap: string; build: string; allowInsecureWs: boolean };
 
@@ -20,11 +21,11 @@ export function parseClientArgs(argv: readonly string[]): ClientArgs {
 
 export type RunningClient = { transport: ClientTransport; stop(): void };
 
-export function startClient(args: ClientArgs, onTerminal?: (error: WireError) => void): RunningClient {
+export function startClient(args: ClientArgs, onTerminal?: (error: WireError) => void, log?: ClientLog): RunningClient {
   const bootstrap = loadBootstrap(args.bootstrap, { allowInsecureWs: args.allowInsecureWs, createIdentity: true });
   const dispatcher = new ClientDispatcher({ anchors: bootstrap.anchors });
   const stateDir = path.dirname(args.bootstrap);
-  const transport = new ClientTransport(bootstrap, { build: args.build, handler: dispatcher, updater: (updateId, report) => runUpdate({ bootstrap, endpoint: bootstrap.endpoint, build: args.build, updateId, stateDir }, report), receipt: () => readApplyReceipt(stateDir), ...(onTerminal ? { onTerminal } : {}) });
+  const transport = new ClientTransport(bootstrap, { build: args.build, handler: dispatcher, updater: (updateId, report) => runUpdate({ bootstrap, endpoint: bootstrap.endpoint, build: args.build, updateId, stateDir }, report), receipt: () => readApplyReceipt(stateDir), ...(onTerminal ? { onTerminal } : {}), ...(log ? { logger: log, onLogging: log.apply } : {}) });
   transport.start();
   return { transport, stop: () => transport.stop() };
 }
