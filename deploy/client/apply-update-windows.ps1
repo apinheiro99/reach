@@ -25,7 +25,8 @@ function Write-Result([string]$State, [string]$Tail) {
   $Bytes = (New-Object Text.UTF8Encoding $false).GetBytes($Request.Substring(0, $Request.Length - 1) + ",`"state`":`"$State`"$Tail}`n")
   $Stream = [IO.File]::Open($Temp, [IO.FileMode]::Create, [IO.FileAccess]::Write)
   try { $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
-  if (Test-Path -LiteralPath $ResultFile) { [IO.File]::Replace($Temp, $ResultFile, $null) } else { [IO.File]::Move($Temp, $ResultFile) }
+  # PowerShell turns $null into an empty string for a .NET string parameter, which File.Replace refuses: only NullString means "no backup file".
+  if (Test-Path -LiteralPath $ResultFile) { [IO.File]::Replace($Temp, $ResultFile, [NullString]::Value) } else { [IO.File]::Move($Temp, $ResultFile) }
   Remove-Item -LiteralPath $RequestFile -Force
 }
 

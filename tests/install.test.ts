@@ -533,7 +533,7 @@ test("Windows update (structural only): the installer registers a trigger-less o
   assert.equal([...lowLevel.matchAll(/Start-ScheduledTask/g)].length, 3, "Windows: every installer start is guarded");
   for (const line of lowLevel.split("\n").filter((l) => l.includes("Start-ScheduledTask"))) assert.match(line, /-not \$NoStart/, "Windows: no Client start in the installer when the update wrapper owns it");
   assert.doesNotMatch(apply, /ConvertTo-Json/, "no second JSON writer that could diverge from Linux");
-  assert.match(apply, /\$Stream\.Flush\(\$true\)[\s\S]*\[IO\.File\]::Replace\(\$Temp, \$ResultFile, \$null\)/, "flushed to disk, then replaced atomically");
+  assert.match(apply, /\$Stream\.Flush\(\$true\)[\s\S]*\[IO\.File\]::Replace\(\$Temp, \$ResultFile, \[NullString\]::Value\)/, "flushed to disk, then replaced atomically");
   assert.match(apply, /\} catch \{\n {2}\$Failure = \$_\n\} finally \{[\s\S]*\nif \(\$null -ne \$Failure\) \{\n {2}Write-Result 'failed' ',"reason":"apply"'[\s\S]*throw \$Failure\n\}\nWrite-Result 'applied' ''\n/, "failed is committed on any error before the nonzero exit and before the Client restarts; applied only after the installer finished and cleanup ran");
   const installer = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "install.ps1"), "utf8");
   assert.match(installer, /if \(\$Staged\) \{ Copy-Item -LiteralPath \$Staged -Destination \$ArchiveFile \} else \{ Get-Release/, "a staged archive skips only the download; size and SHA-256 are still checked");
