@@ -109,8 +109,8 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
   /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. */
   const logsView = () => {
     const { events, truncated } = deps.logsDir ? readLogs(deps.logsDir) : { events: [], truncated: false };
-    const names = new Map(config.isActive() ? config.clientSummaries().map((c) => [c.client_id, c.display_name]) : []);
-    return { events: events.map((e) => { const name = e.client ? names.get(e.client) : undefined; return name ? { ...e, client_name: name } : e; }), truncated };
+    const clients = config.isActive() ? config.clientSummaries() : [];
+    return { events: events.map((e) => { const name = clients.find((c) => c.client_id === e.client)?.display_name; return name ? { ...e, client_name: name } : e; }), truncated };
   };
 
   return (req, res) => {
