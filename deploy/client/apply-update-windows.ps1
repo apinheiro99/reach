@@ -1,7 +1,7 @@
 # The privileged half of an operator-triggered REACH Client update on Windows. Run by the one-shot Scheduled Task 'REACH Client Update'
-# (SYSTEM) after the Client staged a verified archive and asked for it. It holds no install logic of its own: it reruns the public installer
-# (install.ps1: manifest selection, size and SHA-256 check, the swap, the Scheduled Task and its restart) on the staged archive. The installer is
-# copied out of the install first, because the install directory is moved aside while it runs.
+# (SYSTEM) after the Client staged a verified archive and asked for it. It holds no install logic of its own: it runs the public installer
+# (install.ps1: the swap, the Scheduled Tasks, the ACLs) carried by the NEW release on that archive, never the installed old one. The staged
+# file is writable by the Client, so it is copied to a private directory and its SHA-256 must be listed in the Server's manifest before anything from it runs.
 # It is also the ONLY author of the terminal result (update\apply-result.json): the Client's apply-request.json is copied verbatim and closed with the
 # outcome, byte for byte what apply-update-linux.sh writes. The request is correlation only, never an authority over the installer.
 param(
@@ -47,13 +47,29 @@ try {
   $TrustKey = @($Lines | Where-Object { $_ -cmatch '^REACH_SERVER_TRUST_KEY=[A-Za-z0-9_-]{43}$' })
   if ($Origin.Count -ne 1 -or $TrustKey.Count -ne 1) { throw 'the privileged update control is malformed' }
   New-Item -ItemType Directory -Path $Work | Out-Null
+  $ServerOrigin = $Origin[0].Substring('REACH_SERVER_ORIGIN='.Length)
+  $Archive = Join-Path $Work 'client.zip'
+  Copy-Item -LiteralPath $Staged -Destination $Archive
+  $ManifestRequest = [Net.HttpWebRequest]::Create("$ServerOrigin/release/manifest")
+  $ManifestRequest.AllowAutoRedirect = $false
+  $ManifestRequest.Timeout = 60000
+  $Response = $ManifestRequest.GetResponse()
+  try { $Manifest = (New-Object IO.StreamReader($Response.GetResponseStream())).ReadToEnd() | ConvertFrom-Json } finally { $Response.Close() }
+  $Digest = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash.ToLowerInvariant()
+  if (@($Manifest.artifacts | Where-Object { $_.sha256 -ceq $Digest }).Count -eq 0) { throw "the staged archive is not an artifact of the Server's release" }
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
   $Installer = Join-Path $Work 'install.ps1'
-  Copy-Item -LiteralPath (Join-Path $InstallDir 'deploy\install.ps1') -Destination $Installer
-  $env:REACH_SERVER_ORIGIN = $Origin[0].Substring('REACH_SERVER_ORIGIN='.Length)
+  $Zip = [IO.Compression.ZipFile]::OpenRead($Archive)
+  try {
+    $Entry = $Zip.GetEntry('reach-client/deploy/install.ps1')
+    if ($null -eq $Entry) { throw 'the archive has no reach-client/deploy/install.ps1' }
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($Entry, $Installer)
+  } finally { $Zip.Dispose() }
+  $env:REACH_SERVER_ORIGIN = $ServerOrigin
   $env:REACH_SERVER_TRUST_KEY = $TrustKey[0].Substring('REACH_SERVER_TRUST_KEY='.Length)
   $env:REACH_STATE_DIR = $StateDir
   $env:REACH_INSTALL_DIR = $InstallDir
-  $env:REACH_STAGED = $Staged
+  $env:REACH_STAGED = $Archive
   $env:REACH_NO_START = '1'
   $Shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   & $Shell -NoProfile -ExecutionPolicy Bypass -File $Installer

@@ -351,26 +351,58 @@ const REQUEST_JSON = '{"schema_version":1,"update_id":"update-1","from_build":"b
 const APPLIED_JSON = `${REQUEST_JSON.slice(0, -1)},"state":"applied"}\n`;
 const FAILED_JSON = `${REQUEST_JSON.slice(0, -1)},"state":"failed","reason":"apply"}\n`;
 
-test("Linux update: the privileged script reruns the public installer on the staged archive, consumes the request first, and always removes the staged file", () => {
+/** A staged archive carrying `installer` as the NEW release's install.sh, an obsolete one in the install tree, and a fake curl serving a manifest that lists `listed` (default: the staged bytes). */
+function stageRelease(state: string, installDir: string, installer: string, env: NodeJS.ProcessEnv, listed?: string) {
+  const tree = mkdtempSync(path.join(state, "release-"));
+  mkdirSync(path.join(tree, "reach-client", "deploy"), { recursive: true });
+  writeFileSync(path.join(tree, "reach-client", "deploy", "install.sh"), installer);
+  const staged = path.join(state, "update", "client.tgz");
+  assert.equal(spawnSync("tar", ["-czf", staged, "-C", tree, "reach-client"]).status, 0);
+  mkdirSync(path.join(installDir, "deploy"), { recursive: true });
+  const obsolete = path.join(state, "obsolete-ran");
+  writeFileSync(path.join(installDir, "deploy", "install.sh"), `touch "${obsolete}"\nexit 9\n`);
+  const sha = listed ?? createHash("sha256").update(readFileSync(staged)).digest("hex");
+  const bin = mkdtempSync(path.join(state, "curl-"));
+  writeFileSync(path.join(bin, "curl"), `#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done\nprintf '{"artifacts":[{"sha256":"${sha}"}]}' >"$out"\n`, { mode: 0o755 });
+  return { obsolete, env: { ...env, PATH: `${bin}:${env.PATH}` } };
+}
+
+test("Linux update: a staged archive that the Server's release does not list never runs anything from it", () => {
+  const apply = path.join(import.meta.dirname, "..", "deploy", "client", "apply-update-linux.sh");
+  const d = dirs();
+  const state = path.dirname(d.bootstrap);
+  mkdirSync(path.join(state, "update"), { recursive: true });
+  writeFileSync(d.bootstrap, "REACH_SERVER_URL=ws://127.0.0.1:8787/client\n");
+  const control = writeControl(state);
+  writeFileSync(path.join(state, "update", "apply-request.json"), REQUEST_JSON);
+  const ran = path.join(state, "ran");
+  const release = stageRelease(state, d.install, `touch "${ran}"\n`, fakeSystemctl(state).env, "b".repeat(64));
+  const result = spawnSync("sh", applyArgs(apply, d, control), { encoding: "utf8", env: release.env });
+  assert.equal(result.status, 2, result.stderr);
+  assert.deepEqual([existsSync(ran), existsSync(release.obsolete), readFileSync(path.join(state, "update", "apply-result.json"), "utf8")], [false, false, FAILED_JSON]);
+});
+
+test("Linux update: the privileged script runs the NEW release's installer, never the installed one, consumes the request first, and always removes the staged file", () => {
   const apply = path.join(import.meta.dirname, "..", "deploy", "client", "apply-update-linux.sh");
   const text = readFileSync(apply, "utf8");
-  assert.doesNotMatch(text.replace("systemctl restart reach-mcp-client.service", ""), /curl|wget|tar |systemctl|chown|useradd/, "no install logic of its own: the installer is the one owner; the wrapper only owns the final Client restart");
+  assert.doesNotMatch(text.replace("systemctl restart reach-mcp-client.service", ""), /wget|systemctl|chown|useradd|\$install_dir\/deploy/, "no install logic of its own and nothing from the installed release: the wrapper only verifies, extracts the target installer and owns the final restart");
   for (const exitCode of [0, 2]) {
     const d = dirs();
     const state = path.dirname(d.bootstrap);
     mkdirSync(path.join(state, "update"), { recursive: true });
-    mkdirSync(path.join(d.install, "deploy"), { recursive: true });
     writeFileSync(d.bootstrap, "REACH_SERVER_URL=ws://attacker.invalid/client\nREACH_SERVER_TRUST_KEY=forged\n");
     const control = writeControl(state);
-    writeFileSync(path.join(state, "update", "client.tgz"), "staged");
     writeFileSync(path.join(state, "update", "apply"), "");
     writeFileSync(path.join(state, "update", "apply-request.json"), REQUEST_JSON);
     const log = path.join(state, "args.txt");
-    writeFileSync(path.join(d.install, "deploy", "install.sh"), `printf '%s\\n' "$@" >"${log}"\nprintf '%s %s' "$REACH_NO_START" "$REACH_SERVER_TRUST_KEY" >"${log}.nostart"\nexit ${exitCode}\n`);
     const systemctl = fakeSystemctl(state);
-    const result = spawnSync("sh", applyArgs(apply, d, control), { encoding: "utf8", env: systemctl.env });
+    const release = stageRelease(state, d.install, `printf '%s\\n' "$@" >"${log}"\nprintf '%s %s' "$REACH_NO_START" "$REACH_SERVER_TRUST_KEY" >"${log}.nostart"\nexit ${exitCode}\n`, systemctl.env);
+    const result = spawnSync("sh", applyArgs(apply, d, control), { encoding: "utf8", env: release.env });
     assert.equal(result.status, exitCode, result.stderr);
-    assert.deepEqual(readFileSync(log, "utf8").trim().split("\n"), ["--server-origin", "http://127.0.0.1:8787", "--control-dir", path.dirname(control), "--state-dir", state, "--install-dir", d.install, "--unit-dir", d.units, "--staged", path.join(state, "update", "client.tgz")]);
+    assert.equal(existsSync(release.obsolete), false, "the installed old installer is never executed");
+    const args = readFileSync(log, "utf8").trim().split("\n");
+    assert.match(args.at(-1)!, /\/client\.tgz$/, "the installer receives the verified private copy");
+    assert.deepEqual(args.slice(0, -1), ["--server-origin", "http://127.0.0.1:8787", "--control-dir", path.dirname(control), "--state-dir", state, "--install-dir", d.install, "--unit-dir", d.units, "--staged"]);
     assert.equal(existsSync(path.join(state, "update", "apply")), false, "the request is consumed, so a failure is never retried in a loop");
     assert.equal(existsSync(path.join(state, "update", "client.tgz")), false, "the staged archive never lingers");
     const resultFile = path.join(state, "update", "apply-result.json");
@@ -425,11 +457,9 @@ test("Linux update: when the Client cannot be started after a committed swap, th
   mkdirSync(path.join(d.install, "deploy"), { recursive: true });
   writeFileSync(d.bootstrap, "REACH_SERVER_URL=ws://attacker.invalid/client\n");
     const control = writeControl(state);
-  writeFileSync(path.join(state, "update", "client.tgz"), "staged");
   writeFileSync(path.join(state, "update", "apply-request.json"), REQUEST_JSON);
-  writeFileSync(path.join(d.install, "deploy", "install.sh"), "exit 0\n");
   const systemctl = fakeSystemctl(state, 1);
-  const result = spawnSync("sh", applyArgs(apply, d, control), { encoding: "utf8", env: systemctl.env });
+  const result = spawnSync("sh", applyArgs(apply, d, control), { encoding: "utf8", env: stageRelease(state, d.install, "exit 0\n", systemctl.env).env });
   assert.equal(result.status, 2, result.stderr);
   assert.equal(readFileSync(path.join(state, "update", "apply-result.json"), "utf8"), FAILED_JSON);
 });
@@ -472,7 +502,7 @@ test("Linux update: public installer --staged is still verified against the mani
   for (const file of ["install.sh", "apply-update-linux.sh", "install.ps1", "apply-update-windows.ps1"]) assert.ok(release.includes(`"${file}"`), `${file} is packaged in the Client archive`);
 });
 
-test("Windows update (structural only): the installer registers a trigger-less one-shot SYSTEM task whose script and control are privileged, and the apply script reruns install.ps1 from a copy", () => {
+test("Windows update (structural only): the installer registers a trigger-less one-shot SYSTEM task whose script and control are privileged, and the apply script runs the new release's install.ps1", () => {
   const ps = readFileSync(PS1, "utf8");
   assert.match(ps, /Register-ScheduledTask -TaskName 'REACH Client Update' -Action \$UpdateAction -Principal \$UpdatePrincipal/);
   assert.doesNotMatch(ps.split("\n").filter((l) => l.includes("'REACH Client Update'")).join("\n"), /-Trigger/, "never started by a trigger: only the Client runs it by name");
@@ -486,9 +516,11 @@ test("Windows update (structural only): the installer registers a trigger-less o
   assert.match(wrapper, /\$env:REACH_SERVER_TRUST_KEY = /);
   assert.doesNotMatch(wrapper, /Get-Content -LiteralPath \$Bootstrap|REACH_SERVER_URL/, "the bootstrap never steers the privileged half");
   const apply = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "apply-update-windows.ps1"), "utf8");
-  assert.match(apply, /Copy-Item -LiteralPath \(Join-Path \$InstallDir 'deploy\\install\.ps1'\)/, "the installer runs from a copy: the install directory is moved aside while it works");
-  assert.match(apply, /\$env:REACH_STAGED = \$Staged/);
-  assert.doesNotMatch(apply.replace("Stop-ScheduledTask -TaskName 'REACH Client' -ErrorAction SilentlyContinue", ""), /Invoke-WebRequest|HttpWebRequest|Stop-ScheduledTask|Stop-Process/, "no download and no process control of its own beyond the final Client restart");
+  assert.doesNotMatch(apply, /\$InstallDir 'deploy/, "nothing from the installed release is executed");
+  assert.match(apply, /GetEntry\('reach-client\/deploy\/install\.ps1'\)/, "the installer comes from the target archive");
+  assert.ok(apply.indexOf("Get-FileHash") < apply.indexOf("ExtractToFile"), "the private copy is verified against the manifest before anything from it is extracted");
+  assert.match(apply, /\$env:REACH_STAGED = \$Archive/);
+  assert.doesNotMatch(apply.replace("Stop-ScheduledTask -TaskName 'REACH Client' -ErrorAction SilentlyContinue", ""), /Invoke-WebRequest|download_path|Stop-ScheduledTask|Stop-Process/, "no artifact download and no process control of its own beyond the final Client restart");
   const shape = (text: string) => text.match(/\^\\\{"schema_version":1[^\n']*\\\}\$/)?.[0];
   const linux = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "apply-update-linux.sh"), "utf8");
   assert.ok(shape(apply) !== undefined && shape(apply) === shape(linux), "both wrappers accept exactly the same canonical request line");

@@ -102,8 +102,8 @@ export class ClientConnectionRegistry {
   readonly #lastBuild = new Map<string, string>();
   /** Why each Client last refused its policy, kept across reconnects; only an explicit `applied` outcome clears it. Runtime state, never persisted. */
   readonly #policyRefusals = new Map<string, PolicyRefusal>();
-  /** The one unresolved Auto Update attempt (in memory, owned here; the attempt itself lives in UpdateLifecycle): no second automatic Client starts before it is applied and healthy on the canonical build. */
-  #auto: { clientId: string; targetBuild: string } | null = null;
+  /** The Clients holding an Auto Update slot, each with the build it was asked to reach (in memory; the attempts themselves live in UpdateLifecycle). */
+  readonly #autoSlots = new Map<string, string>();
   readonly #options: ConnectionOptions;
   readonly #settings: () => RuntimeSettings;
   readonly #maxPending: number;
@@ -227,8 +227,8 @@ export class ClientConnectionRegistry {
     this.#lastHeard.delete(clientId);
     this.#lastBuild.delete(clientId);
     this.#policyRefusals.delete(clientId);
-    // An automatic attempt of a Client that no longer exists would otherwise hold back every other one.
-    if (this.#auto?.clientId === clientId) this.#auto = null;
+    // A Client that no longer exists must not keep holding an Auto Update slot.
+    this.#autoSlots.delete(clientId);
   }
 
   /**
@@ -294,23 +294,28 @@ export class ClientConnectionRegistry {
   }
 
   /**
-   * Auto Update, event-driven (no timer): called when something that can change eligibility happens. It starts at most ONE opted-in Client through requestUpdate, in config order,
-   * and starts nothing while an attempt is in flight, while the previous automatic one is not applied AND healthy on the canonical build, or after a terminal failure for this
-   * build (no automatic retry; a later successful result or a new canonical build lifts it). It owns no attempt state: UpdateLifecycle and the sessions answer every question.
+   * Auto Update, event-driven (no timer): called when something that can change eligibility happens. It starts opted-in Clients through requestUpdate, in config order, while fewer than
+   * `auto_update_concurrency` of them hold a slot. A slot is held until the attempt is applied AND healthy on the canonical build; a terminal failure frees it, and that Client is not
+   * retried for this build (a later successful result or a new canonical build lifts it). It owns no attempt state: UpdateLifecycle and the sessions answer every question.
    */
   #reconcileAutoUpdate(): void {
     const build = this.#options.serverBuild;
-    const clients = this.#options.config.snapshot().clients;
-    if (this.#auto?.targetBuild !== build) this.#auto = null;
-    if (this.#auto) {
-      const { current, last } = this.#updates.view(this.#auto.clientId);
-      const session = this.#sessions.get(this.#auto.clientId);
-      if (current || last?.state !== "applied" || last.target_build !== build || session?.build !== build || !session.compatible || this.#isStale(session)) return;
-      this.#auto = null;
+    for (const [clientId, targetBuild] of this.#autoSlots) if (targetBuild !== build || this.#autoSettled(clientId, build)) this.#autoSlots.delete(clientId);
+    const limit = this.#settings().auto_update_concurrency;
+    for (const { client_id, auto_update } of this.#options.config.snapshot().clients) {
+      if (this.#autoSlots.size >= limit) return;
+      if (!auto_update || this.#autoSlots.has(client_id) || this.#hasFailedFor(client_id, build) || this.#updateRefusal(client_id)) continue;
+      if (this.requestUpdate(client_id, "system") === "accepted") this.#autoSlots.set(client_id, build);
     }
-    if (clients.some(({ client_id }) => this.#updates.hasInFlight(client_id) || this.#hasFailedFor(client_id, build))) return;
-    const next = clients.find(({ client_id, auto_update }) => auto_update && !this.#updateRefusal(client_id));
-    if (next && this.requestUpdate(next.client_id, "system") === "accepted") this.#auto = { clientId: next.client_id, targetBuild: build };
+  }
+
+  /** Whether an automatic attempt is over: failed for this build, or applied with the Client healthy on it. */
+  #autoSettled(clientId: string, build: string): boolean {
+    const { current, last } = this.#updates.view(clientId);
+    if (current) return false;
+    if (this.#hasFailedFor(clientId, build)) return true;
+    const session = this.#sessions.get(clientId);
+    return last?.state === "applied" && last.target_build === build && session?.build === build && session.compatible && !this.#isStale(session);
   }
 
   #hasFailedFor(clientId: string, build: string): boolean {
