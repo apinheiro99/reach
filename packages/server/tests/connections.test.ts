@@ -641,6 +641,18 @@ test("policy snapshots carry the live Client timing so a connected Client can fo
   await t.done();
 });
 
+test("forwarded Client log lines are attributed to the authenticated Client, written once and acknowledged", async () => {
+  const written: string[] = [];
+  const t = await setup({ logger: { log: (level, component, message) => void written.push(`${level} ${component} ${message}`) } });
+  const c = await t.connect();
+  await until(() => c.frames.length === 3, "admitted");
+  const line = "2026-01-01T00:00:00.000Z ERROR main startup failed";
+  for (let i = 0; i < 2; i++) c.ws.send(JSON.stringify({ kind: "log_events", lines: [line] }));
+  await until(() => c.frames.filter((f) => f.kind === "log_ack").length === 2, "both acknowledged");
+  assert.deepEqual(written.filter((w) => w.includes("startup failed")), [`ERROR client client_id=laptop ${line}`]);
+  await t.done();
+});
+
 const updateFrames = (client: { frames: Frame[] }) => client.frames.filter((f) => f.kind === "update");
 const updateState = (client: { ws: WebSocket }, updateId: string, state: object) => client.ws.send(JSON.stringify({ kind: "update_state", update_id: updateId, ...state }));
 const updateIdOf = (client: { frames: Frame[] }) => (updateFrames(client).at(-1) as unknown as { update_id: string }).update_id;

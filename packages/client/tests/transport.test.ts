@@ -11,6 +11,7 @@ import { ClientHello } from "@reach-mcp/shared/wire";
 import { clientNonceOf, SERVER_KEY, serverProof } from "./proof-fixture.ts";
 import { signTrustRotation } from "@reach-mcp/shared/identity";
 import { ClientDispatcher, ClientTransport, loadBootstrap, parseBootstrap, type FrameHandler, type TransportOptions } from "../src/index.ts";
+import { LogOutbox } from "../src/client-log.ts";
 
 const KEY = generateIdentityKey();
 /** The Client private key: the secret that must never appear in any state, error, URL or frame. */
@@ -697,6 +698,32 @@ test("live runtime from the Server: the welcome and a later policy snapshot repl
     for (const s of srv.sockets) s.terminate();
     await until(() => t.snapshot().state === "backoff", "backoff after loss");
     assert.deepEqual(c.pending(), [250], "the next retry uses the Server's reconnect_initial_ms with no jitter");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
+test("log lines are forwarded only after a snapshot with a logging policy, and the next batch waits for the acknowledgement", async () => {
+  const outbox = new LogOutbox(["earlier line"]);
+  const received: unknown[] = [];
+  const logging = { level: "RUNNING", max_bytes: 4096, retention_days: 2 };
+  const srv = await server((s) => {
+    s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), logging })); });
+    s.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as { kind: string };
+      if (frame.kind !== "log_events") return;
+      received.push(frame);
+      s.send(JSON.stringify({ kind: "log_ack" }));
+    });
+  });
+  const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }), outbox }));
+  try {
+    t.start();
+    await until(() => received.length === 1, "the earlier tail");
+    outbox.push("live line");
+    await until(() => received.length === 2, "the live line");
+    assert.deepEqual(received, [{ kind: "log_events", lines: ["earlier line"] }, { kind: "log_events", lines: ["live line"] }]);
   } finally {
     t.stop();
     await srv.close();

@@ -9,7 +9,7 @@ import { ClientTransport } from "./transport.ts";
 import { readApplyReceipt } from "./apply-receipt.ts";
 import { runUpdate } from "./updater.ts";
 import path from "node:path";
-import type { ClientLog } from "./client-log.ts";
+import { LogOutbox, logTail, type ClientLog } from "./client-log.ts";
 
 export type ClientArgs = { bootstrap: string; build: string; allowInsecureWs: boolean };
 
@@ -22,9 +22,18 @@ export function parseClientArgs(argv: readonly string[]): ClientArgs {
 
 export function createClientLog(dir: string): ClientLog {
   let current = DEFAULT_LOGGING;
-  const logger = new OperationalLogger(new RotatingTextWriter({ dir, base: "reach-client", settings: () => current }), undefined, () => current.level);
+  const outbox = new LogOutbox(logTail(dir));
+  const file = new RotatingTextWriter({ dir, base: "reach-client", settings: () => current });
+  // The logger has already redacted and filtered the line: the file and the Server get exactly the same text.
+  const write = (line: string) => {
+    const written = file.write(line);
+    outbox.push(line);
+    return written;
+  };
+  const logger = new OperationalLogger({ write }, undefined, () => current.level);
   return {
     dir,
+    outbox,
     log: (level, component, message, requestId) => logger.log(level, component, message, requestId),
     apply: (settings) => {
       current = settings;
@@ -38,7 +47,7 @@ export function startClient(args: ClientArgs, onTerminal?: (error: WireError) =>
   const bootstrap = loadBootstrap(args.bootstrap, { allowInsecureWs: args.allowInsecureWs, createIdentity: true });
   const dispatcher = new ClientDispatcher({ anchors: bootstrap.anchors });
   const stateDir = path.dirname(args.bootstrap);
-  const transport = new ClientTransport(bootstrap, { build: args.build, handler: dispatcher, updater: (updateId, report) => runUpdate({ bootstrap, endpoint: bootstrap.endpoint, build: args.build, updateId, stateDir }, report), receipt: () => readApplyReceipt(stateDir), ...(onTerminal ? { onTerminal } : {}), ...(log ? { logger: log, onLogging: log.apply } : {}) });
+  const transport = new ClientTransport(bootstrap, { build: args.build, handler: dispatcher, updater: (updateId, report) => runUpdate({ bootstrap, endpoint: bootstrap.endpoint, build: args.build, updateId, stateDir }, report), receipt: () => readApplyReceipt(stateDir), ...(onTerminal ? { onTerminal } : {}), ...(log ? { logger: log, onLogging: log.apply, outbox: log.outbox } : {}) });
   transport.start();
   return { transport, stop: () => transport.stop() };
 }

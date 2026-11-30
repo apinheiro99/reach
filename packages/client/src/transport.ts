@@ -10,6 +10,7 @@ import WebSocket from "ws";
 import type { RawData } from "ws";
 import { ClientAuthBegin, ClientHello, HandshakeReply, parseWire, PostWelcomeMessage, type ClientPolicyResult, type PolicySync, type RequestEnvelope, type ResponseEnvelope, type ServerProof, type UpdateApplyResult, type WireError } from "@reach-mcp/shared/wire";
 import type { Bootstrap } from "./bootstrap.ts";
+import type { LogOutbox } from "./client-log.ts";
 import { PolicyRefused } from "./dispatcher.ts";
 import { suggestClientDisplayName } from "./display-name.ts";
 import { UpdateError } from "./updater.ts";
@@ -48,6 +49,8 @@ export type TransportOptions = {
   onLogging?: (settings: LoggingSettings) => void;
   /** Lifecycle events only: never a frame, a request, a key or a path's contents. */
   logger?: Logger;
+  /** Local log lines to forward, only to a Server whose policy snapshot carries a Client logging policy (an older one would drop the connection). */
+  outbox?: LogOutbox;
   /** Delays in ms; `jitter` is the fraction (0..1) a delay may shrink or grow. */
   backoff?: { initialMs: number; maxMs: number; jitter: number };
   /** Ping every `intervalMs`; the connection is stale when nothing came back for `staleMs`. */
@@ -107,6 +110,9 @@ export class ClientTransport {
   readonly #onPin: ((event: "first" | "rotated") => void) | undefined;
   readonly #onLogging: ((settings: LoggingSettings) => void) | undefined;
   readonly #logger: Logger;
+  readonly #outbox: LogOutbox | undefined;
+  /** The socket whose Server takes log lines. */
+  #logSocket: WebSocket | null = null;
   readonly #now: () => number;
   readonly #schedule: Schedule;
   readonly #random: () => number;
@@ -124,6 +130,8 @@ export class ClientTransport {
     this.#onPin = options.onPin;
     this.#onLogging = options.onLogging;
     this.#logger = options.logger ?? NO_LOGGER;
+    this.#outbox = options.outbox;
+    if (this.#outbox) this.#outbox.onLine = () => this.#forwardLogs();
     this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     validateTiming(this.#backoff, this.#heartbeat, this.#handshakeTimeoutMs);
     this.#now = options.now ?? Date.now;
@@ -160,6 +168,8 @@ export class ClientTransport {
     this.#answered = false;
     this.#nonces = null;
     this.#rotation = null;
+    this.#logSocket = null;
+    this.#outbox?.reset();
     this.#log("DEBUG", `connecting attempt=${this.#attempts + 1}`);
     const socket = this.#createSocket(this.#bootstrap.endpoint);
     this.#socket = socket;
@@ -276,6 +286,10 @@ export class ClientTransport {
     if (message.data.kind === "rotate_key") return this.#rotateKey(socket, message.data.rotation_id);
     if (message.data.kind === "rotate_committed") return this.#commitRotation(socket, message.data.rotation_id);
     if (message.data.kind === "update") return this.#update(socket, message.data.update_id);
+    if (message.data.kind === "log_ack") {
+      this.#outbox?.acknowledge();
+      return this.#forwardLogs();
+    }
     if (message.data.kind === "policy_sync") {
       if (message.data.logging) this.#onLogging?.(message.data.logging);
       if (message.data.runtime) this.#applyRuntime(socket, message.data.runtime);
@@ -285,7 +299,9 @@ export class ClientTransport {
         return this.#refusePolicy(socket, error);
       }
       this.#log("INFO", `policy applied projects=${message.data.policies.length}`);
-      return this.#sendPolicyResult(socket, { kind: "policy_result", state: "applied" });
+      this.#sendPolicyResult(socket, { kind: "policy_result", state: "applied" });
+      if (message.data.logging) this.#logSocket = socket;
+      return this.#forwardLogs();
     }
     this.#handler.handle(message.data).then(
       (response) => {
@@ -397,6 +413,14 @@ export class ClientTransport {
       this.#cancelRetry = null;
       this.#connect();
     }, delay);
+  }
+
+  /** Best effort and never blocking: one batch in flight, sent only on the admitted connection that takes it. */
+  #forwardLogs(): void {
+    const socket = this.#logSocket;
+    if (!socket || socket !== this.#socket || this.#state !== "connected" || socket.readyState !== WebSocket.OPEN) return;
+    const lines = this.#outbox?.take();
+    if (lines) socket.send(JSON.stringify({ kind: "log_events", lines }));
   }
 
   #log(level: Level, message: string): void {

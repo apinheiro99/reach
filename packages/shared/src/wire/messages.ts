@@ -103,6 +103,14 @@ export const UPDATE_APPLY_REQUEST_FILE = "update/apply-request.json";
 export const UPDATE_APPLY_RESULT_FILE = "update/apply-result.json";
 
 /** Client -> Server: the latest terminal apply result, reported after every authenticated session is established. Reporting the same result again is expected and idempotent. */
+export const LOG_BATCH_MAX_LINES = 50;
+/** Client -> Server, best effort: already redacted lines of the Client's local log, oldest first, one unacknowledged batch at a time. */
+export const ClientLogEvents = z.strictObject({ kind: z.literal("log_events"), lines: z.array(z.string().min(1).max(1000)).min(1).max(LOG_BATCH_MAX_LINES) });
+export type ClientLogEvents = z.infer<typeof ClientLogEvents>;
+
+/** Server -> Client: the last batch was taken. */
+export const ServerLogAck = z.strictObject({ kind: z.literal("log_ack") });
+
 export const ClientUpdateReceipt = z.strictObject({ kind: z.literal("update_receipt"), receipt: UpdateApplyResult });
 export type ClientUpdateReceipt = z.infer<typeof ClientUpdateReceipt>;
 
@@ -119,7 +127,7 @@ export const ClientPolicyResult = z.discriminatedUnion("state", [
 export type ClientPolicyResult = z.infer<typeof ClientPolicyResult>;
 
 /** What an admitted Client may send: a response to a request, the outcome of a policy snapshot, the answer to a key rotation, an update state or the terminal apply receipt. */
-export const SessionMessage = z.union([ClientRotated, ClientUpdateReceipt, ...ClientPolicyResult.options, ...ClientUpdateState.options, ...ResponseEnvelope.options]);
+export const SessionMessage = z.union([ClientLogEvents, ClientRotated, ClientUpdateReceipt, ...ClientPolicyResult.options, ...ClientUpdateState.options, ...ResponseEnvelope.options]);
 export type SessionMessage = z.infer<typeof SessionMessage>;
 
 /** Client -> Server: the hello, then one response per request. */
@@ -130,11 +138,11 @@ export const ClientMessage = z.union([ClientAuthBegin, ClientHello, ...SessionMe
 export type ClientMessage = z.infer<typeof ClientMessage>;
 
 /** Server -> Client: the handshake answer, the policy snapshot, and the requests the Client executes. */
-export const ServerMessage = z.union([ServerChallenge, ServerAuth, ServerWelcome, ServerReject, PolicySync, RequestEnvelope, ServerRotateKey, ServerRotateCommitted, ServerUpdate]);
+export const ServerMessage = z.union([ServerChallenge, ServerAuth, ServerWelcome, ServerReject, PolicySync, RequestEnvelope, ServerRotateKey, ServerRotateCommitted, ServerUpdate, ServerLogAck]);
 export type ServerMessage = z.infer<typeof ServerMessage>;
 
 /** What the Server may send once the Client is admitted. */
-export const PostWelcomeMessage = z.union([PolicySync, RequestEnvelope, ServerRotateKey, ServerRotateCommitted, ServerUpdate]);
+export const PostWelcomeMessage = z.union([PolicySync, RequestEnvelope, ServerRotateKey, ServerRotateCommitted, ServerUpdate, ServerLogAck]);
 export type PostWelcomeMessage = z.infer<typeof PostWelcomeMessage>;
 
 export type WireParse<T> = { ok: true; data: T } | { ok: false; error: WireError };
