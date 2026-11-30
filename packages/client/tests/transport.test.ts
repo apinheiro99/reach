@@ -434,7 +434,7 @@ const welcomingServer = (frames: () => unknown[]) =>
 
 test("admitted: policy_sync then requests execute and each response carries its own request_id and op", async () => {
   const srv = await welcomingServer(() => [policyFrame(goodPolicy), request("a", { op: "fs_list" }), request("b", { op: "fs_read", path: "a.txt" }), request("c", { op: "fs_read", path: "missing.txt" }), request("d", { op: "fs_list" }, "unknown")]);
-  const dispatcher = new ClientDispatcher({ anchors: [root] });
+  const dispatcher = new ClientDispatcher();
   const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));
   t.start();
   await until(() => srv.seen[0]?.frames.length === 6, "the policy outcome and four responses");
@@ -470,25 +470,17 @@ test("admitted: slow and fast requests never cross their responses", async () =>
   await srv.close();
 });
 
-test("admitted: a project root inside the local anchor keeps the session, a root wider than the anchor drops it (the reach-mcp-dev flapping)", async () => {
-  const anchored = new ClientDispatcher({ anchors: [readyProject] });
-  const inside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: readyProject, capabilities: { read: true, write: false, execute: false } })]);
-  const ok = new ClientTransport(boot(inside.port), opts(clock(), { handler: anchored }));
-  ok.start();
-  await until(() => anchored.projects().includes("reach"), "the in-anchor policy was applied");
-  assert.equal(ok.snapshot().state, "connected", "no drop, no reconnect loop");
-  assert.equal(inside.seen.length, 1, "one connection only");
-  ok.stop();
-  await inside.close();
-
-  const wider = new ClientDispatcher({ anchors: [readyProject] });
-  const outside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: path.dirname(readyProject), capabilities: { read: true, write: false, execute: false } })]);
-  const bad = new ClientTransport(boot(outside.port), opts(clock(), { handler: wider }));
-  bad.start();
-  await until(() => bad.snapshot().state === "backoff", "the wider root is refused and the session dropped");
-  assert.deepEqual(wider.projects(), [], "nothing was applied");
-  bad.stop();
-  await outside.close();
+test("admitted: widening a project root to its parent keeps the session (the reach-mcp-dev flapping)", async () => {
+  const dispatcher = new ClientDispatcher();
+  const reachPolicy = (physical_root: string) => policyFrame({ project_id: "reach", physical_root, capabilities: { read: true, write: false, execute: false } });
+  const srv = await welcomingServer(() => [reachPolicy(readyProject), reachPolicy(path.dirname(readyProject))]);
+  const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));
+  t.start();
+  await until(() => srv.seen[0] !== undefined && outcomesOf(srv.seen[0]).length === 2, "both policies answered");
+  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }, { kind: "policy_result", state: "applied" }]);
+  assert.equal(t.snapshot().state, "connected", "no drop, no reconnect loop");
+  t.stop();
+  await srv.close();
 });
 
 test("admitted: a handler that throws anything else is reported INTERNAL without its text, then the Client reconnects; later frames are ignored", async () => {
@@ -509,16 +501,16 @@ test("admitted: a handler that throws anything else is reported INTERNAL without
 });
 
 test("admitted: a refused snapshot drops the connection and keeps the last good snapshot; a malformed frame fails closed without echo", async () => {
-  const escape = { project_id: "bad", physical_root: path.dirname(root), capabilities: { read: true, write: false, execute: false } };
+  const escape = { project_id: "bad", physical_root: path.join(root, "nowhere"), capabilities: { read: true, write: false, execute: false } };
   const srv = await welcomingServer(() => [policyFrame(goodPolicy), policyFrame(goodPolicy, escape)]);
-  const dispatcher = new ClientDispatcher({ anchors: [root] });
+  const dispatcher = new ClientDispatcher();
   const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));
   t.start();
   await until(() => t.snapshot().state === "backoff", "dropped after the refused snapshot");
   assert.equal(t.snapshot().lastError?.message, "policy snapshot refused");
   assert.deepEqual(dispatcher.projects(), ["p1"], "the previous snapshot is untouched");
   await until(() => outcomesOf(srv.seen[0]!).length === 2, "the refusal was written before the close");
-  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }, { kind: "policy_result", state: "refused", reason: "OUTSIDE_ROOT", project_id: "bad" }]);
+  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }, { kind: "policy_result", state: "refused", reason: "NOT_FOUND", project_id: "bad" }]);
   t.stop();
   await srv.close();
 
@@ -611,7 +603,7 @@ test("rotate_key: the Client answers with only a candidate public key, keeps the
   writeFileSync(file, readFileSync(file, "utf8").replace("127.0.0.1:1", `127.0.0.1:${srv.port}`));
   const bootstrap = loadBootstrap(file, { allowInsecureWs: true });
   const c = clock();
-  const t = new ClientTransport(bootstrap, opts(c, { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const t = new ClientTransport(bootstrap, opts(c, { handler: new ClientDispatcher() }));
   t.start();
   await until(() => srv.seen[0]?.frames.length === 2, "the rotated answer");
   const answer = srv.seen[0]!.frames[1] as { kind: string; rotation_id: string; public_key: string };
@@ -639,7 +631,7 @@ test("rotate_key: the Client answers with only a candidate public key, keeps the
 test("rotate_committed for a rotation that was never asked fails closed and keeps the identity", async () => {
   const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "rotate_committed", rotation_id: "rot-0" })); }));
   const bootstrap = boot(srv.port);
-  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher() }));
   t.start();
   await until(() => t.snapshot().lastError?.message === "unexpected rotation commit", "commit refused");
   assert.equal(bootstrap.publicKey(), KEY.publicKey);
@@ -650,7 +642,7 @@ test("rotate_committed for a rotation that was never asked fails closed and keep
 test("rotate_key without a writable bootstrap fails closed without echoing anything and keeps the old identity", async () => {
   const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "rotate_key", rotation_id: "rot-9" })); }));
   const bootstrap = boot(srv.port);
-  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher() }));
   t.start();
   await until(() => t.snapshot().lastError?.message === "key rotation failed", "rotation refused");
   assert.equal(bootstrap.publicKey(), KEY.publicKey, "the identity was not replaced");
@@ -689,7 +681,7 @@ test("live runtime from the Server: the welcome and a later policy snapshot repl
   const srv = await server((s) => s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, runtime: live, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), runtime: later, logging })); }));
   const c = clock();
   const applied: unknown[] = [];
-  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher({ anchors: [root] }), onLogging: (settings) => applied.push(settings) }));
+  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher(), onLogging: (settings) => applied.push(settings) }));
   try {
     t.start();
     await until(() => t.snapshot().state === "connected" && c.pending().length === 1 && c.pending()[0] === 9_000, "the later heartbeat interval replaced the first");
@@ -717,7 +709,7 @@ test("log lines are forwarded only after a snapshot with a logging policy, and t
       s.send(JSON.stringify({ kind: "log_ack" }));
     });
   });
-  const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }), outbox }));
+  const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: new ClientDispatcher(), outbox }));
   try {
     t.start();
     await until(() => received.length === 1, "the earlier tail");

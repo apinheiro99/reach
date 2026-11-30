@@ -1,4 +1,4 @@
-// The Client process composition: the one place that builds a running Client. Endpoint, id, credential and root anchors
+// The Client process composition: the one place that builds a running Client. Endpoint, id, credential
 // come only from the bootstrap file; the command line carries the build id and the explicit development switch.
 import { parseFlags } from "@reach-mcp/shared/cli";
 import { DEFAULT_LOGGING, OperationalLogger, RotatingTextWriter } from "@reach-mcp/shared/logging";
@@ -45,7 +45,7 @@ export type RunningClient = { transport: ClientTransport; stop(): void };
 
 export function startClient(args: ClientArgs, onTerminal?: (error: WireError) => void, log?: ClientLog): RunningClient {
   const bootstrap = loadBootstrap(args.bootstrap, { allowInsecureWs: args.allowInsecureWs, createIdentity: true });
-  const dispatcher = new ClientDispatcher({ anchors: bootstrap.anchors });
+  const dispatcher = new ClientDispatcher();
   const stateDir = path.dirname(args.bootstrap);
   const transport = new ClientTransport(bootstrap, { build: args.build, handler: dispatcher, updater: (updateId, report) => runUpdate({ bootstrap, endpoint: bootstrap.endpoint, build: args.build, updateId, stateDir }, report), receipt: () => readApplyReceipt(stateDir), ...(onTerminal ? { onTerminal } : {}), ...(log ? { logger: log, onLogging: log.apply, outbox: log.outbox } : {}) });
   transport.start();

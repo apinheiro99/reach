@@ -1,12 +1,12 @@
 // Executes Server requests on this host. The active project policy is whatever the Server last sent and every root
-// passed the local anchors; this module adds no policy of its own and enforces the granted
+// passed project-root acceptance; this module adds no policy of its own and enforces the granted
 // capabilities. Reads run at once; mutations of one project run one at a time in arrival order, and a mutation that
 // outlives its response deadline is reported indeterminate but keeps its place in the queue until it really settles. A
 // command is not queued: a project runs one at a time and refuses a second as BUSY. Nothing is ever replayed.
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { createGitCompat, type GitInspector } from "@reach-mcp/git-compat";
-import { FilesystemReader, FilesystemWriter, FsError, HOST_PLATFORM, readPdf, type PathPlatform, type PdfReadResult } from "@reach-mcp/shared/filesystem";
+import { FilesystemReader, FilesystemWriter, FsError, readPdf, type PdfReadResult } from "@reach-mcp/shared/filesystem";
 import {
   capabilityDenial,
   EffectiveProjectPolicy,
@@ -25,7 +25,7 @@ import {
 } from "@reach-mcp/shared/wire";
 import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
 import { runCommand, type CommandRunner } from "./command-runner.ts";
-import { acceptEffectivePolicy } from "./root-anchors.ts";
+import { acceptEffectivePolicy } from "./project-root.ts";
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 
 type Async<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => R | Promise<R> : T[K] };
@@ -39,12 +39,9 @@ export type ProjectRuntime = {
 };
 
 export type DispatcherOptions = {
-  /** Canonical local root anchors from the bootstrap. */
-  anchors: readonly string[];
   /** How long a caller waits for a mutation before it is told the outcome is unknown. */
   mutationTimeoutMs?: number;
   schedule?: Schedule;
-  platform?: PathPlatform;
   createRuntime?: (policy: EffectiveProjectPolicy) => ProjectRuntime;
   /** The operating system commands would run on. */
   os?: NodeJS.Platform;
@@ -83,10 +80,8 @@ export class ClientDispatcher {
   #projects = new Map<string, { policy: EffectiveProjectPolicy; runtime: ProjectRuntime }>();
   /** Per project, the promise of its most recent mutation; a new mutation starts when it settles. */
   #tails = new Map<string, Promise<void>>();
-  readonly #anchors: readonly string[];
   readonly #timeoutMs: number;
   readonly #schedule: Schedule;
-  readonly #platform: PathPlatform;
   readonly #createRuntime: (policy: EffectiveProjectPolicy) => ProjectRuntime;
   readonly #os: NodeJS.Platform;
   readonly #runCommand: CommandRunner;
@@ -95,12 +90,10 @@ export class ClientDispatcher {
   /** The latest the Server pushed; the canonical defaults until then. */
   #execution: ExecutionSettings = RUNTIME_DEFAULTS;
 
-  constructor(options: DispatcherOptions) {
-    this.#anchors = options.anchors;
+  constructor(options: DispatcherOptions = {}) {
     this.#timeoutMs = options.mutationTimeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS;
     if (!Number.isFinite(this.#timeoutMs) || this.#timeoutMs <= 0) throw new RangeError("invalid mutation timeout");
     this.#schedule = options.schedule ?? realSchedule;
-    this.#platform = options.platform ?? HOST_PLATFORM;
     this.#createRuntime = options.createRuntime ?? buildRuntime;
     this.#os = options.os ?? process.platform;
     this.#runCommand = options.runCommand ?? runCommand;
@@ -112,14 +105,14 @@ export class ClientDispatcher {
   }
 
   /**
-   * Replaces the whole active snapshot, or changes nothing: every policy must pass the local anchors, ids must be unique
+   * Replaces the whole active snapshot, or changes nothing: every root must be an existing directory, ids must be unique
    * and every runtime must build before the map is swapped in one step.
    */
   applyPolicy(frame: PolicySync): void {
     const next = new Map<string, { policy: EffectiveProjectPolicy; runtime: ProjectRuntime }>();
     for (const raw of frame.policies) {
       try {
-        const policy = acceptEffectivePolicy(this.#anchors, raw, this.#platform);
+        const policy = acceptEffectivePolicy(raw);
         if (next.has(policy.project_id)) throw new WireFault("BAD_REQUEST", "duplicate project in policy snapshot");
         next.set(policy.project_id, { policy, runtime: this.#createRuntime(policy) });
       } catch (err) {

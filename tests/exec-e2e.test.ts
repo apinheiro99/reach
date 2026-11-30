@@ -21,7 +21,7 @@ test("success, cwd, nonzero exit, Client timeout, truncation, BUSY and escape re
 
   const client = await rt.connectClient();
   await until(() => client.frames.length === 3, "admitted");
-  const dispatcher = new ClientDispatcher({ anchors: [root] });
+  const dispatcher = new ClientDispatcher();
   const policy = client.frames[2] as unknown as Parameters<ClientDispatcher["applyPolicy"]>[0];
   dispatcher.applyPolicy({ ...policy, policies: policy.policies.filter((p) => p.project_id === "web") });
   client.ws.on("message", (data) => {

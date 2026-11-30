@@ -1,5 +1,5 @@
 // The Client's only local configuration: one private KEY=VALUE file with endpoint, client_id, Ed25519 private key and the
-// physical root anchors. On first run the Client takes its client_id from the Machine UUID of this OS machine and generates its key pair and writes them back into this
+// install-time roots (REACH_ROOTS: still validated for existing installs, but never a limit on Server project policy). On first run the Client takes its client_id from the Machine UUID of this OS machine and generates its key pair and writes them back into this
 // file; the private key never leaves it and the Server only ever learns the public key. The file is data, not shell: no interpolation, includes, multiline values or env fallback.
 // Operational project policy (modes, allowlists, deny rules, limits) is owned by the Server and never read here.
 // POSIX: a file readable or writable by group/others is refused, never auto-fixed. Windows: mode bits do not apply, so
