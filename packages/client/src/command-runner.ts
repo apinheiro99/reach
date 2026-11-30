@@ -1,6 +1,8 @@
-// The one owner of process mechanics: one shell command in its own process group, with closed stdin, bounded capture of
-// each output stream and a deadline that kills the whole group. Who may run what, and where, is decided by the caller.
-import { spawn } from "node:child_process";
+// The one owner of process mechanics: one shell command in its own process tree (a process group on Linux, a Job Object on
+// Windows), with closed stdin, bounded capture of each output stream and a deadline that kills the whole tree. Who may run
+// what, and where, is decided by the caller.
+import { spawn, type ChildProcess } from "node:child_process";
+import path from "node:path";
 import type { Readable } from "node:stream";
 import { WireFault, type OperationResult } from "@reach-mcp/shared/wire";
 
@@ -8,24 +10,80 @@ export type CommandRequest = { command: string; cwd: string; timeoutMs: number; 
 export type CommandOutcome = Omit<Extract<OperationResult, { op: "exec_run" }>, "op">;
 export type CommandRunner = (request: CommandRequest) => Promise<CommandOutcome>;
 
+type Launch = {
+  file: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+  detached: boolean;
+  /** Best effort: the tree may already be gone. */
+  killTree: (child: ChildProcess) => void;
+};
+
+/**
+ * Windows has no process group that outlives its leader, so PowerShell puts itself in a Job Object that kills every member
+ * when its last handle closes, then runs the command through cmd.exe: a finished command and a killed shell both take all
+ * descendants with them. The command travels in the environment, so no layer re-quotes it.
+ */
+export const WINDOWS_JOB_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -Namespace Reach -Name Job -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+[DllImport("kernel32.dll")] public static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, int length);
+[DllImport("kernel32.dll")] public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+[DllImport("kernel32.dll")] public static extern IntPtr GetCurrentProcess();
+'@
+# JOBOBJECT_EXTENDED_LIMIT_INFORMATION (class 9), LimitFlags at offset 16 = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+$size = if ([IntPtr]::Size -eq 8) { 144 } else { 112 }
+$info = [Runtime.InteropServices.Marshal]::AllocHGlobal($size)
+[Runtime.InteropServices.Marshal]::Copy((New-Object byte[] $size), 0, $info, $size)
+[Runtime.InteropServices.Marshal]::WriteInt32($info, 16, 0x2000)
+$job = [Reach.Job]::CreateJobObject([IntPtr]::Zero, $null)
+if (-not [Reach.Job]::SetInformationJobObject($job, 9, $info, $size)) { throw 'job limits refused' }
+if (-not [Reach.Job]::AssignProcessToJobObject($job, [Reach.Job]::GetCurrentProcess())) { throw 'job assignment refused' }
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
+$start = New-Object Diagnostics.ProcessStartInfo
+$start.FileName = Join-Path $env:SystemRoot 'System32\\cmd.exe'
+$start.Arguments = '/d /s /c "' + $env:REACH_COMMAND + '"'
+$start.UseShellExecute = $false
+$start.EnvironmentVariables.Remove('REACH_COMMAND')
+$process = [Diagnostics.Process]::Start($start)
+$process.WaitForExit()
+exit $process.ExitCode
+`;
+
+/** How one command is started and cut off on a platform. */
+export function launch(platform: NodeJS.Platform, command: string): Launch {
+  // detached makes the shell the leader of a new process group, so its pid names everything it starts.
+  if (platform !== "win32") return { file: "/bin/sh", args: ["-c", command], detached: true, killTree: killGroup };
+  return {
+    // A full path: a bare name would be looked up in the command's own directory first.
+    file: path.win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    args: ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(WINDOWS_JOB_SCRIPT, "utf16le").toString("base64")],
+    env: { ...process.env, REACH_COMMAND: command },
+    detached: false,
+    killTree: (child) => void child.kill(),
+  };
+}
+
 /** How long output is still read after the shell ended, for a descendant that left the group and keeps a pipe open. */
 const DRAIN_GRACE_MS = 1_000;
 
 export const runCommand: CommandRunner = ({ command, cwd, timeoutMs, outputBytes }) =>
   new Promise((resolve, reject) => {
-    // detached makes the shell the leader of a new process group, so its pid names everything it starts.
-    const child = spawn("/bin/sh", ["-c", command], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const { file, args, env, detached, killTree } = launch(process.platform, command);
+    const child = spawn(file, args, { cwd, env, detached, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
     const stdout = capture(child.stdout, outputBytes);
     const stderr = capture(child.stderr, outputBytes);
     let timedOut = false;
     let drain: NodeJS.Timeout | undefined;
     const deadline = setTimeout(() => {
       timedOut = true;
-      killGroup(child.pid);
+      killTree(child);
     }, timeoutMs);
     child.once("exit", () => {
       clearTimeout(deadline);
-      killGroup(child.pid); // no background jobs are left behind
+      killTree(child); // no background jobs are left behind
       drain = setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
@@ -39,7 +97,9 @@ export const runCommand: CommandRunner = ({ command, cwd, timeoutMs, outputBytes
       clearTimeout(drain);
       const out = stdout();
       const err = stderr();
-      resolve({ exit_code: exitCode, signal, timed_out: timedOut, stdout: out.text, stderr: err.text, stdout_truncated: out.truncated, stderr_truncated: err.truncated });
+      // Windows has no signals: a command cut off by the deadline has neither an exit code nor a signal.
+      const windows = process.platform === "win32";
+      resolve({ exit_code: windows && timedOut ? null : exitCode, signal: windows ? null : signal, timed_out: timedOut, stdout: out.text, stderr: err.text, stdout_truncated: out.truncated, stderr_truncated: err.truncated });
     });
   });
 
@@ -57,8 +117,7 @@ function capture(stream: Readable, limit: number): () => { text: string; truncat
   return () => ({ text: Buffer.concat(kept).toString("utf8"), truncated });
 }
 
-/** Best effort: the group may already be gone. */
-function killGroup(pid: number | undefined): void {
+function killGroup({ pid }: ChildProcess): void {
   if (pid === undefined) return;
   try {
     process.kill(-pid, "SIGKILL");

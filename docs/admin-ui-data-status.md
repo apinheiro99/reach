@@ -19,7 +19,7 @@
 | Projects | Clients, projects, roots, filesystem policy, access rules, enable/disable, autosave/proposal state |
 | System | Server build/commit/uptime/config state, configured storage usage, HTTP/WebSocket health, connected Clients, Node/platform/CPU/memory, logging/runtime settings |
 | API | Endpoint catalog/status, HTTP/WS counts, request completed/failed/timed-out/in-flight, connected sessions |
-| Logs | Existing operational/audit log events, filters and bounded reads |
+| Logs | Existing operational/audit log events (Source: Server, forwarded Client with display name and id, Audit), filters and bounded reads |
 
 ## Mock backlog
 

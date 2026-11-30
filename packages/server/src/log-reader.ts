@@ -4,9 +4,9 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import path from "node:path";
 
-export type LogSource = "server" | "audit";
+export type LogSource = "server" | "client" | "audit";
 export type LogSeverity = "info" | "success" | "warning" | "error";
-export type LogEvent = { time: string; source: LogSource; severity: LogSeverity; event: string; client: string | null; project: string | null; details: string };
+export type LogEvent = { time: string; source: LogSource; severity: LogSeverity; event: string; client: string | null; client_name?: string; project: string | null; details: string };
 export type LogLimits = { files: number; bytesPerFile: number; events: number };
 export const DEFAULT_LOG_LIMITS: LogLimits = { files: 6, bytesPerFile: 256 * 1024, events: 500 };
 
@@ -25,7 +25,8 @@ function parseOperational(line: string): LogEvent | null {
   const message = m[5] as string;
   return {
     time: m[1] as string,
-    source: "server",
+    // Forwarded Client lines are the `client` component (connections.ts); other lines merely mentioning a client_id are the Server's own.
+    source: m[3] === "client" ? "client" : "server",
     severity: SEVERITY[m[2] as string] as LogSeverity,
     event: clip(`${m[3]}: ${message.split(" ").filter((w) => !w.includes("=")).join(" ")}`.trim()),
     client: valueOf(message, "client_id"),

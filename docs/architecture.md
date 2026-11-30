@@ -8,7 +8,7 @@
 
 ## 1. Product purpose and boundary
 
-REACH gives **ChatGPT Web** controlled access to explicitly authorized files and project environments through one MCP endpoint. Linux Clients also run governed, Client-local commands for explicitly Execute-enabled projects.
+REACH gives **ChatGPT Web** controlled access to explicitly authorized files and project environments through one MCP endpoint. Linux and Windows Clients also run governed, Client-local commands for explicitly Execute-enabled projects.
 
 ### REACH owns
 
@@ -20,7 +20,7 @@ REACH gives **ChatGPT Web** controlled access to explicitly authorized files and
 - controlled filesystem list/find/read/search;
 - bounded image reads;
 - policy-restricted write/edit/delete-as-trash;
-- explicitly authorized Client-local command execution for Execute-enabled projects (ADR-0006; Linux Clients only);
+- explicitly authorized Client-local command execution for Execute-enabled projects (ADR-0006; Linux and Windows Clients);
 - filesystem confinement and safety invariants;
 - Web UI configuration and operational visibility;
 - health/status;
@@ -553,7 +553,7 @@ It owns:
 - client registration;
 - client/project mapping;
 - project roots;
-- Read/Write/Execute capability configuration: each project stores explicit `capabilities { read, write, execute }`, Read, Write and Execute are enforced at Server admission and Client execution (Linux Clients run `exec_run` as described in [configuration.md](configuration.md)), and a legacy `mode` record is normalized one way, never granting Execute ([configuration.md](configuration.md)); Execute follows ADR-0006 and is implemented for Linux Clients only;
+- Read/Write/Execute capability configuration: each project stores explicit `capabilities { read, write, execute }`, Read, Write and Execute are enforced at Server admission and Client execution (Linux and Windows Clients run `exec_run` as described in [configuration.md](configuration.md)), and a legacy `mode` record is normalized one way, never granting Execute ([configuration.md](configuration.md)); Execute follows ADR-0006 and is implemented for Linux and Windows Clients;
 - routing;
 - safe limits;
 - observability;
@@ -1306,7 +1306,7 @@ Current execution state:
 
 1. Sprint 191 is closed: SCOPE cutover/stabilization, production private-root cleanup and governed Client retirement are complete; Dev MCP remains available only until its separate retirement decision (Issue #48);
 2. Sprint 192: Read/Write/Execute project capabilities, bounded Linux `exec_run` and Linux `--run-as-user` run on build `v2026.11.000093`; both real Linux Clients run as `dev` with Read/Write/Execute (live evidence in [install.md](install.md)). The Admin UI visual surface, with explicit MOCK placeholders for telemetry not yet owned by an API, remains;
-3. Windows Execute is deliberately excluded until the Client no longer exposes command execution as SYSTEM (Issue #190); Windows filesystem support remains in place;
+3. Windows Execute: delivered with the Client as LocalService and only the update task as SYSTEM (Issue #190; native proof in Task #225, evidence in [install.md](install.md));
 4. public status remains pre-alpha until the remaining hardening/release gates are complete and the Product Owner changes it.
 
 Architecture decisions that materially restrict valid operator behavior are Product Owner decisions. Implementation must not invent structural rules such as arbitrary path-depth requirements, fixed topology assumptions or new lifecycle constraints merely as safety proxies. Security guards must protect a concrete invariant and should be expressed directly in terms of that invariant.

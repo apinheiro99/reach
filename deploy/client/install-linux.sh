@@ -9,13 +9,14 @@ DEFAULT_INSTALL_DIR=/opt/reach-mcp-client
 UNIT_NAME=reach-mcp-client.service
 UPDATE_PATH=reach-mcp-client-update.path
 UPDATE_SERVICE=reach-mcp-client-update.service
+DEFAULT_CONTROL_DIR=/etc/reach-mcp-client
 TOP=reach-client
 
 usage() {
   cat >&2 <<EOF
 usage: install-linux.sh --archive <reach-client-linux-x64.tgz> --bootstrap <abs-file> --build <id>
                         [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--node <abs-file>] [--user <name>]
-                        [--allow-insecure-ws] [--enable]
+                        [--control-dir <abs-dir>] [--allow-insecure-ws] [--enable]
   --install-dir  default $DEFAULT_INSTALL_DIR (an explicit operator choice, never a Server setting)
   --unit-dir     default /etc/systemd/system; the unit is written there, systemd is only touched with --enable
   --enable       daemon-reload, then enable and start $UNIT_NAME
@@ -28,12 +29,12 @@ die() {
   exit 2
 }
 
-archive="" bootstrap="" build="" install_dir="$DEFAULT_INSTALL_DIR" unit_dir=/etc/systemd/system node_bin="" run_user="" insecure=0 enable=0
+archive="" bootstrap="" build="" install_dir="$DEFAULT_INSTALL_DIR" unit_dir=/etc/systemd/system node_bin="" run_user="" control_dir="$DEFAULT_CONTROL_DIR" insecure=0 enable=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-insecure-ws) insecure=1; shift; continue ;;
     --enable) enable=1; shift; continue ;;
-    --archive | --bootstrap | --build | --install-dir | --unit-dir | --node | --user) [ $# -ge 2 ] || usage ;;
+    --archive | --bootstrap | --build | --install-dir | --unit-dir | --node | --user | --control-dir) [ $# -ge 2 ] || usage ;;
     *) usage ;;
   esac
   case "$1" in
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
     --unit-dir) unit_dir="$2" ;;
     --node) node_bin="$2" ;;
     --user) run_user="$2" ;;
+    --control-dir) control_dir="$2" ;;
   esac
   shift 2
 done
@@ -67,6 +69,7 @@ check_path() {
 check_path --install-dir "$install_dir"
 check_path --bootstrap "$bootstrap"
 check_path --unit-dir "$unit_dir"
+check_path --control-dir "$control_dir"
 install_dir="${install_dir%/}"
 case "$bootstrap/" in
   "$install_dir"/*) die "--bootstrap must live outside the install directory (the bootstrap is not part of the install)" ;;
@@ -152,7 +155,8 @@ mv "$unit.tmp" "$unit"
 
 # The operator-triggered update. The Client runs as an unprivileged user and cannot replace this install, so the installer registers the
 # privileged half next to it: a path unit that fires when the Client creates the marker in its update directory, and a one-shot service
-# that runs the update script shipped in this install. The marker carries no data; the script re-verifies everything against the Server.
+# that runs the update script shipped in this install. The marker carries no data; the script takes the Server origin and trust key from the
+# root-only control file the public installer wrote, and re-verifies everything against that Server.
 state_dir="$(dirname "$bootstrap")"
 {
   echo "# Fires when the REACH Client asks for an update (it only creates the marker)."
@@ -174,7 +178,7 @@ state_dir="$(dirname "$bootstrap")"
   echo "[Service]"
   echo "Type=oneshot"
   echo "Environment=\"PATH=$(dirname "$node_bin"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\""
-  echo "ExecStart=/bin/sh \"$install_dir/deploy/apply-update-linux.sh\" --bootstrap \"$bootstrap\" --install-dir \"$install_dir\" --unit-dir \"$unit_dir\""
+  echo "ExecStart=/bin/sh \"$install_dir/deploy/apply-update-linux.sh\" --bootstrap \"$bootstrap\" --install-dir \"$install_dir\" --unit-dir \"$unit_dir\" --control \"${control_dir%/}/update-control.env\""
 } >"$unit_dir/$UPDATE_SERVICE.tmp"
 chmod 0644 "$unit_dir/$UPDATE_PATH.tmp" "$unit_dir/$UPDATE_SERVICE.tmp"
 mv "$unit_dir/$UPDATE_PATH.tmp" "$unit_dir/$UPDATE_PATH"

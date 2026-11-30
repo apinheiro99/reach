@@ -12,7 +12,7 @@ import { capabilitiesOfMode } from "@reach-mcp/shared/wire";
 import { ConfigError, EditableView, ProposedEdit, type ServerConfigStore } from "./config.ts";
 import { NO_AUDIT, type Audit } from "./audit.ts";
 import type { ClientConnectionRegistry } from "./connections.ts";
-import { NO_LOGGER, type Logger } from "./logging.ts";
+import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 
 const RULE_LISTS = ["writable_globs", "deny_globs", "allow_globs"] as const;
 type Entry = Record<string, unknown>;
@@ -81,7 +81,8 @@ export function itemsOf(base: EditableView["clients"], edit: ProposedEdit["clien
     if (!b && a) items.push(makeItem(at, null, canon(a), { kind: "client_add", client_id: id, value: a }));
     else if (b && !a) items.push(makeItem(at, "present", null, { kind: "client_remove", client_id: id }));
     else if (b && a) {
-      items.push(...fieldItems(at, b, a, ["client_id", "projects"], (field, value) => ({ kind: "client_set", client_id: id, field, value })));
+      // An edit that omits auto_update keeps it, so it is nothing to review.
+      items.push(...fieldItems(at, b, { ...a, auto_update: a["auto_update"] ?? b["auto_update"] }, ["client_id", "projects"], (field, value) => ({ kind: "client_set", client_id: id, field, value })));
       const [bp, ap] = [new Map((b.projects as Entry[]).map((p) => [p.project_id as string, p])), new Map((a.projects as Entry[]).map((p) => [p.project_id as string, p]))];
       for (const pid of [...new Set([...bp.keys(), ...ap.keys()])].sort()) {
         const [pb, pa] = [bp.get(pid), ap.get(pid)];

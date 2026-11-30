@@ -6,8 +6,8 @@ import { readdirSync } from "node:fs";
 import path from "node:path";
 import type { ResponseEnvelope, WireError } from "@reach-mcp/shared/wire";
 import { tail } from "./log-reader.ts";
-import { redact } from "./redact.ts";
-import type { LogSettings, RotatingTextWriter } from "./rotating-text.ts";
+import { redact } from "@reach-mcp/shared/logging";
+import type { LogSettings, RotatingTextWriter } from "@reach-mcp/shared/logging";
 
 export type ExecKey = { request_id: string; client_id: string; project_id: string };
 export type ExecStart = ExecKey & { timeout_ms: number; command: string; cwd: string };

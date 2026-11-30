@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { AuditWriter } from "../src/audit.ts";
-import { OperationalLogger } from "../src/logging.ts";
-import { RotatingTextWriter } from "../src/rotating-text.ts";
+import { OperationalLogger } from "@reach-mcp/shared/logging";
+import { RotatingTextWriter } from "@reach-mcp/shared/logging";
 import { readLogs } from "../src/log-reader.ts";
 
 const SETTINGS = () => ({ max_bytes: 1_000_000, retention_days: 5 });
@@ -31,6 +31,13 @@ test("LogReader: normalizes the real operational and audit lines, newest first, 
   assert.deepEqual([events[2]!.client, events[2]!.project], ["laptop", "web"]);
   assert.match(events[2]!.details, /request_id=req-1/);
   assert.ok(events.every((e) => e.source === "server" || e.source === "audit"), "there is no tunnel source: nothing logs tunnel events");
+});
+
+test("LogReader: only the forwarded client component is source=client; the stable id is kept", () => {
+  const { dir, log } = dirWithLogs();
+  log("2026-11-20T10:00:00Z").log("INFO", "connections", "client connected client_id=laptop");
+  log("2026-11-20T10:01:00Z").log("ERROR", "client", "client_id=laptop 2026-11-20T09:59:00Z ERROR runtime update failed");
+  assert.deepEqual(readLogs(dir).events.map((e) => [e.source, e.client]), [["client", "laptop"], ["server", "laptop"]]);
 });
 
 test("LogReader: reads only canonical regular files; a symlink, a stray file or a directory is never read", () => {

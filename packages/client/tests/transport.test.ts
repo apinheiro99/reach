@@ -11,6 +11,7 @@ import { ClientHello } from "@reach-mcp/shared/wire";
 import { clientNonceOf, SERVER_KEY, serverProof } from "./proof-fixture.ts";
 import { signTrustRotation } from "@reach-mcp/shared/identity";
 import { ClientDispatcher, ClientTransport, loadBootstrap, parseBootstrap, type FrameHandler, type TransportOptions } from "../src/index.ts";
+import { LogOutbox } from "../src/client-log.ts";
 
 const KEY = generateIdentityKey();
 /** The Client private key: the secret that must never appear in any state, error, URL or frame. */
@@ -684,16 +685,45 @@ test("transient loss and Pending/Disabled refusals never tell the owner of a ter
 test("live runtime from the Server: the welcome and a later policy snapshot replace the heartbeat and backoff, re-arming one heartbeat and never two", async () => {
   const live = { heartbeat_interval_ms: 7_000, stale_ms: 20_000, reconnect_initial_ms: 250, reconnect_max_ms: 5_000, reconnect_jitter: 0 };
   const later = { ...live, heartbeat_interval_ms: 9_000 };
-  const srv = await server((s) => s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, runtime: live, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), runtime: later })); }));
+  const logging = { level: "DEBUG", max_bytes: 4096, retention_days: 2 };
+  const srv = await server((s) => s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, runtime: live, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), runtime: later, logging })); }));
   const c = clock();
-  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const applied: unknown[] = [];
+  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher({ anchors: [root] }), onLogging: (settings) => applied.push(settings) }));
   try {
     t.start();
     await until(() => t.snapshot().state === "connected" && c.pending().length === 1 && c.pending()[0] === 9_000, "the later heartbeat interval replaced the first");
     assert.deepEqual(c.pending(), [9_000], "exactly one heartbeat timer");
+    assert.deepEqual(applied, [logging], "the Server's Client logging policy reaches the Client");
     for (const s of srv.sockets) s.terminate();
     await until(() => t.snapshot().state === "backoff", "backoff after loss");
     assert.deepEqual(c.pending(), [250], "the next retry uses the Server's reconnect_initial_ms with no jitter");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
+test("log lines are forwarded only after a snapshot with a logging policy, and the next batch waits for the acknowledgement", async () => {
+  const outbox = new LogOutbox(["earlier line"]);
+  const received: unknown[] = [];
+  const logging = { level: "RUNNING", max_bytes: 4096, retention_days: 2 };
+  const srv = await server((s) => {
+    s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), logging })); });
+    s.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as { kind: string };
+      if (frame.kind !== "log_events") return;
+      received.push(frame);
+      s.send(JSON.stringify({ kind: "log_ack" }));
+    });
+  });
+  const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }), outbox }));
+  try {
+    t.start();
+    await until(() => received.length === 1, "the earlier tail");
+    outbox.push("live line");
+    await until(() => received.length === 2, "the live line");
+    assert.deepEqual(received, [{ kind: "log_events", lines: ["earlier line"] }, { kind: "log_events", lines: ["live line"] }]);
   } finally {
     t.stop();
     await srv.close();

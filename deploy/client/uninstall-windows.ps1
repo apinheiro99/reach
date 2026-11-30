@@ -56,6 +56,9 @@ if ($null -ne $Task) {
   Stop-ScheduledTask -TaskName $R.task_name -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $R.task_name -Confirm:$false
   Unregister-ScheduledTask -TaskName 'REACH Client Update' -Confirm:$false -ErrorAction SilentlyContinue
+  $PrivilegedDir = Join-Path $env:ProgramData 'REACH\Privileged'
+  foreach ($name in @('apply-update-windows.ps1', 'update-control.env')) { Remove-Item -LiteralPath (Join-Path $PrivilegedDir $name) -Force -ErrorAction SilentlyContinue }
+  if ((Test-Path -LiteralPath $PrivilegedDir) -and -not (Get-ChildItem -LiteralPath $PrivilegedDir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $PrivilegedDir -Force }
 }
 
 # Only Node processes started from the recorded install directory are stopped, then the runtime goes: only a directory that holds the REACH launcher.
@@ -72,6 +75,15 @@ Remove-Item -LiteralPath $R.bootstrap -Force -ErrorAction SilentlyContinue
 function Remove-IfEmpty([string]$Path) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
   if (Get-ChildItem -LiteralPath $Path -Force | Select-Object -First 1) { $script:Kept += $Path } else { Remove-Item -LiteralPath $Path -Force }
+}
+# The LocalService rule on the root is removed only when the receipt says REACH created it, and only that exact rule. An older receipt says nothing.
+if ($R.owned.root_acl -eq $true -and (Test-Path -LiteralPath $Root -PathType Container)) {
+  $LocalService = New-Object Security.Principal.SecurityIdentifier('S-1-5-19')
+  $Rule = New-Object Security.AccessControl.FileSystemAccessRule($LocalService, [Security.AccessControl.FileSystemRights]'Modify, Synchronize', [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit', 'None', 'Allow')
+  $RootItem = Get-Item -LiteralPath $Root -Force
+  $Acl = $RootItem.GetAccessControl('Access')
+  $Acl.RemoveAccessRuleSpecific($Rule)
+  $RootItem.SetAccessControl($Acl)
 }
 # A drive root is never removed, whatever the receipt says.
 if ([bool]$R.owned.root -and $Root.Length -gt 3) { Remove-IfEmpty $Root }

@@ -247,7 +247,13 @@ test("Client Auto Update API: PUT changes only that Client's policy through the 
   const put = (body: unknown, target = url) => fetch(target, { method: "PUT", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
   const listed = async () => ((await (await fetch(`${rt.a}/admin/api/clients`)).json()) as { clients: { client_id: string; auto_update: boolean }[] }).clients.find((c) => c.client_id === "box")?.auto_update;
   const others = () => JSON.stringify({ ...rt.config.snapshot().clients.find((c) => c.client_id === "box"), auto_update: null });
-  assert.equal(await listed(), false, "default OFF");
+  assert.equal(await listed(), true, "a new Client is ON");
+  const current = (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { clients: { client_id: string; display_name?: string; enabled: boolean; projects: unknown[] }[] };
+  const clients = current.clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, ...(display_name ? { display_name } : {}), enabled, projects }));
+  const saved = await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ runtime: { auto_update_concurrency: 4 }, clients }) });
+  assert.equal(saved.status, 200);
+  assert.equal(await listed(), true, "a settings save that omits auto_update keeps it ON");
+  assert.equal((await put({ auto_update: false })).status, 200);
   const kept = others();
   const before = rt.syncs();
   assert.equal((await put({ auto_update: true })).status, 200);

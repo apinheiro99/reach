@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { clientRuntimeOf, RUNTIME_DEFAULTS, RUNTIME_KNOBS, RuntimeSettings } from "../src/runtime-settings.ts";
 
 test("canonical defaults: heartbeat 30s, stale 90s, handshake 10s, request 30s, reconnect 1s..60s with 0.2 jitter, autosave 500ms", () => {
-  assert.deepEqual(RUNTIME_DEFAULTS, { heartbeat_interval_ms: 30_000, stale_ms: 90_000, handshake_timeout_ms: 10_000, request_timeout_ms: 30_000, reconnect_initial_ms: 1_000, reconnect_max_ms: 60_000, reconnect_jitter: 0.2, admin_autosave_debounce_ms: 500, exec_default_timeout_ms: 120_000, exec_output_bytes: 200_000 });
+  assert.deepEqual(RUNTIME_DEFAULTS, { heartbeat_interval_ms: 30_000, stale_ms: 90_000, handshake_timeout_ms: 10_000, request_timeout_ms: 30_000, reconnect_initial_ms: 1_000, reconnect_max_ms: 60_000, reconnect_jitter: 0.2, admin_autosave_debounce_ms: 500, auto_update_concurrency: 2, exec_default_timeout_ms: 120_000, exec_output_bytes: 200_000 });
   assert.deepEqual(RuntimeSettings.parse({}), RUNTIME_DEFAULTS, "an absent override is the canonical default, never a component fallback");
 });
 
