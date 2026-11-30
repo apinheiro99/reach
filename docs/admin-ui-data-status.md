@@ -15,7 +15,7 @@
 | Screen | Real data already available |
 | --- | --- |
 | Overview | Client totals/status/online state, recent Client activity, Server/API/config/request health |
-| Clients | Client identity/display name, admission state, online/offline/incompatible state, build/update state, auto-update, lifecycle actions |
+| Clients | Client identity/display name, admission state, online/offline/incompatible state, build/update state, auto-update, lifecycle actions; the Enabled counter leaves out live Incompatible Clients (their row Access stays on; offline enabled Clients still count) |
 | Projects | Clients, projects, roots, filesystem policy, access rules, enable/disable, autosave/proposal state |
 | System | Server build/commit/uptime/config state, configured storage usage, HTTP/WebSocket health, connected Clients, Node/platform/CPU/memory, logging/runtime settings |
 | API | Endpoint catalog/status, HTTP/WS counts, request completed/failed/timed-out/in-flight, connected sessions |
