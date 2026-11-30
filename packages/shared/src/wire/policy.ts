@@ -1,5 +1,5 @@
 // The effective project policy the Server sends to a Client. It is Server-owned data, never local configuration:
-// the Client only checks that its physical root stays inside the local root anchors, then enforces it.
+// the Client only checks that its physical root is an existing directory, then enforces it.
 import { LoggingSettings } from "../logging/logging.ts";
 import { ClientRuntime } from "../runtime-settings.ts";
 import { z } from "zod";

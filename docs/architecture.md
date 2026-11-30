@@ -50,7 +50,7 @@ KISS and YAGNI are binding: protect against realistic failures; do not build spe
 - **Outbound only.** Clients dial the Server; target machines expose no inbound REACH port.
 - **Zero-touch onboarding.** Normal installation starts from one operator instruction to an authorized agent: access the target machine and install the Client. Artifact retrieval, identity creation, enrollment, bootstrap creation, service installation and first connection are automatic.
 - **One owner per responsibility.** Client identity key generation belongs to the Client; public-key admission and routing belong to the Server; private environment defaults belong to deployment/private configuration; filesystem safety belongs to the Client safety engine. No duplicated owner or parallel credential system.
-- **Explicit roots after onboarding.** The onboarding path may propose the agent's current project directory as the initial project root, but the Client must know the exact local anchor it is authorizing and the Server must persist the resulting logical project mapping. The operator may explicitly authorize any valid absolute root, including a filesystem root such as `/` or a Windows drive root such as `C:\\`. REACH must not invent path-depth or topology restrictions as safety proxies. When the selected anchor exposes an entire filesystem/drive, the product must warn clearly that the whole filesystem/drive is being shared and require explicit operator confirmation before activation. There is no source-code hardcoded project root.
+- **Explicit roots after onboarding.** The onboarding path may propose the agent's current project directory as the initial project root, and the Server must persist the resulting logical project mapping. The operator may explicitly authorize any valid absolute root, including a filesystem root such as `/` or a Windows drive root such as `C:\\`. REACH must not invent path-depth or topology restrictions as safety proxies. When the selected root exposes an entire filesystem/drive, the product must warn clearly that the whole filesystem/drive is being shared and require explicit operator confirmation before activation. There is no source-code hardcoded project root.
 - **Read-only by default outside the controlled writable surface.** Initial controlled write access is limited to `temp/**` with delete-as-trash unless later changed through Server configuration/UI.
 - **Bounded behavior.** Reads, search and listing operate under configurable limits.
 
@@ -199,7 +199,7 @@ flowchart TB
         CA["Persistent WebSocket Client\nEd25519 challenge auth"]
         DA["Typed Operation Dispatcher"]
         FSA["Filesystem Safety Engine"]
-        RA["Locally Anchored Roots"]
+        RA["Confined Project Roots"]
         QA["Per-project Mutation Queue"]
     end
 
@@ -207,7 +207,7 @@ flowchart TB
         CB["Persistent WebSocket Client\nEd25519 challenge auth"]
         DB["Typed Operation Dispatcher"]
         FSB["Filesystem Safety Engine"]
-        RB["Locally Anchored Roots"]
+        RB["Confined Project Roots"]
         QB["Per-project Mutation Queue"]
     end
 
@@ -272,7 +272,7 @@ flowchart LR
         CAUTH["Ed25519 Identity + Challenge Auth"]
         CDISPATCH["Operation Dispatcher"]
         CQUEUE["Per-project Mutation Queue"]
-        CROOT["Local Root Anchor"]
+        CROOT["Project Root Check"]
         CFS["Filesystem Adapter"]
     end
 
@@ -401,7 +401,7 @@ sequenceDiagram
     S-->>C: Pending; no operational access
     O->>S: Enable Client through Admin UI/API
     S->>S: Mark Client Enabled
-    C->>C: Persist private key + local bootstrap/anchors with restrictive permissions
+    C->>C: Persist private key + local bootstrap with restrictive permissions
     C->>S: Open persistent WebSocket
     S-->>C: Random challenge
     C-->>S: Ed25519 signature(challenge)
@@ -576,17 +576,13 @@ It:
 
 The Client is an execution/enforcement point and identity-key owner, not an independent operational policy authority.
 
-### Local root anchor
+### Project root authority
 
-The Server remains the operational configuration authority, but each Client has one minimal local safety boundary established during onboarding: the set of physical base roots that this Client is ever allowed to expose.
+The Server is the only authority over which directory a project exposes. Any valid absolute path is allowed; a filesystem or drive root requires explicit confirmation in the Admin UI. There is no Client-local root list that can veto it.
 
-For the normal zero-touch install, the authorized agent proposes the directory in which it is operating as the initial project/root when that is unambiguous. If confirmation is needed, the only normal question is whether that proposed directory should be the initial root. Controlled write access initially remains limited to `temp/**`; everything else follows the configured mode and safety rules.
+The host-level boundary is the OS account the Client runs as, with its permissions and ACLs.
 
-The Server may define logical projects, modes, allowlists, deny rules and limits only inside locally authorized roots. The Client refuses any Server configuration or request that resolves outside that local root set.
-
-This is not a second policy system. It is a host-level blast-radius boundary stored in the Client's protected local state together with the Server endpoint, client identity and private key. Private environment defaults and recovery metadata belong to deployment/private configuration, not public source.
-
-When Server configuration changes, the effective project/root policy is sent to the Client. The Client validates the received policy against its local root anchors before accepting it; any policy that escapes those anchors is rejected. The anchor itself is an operator decision and may intentionally be as broad as the filesystem/drive root after explicit confirmation. Confinement means “never escape the selected anchor”; it does not mean REACH may substitute its own opinion about how narrow that anchor must be.
+When Server configuration changes, the effective project/root policy is sent to the Client. The Client accepts it when each root resolves to an existing directory, otherwise it refuses the whole snapshot and keeps the last good one. Every operation stays confined to the accepted real root; REACH imposes no path-depth or topology rule.
 
 ---
 
@@ -725,14 +721,14 @@ Normal enrollment is zero-touch up to registration when an authorized agent can 
 4. the Server stores the Client identity/public key as **Pending**; Pending Clients have no operational access;
 5. a human explicitly selects **Enable** in the Admin UI/API;
 6. the Server marks the Client **Enabled** and returns effective logical project/policy defaults;
-7. the Client stores the Server endpoint, local private key and physical root anchors in protected local state;
+7. the Client stores the Server endpoint, local private key and install-time root in protected local state;
 8. the Client opens a persistent outbound WebSocket;
 9. the Server sends a fresh random challenge and the Client signs it with Ed25519;
 10. the Server verifies the signature and Enabled state before accepting the connection.
 
 The normal operator interaction is one instruction to install the Client plus the explicit human Enable gate. No credential copy/paste, admin-port tunnel or hand-written bootstrap is part of first enrollment. Disabled Clients are disconnected and refused until re-enabled.
 
-There is no hardcoded/default project root. The installer may propose the install agent's current working directory, but that root exists only after an unambiguous choice or explicit confirmation is persisted as the Client's local root anchor and mapped logically by the Server. Any normal question is about that root choice only, never identity or credentials. Controlled write access starts at `temp/**` unless private deployment configuration says otherwise.
+There is no hardcoded/default project root. The installer may propose the install agent's current working directory, but that root exists only after an unambiguous choice or explicit confirmation is persisted at install and mapped logically by the Server. Any normal question is about that root choice only, never identity or credentials. Controlled write access starts at `temp/**` unless private deployment configuration says otherwise.
 
 ### Key rotation
 
@@ -825,7 +821,7 @@ The Client is installed **once per machine**, never once per logical project. Ca
 - Linux: `/opt/reach-mcp-client`;
 - Windows: `C:\\Program Files\\REACH\\Client`.
 
-Both are explicitly overridable by the operator. The bootstrap file is separate from the install directory and is the only local owner of endpoint, Client identity, credential and physical root anchors. A machine may run Server, Client or both.
+Both are explicitly overridable by the operator. The bootstrap file is separate from the install directory and is the only local owner of endpoint, Client identity and credential. A machine may run Server, Client or both.
 
 ### Persistence
 
@@ -1049,7 +1045,7 @@ One release build produces, from the same opaque build identity and repository c
 
 Client installation is machine-level. Linux uses the installed release artifact plus systemd; Windows uses the installed release artifact plus a native Scheduled Task/startup mechanism. No native `.exe`/ELF compilation is required for MVP. Direct `git clone` remains valid for development only and is not the installation contract.
 
-The installer/onboarding remains simple and explicit: binaries are installed to the machine-level install directory, while the Client's protected local state is created on that machine and stores the Server endpoint, `client_id`, Ed25519 private key and local root anchors. Only the public key is Server-side identity material. The normal production path has no hand-written bootstrap or Server-issued Client secret; any manual bootstrap file retained in DEV is migration compatibility, not the target contract. REACH never silently updates itself.
+The installer/onboarding remains simple and explicit: binaries are installed to the machine-level install directory, while the Client's protected local state is created on that machine and stores the Server endpoint, `client_id`, Ed25519 private key and install-time root. Only the public key is Server-side identity material. The normal production path has no hand-written bootstrap or Server-issued Client secret; any manual bootstrap file retained in DEV is migration compatibility, not the target contract. REACH never silently updates itself.
 
 ### Windows filesystem safety
 
@@ -1099,7 +1095,7 @@ State machine per Client: `requested -> staging -> restarting -> applied | faile
 
 The replacement is the installer's job, not a second updater. Linux: `install-linux.sh` registers a path unit that fires on the Client's marker file and a root one-shot service that runs `apply-update-linux.sh`, which reruns the public `install.sh` on the staged archive (`--staged`). The staged file is written by the Client's account, so it is trusted for nothing: `install.sh` checks its size and SHA-256 against a fresh manifest before anything changes, then the unchanged low-level installer swaps the tree atomically (the old one is removed only after the new one is in place), keeps the bootstrap, receipt and unit, and restarts the Client. Windows: `install-windows.ps1` registers a trigger-less one-shot SYSTEM task, `REACH Client Update`, whose script lives in the state directory; the Client runs it by name, and it reruns `install.ps1` (copied out of the install first, since the install directory is moved aside) with the staged archive. A running Client cannot stop its own installer because the update runs in a separate task. The Linux runtime account is `reach-mcp` unless `--run-as-user <existing-user>` chose another; an explicit flag switches it in place, otherwise a rerun or update keeps the root-owned unit's `User=` (the Client-writable receipt never overrides it), root is refused, and only an account REACH created is ever removed.
 
-Preserved by construction: the Client id, Machine UUID, Ed25519 key, root anchors and project assignments live in the bootstrap or the Server config, which no update step reads or rewrites (the installers' rerun keeps the bootstrap and only follows the endpoint). Auto Update is Server-owned, per-Client, opt-in and defaults to `off`; it never creates a Client-local scheduler or second updater. The Server rolls eligible Auto Update Clients progressively, one Client at a time, and advances only after the current attempt reaches durable `applied` and the Client reconnects healthy on the canonical build; any terminal failure pauses further automatic rollout until an operator intervenes. Turning `auto_update` off prevents new automatic attempts and does not cancel an attempt already in flight. Not provided: a new credential system, a downgrade or rollback command (a failed update before the swap leaves the previous install running; after a successful swap, rollback is another update to the Server's canonical build), or updating a pre-change Client remotely: those builds need the one-time per-host installer run described above, after which later updates may be manual or Auto Update according to the Server-owned policy. Linux and Windows are both covered by the same contract; native Windows execution is proven structurally here and by the live proof Task, not by this repository's tests.
+Preserved by construction: the Client id, Machine UUID, Ed25519 key, install-time root and project assignments live in the bootstrap or the Server config, which no update step reads or rewrites (the installers' rerun keeps the bootstrap and only follows the endpoint). Auto Update is Server-owned, per-Client, opt-in and defaults to `off`; it never creates a Client-local scheduler or second updater. The Server rolls eligible Auto Update Clients progressively, one Client at a time, and advances only after the current attempt reaches durable `applied` and the Client reconnects healthy on the canonical build; any terminal failure pauses further automatic rollout until an operator intervenes. Turning `auto_update` off prevents new automatic attempts and does not cancel an attempt already in flight. Not provided: a new credential system, a downgrade or rollback command (a failed update before the swap leaves the previous install running; after a successful swap, rollback is another update to the Server's canonical build), or updating a pre-change Client remotely: those builds need the one-time per-host installer run described above, after which later updates may be manual or Auto Update according to the Server-owned policy. Linux and Windows are both covered by the same contract; native Windows execution is proven structurally here and by the live proof Task, not by this repository's tests.
 
 ---
 
@@ -1300,7 +1296,7 @@ Do not build a generalized self-management framework unless a real need appears.
 
 **IMPLEMENTED AND RUNNING; HARDENING IN PROGRESS.**
 
-The core distributed architecture is no longer a design-only target. The production Server is deployed behind the OpenAI Secure MCP Tunnel; the service and admin planes are separate; the Admin UI/API is implemented; Clients use Client-owned Ed25519 identity with Pending → Enabled admission; Server-owned project policy and local root-anchor enforcement are implemented; coordinated release artifacts and Linux/Windows installers exist; and ChatGPT Web → tunnel → PROD Server → authorized Client/project routing has been proven with read, controlled write, read-back, trash and denied-path evidence.
+The core distributed architecture is no longer a design-only target. The production Server is deployed behind the OpenAI Secure MCP Tunnel; the service and admin planes are separate; the Admin UI/API is implemented; Clients use Client-owned Ed25519 identity with Pending → Enabled admission; Server-owned project policy and project-root confinement are implemented; coordinated release artifacts and Linux/Windows installers exist; and ChatGPT Web → tunnel → PROD Server → authorized Client/project routing has been proven with read, controlled write, read-back, trash and denied-path evidence.
 
 Current execution state:
 

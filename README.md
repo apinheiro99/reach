@@ -24,7 +24,7 @@ REACH Clients
 explicitly configured project roots
 ```
 
-The Server is the operational configuration authority. Each Client executes requests on its host and enforces the security invariants; it also keeps local root anchors, the physical roots it will ever expose, and rejects any configuration or request that escapes them. Details: [docs/architecture.md](docs/architecture.md).
+The Server is the operational configuration authority. Each Client executes requests on its host and enforces the security invariants; it accepts any existing absolute project root the Server sets and rejects any request that escapes it. What it can reach on the host is bounded by the OS account it runs as. Details: [docs/architecture.md](docs/architecture.md).
 
 ## What REACH is not
 

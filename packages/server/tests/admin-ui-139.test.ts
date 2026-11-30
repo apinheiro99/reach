@@ -43,7 +43,7 @@ test("allow rules: add and remove an Allow rule; blank and duplicate paths are d
 
 test("broad root: POSIX / and Windows drive roots need confirmation, ordinary roots and UNC shares do not", () => {
   for (const root of ["/", "//", " / ", "C:\\", "c:/", "D:", "Z:\\\\"]) assert.equal(lib.isBroadRoot(root), true, root);
-  for (const root of ["/srv/web", "C:\\work", "\\\\host\\share", "", "relative"]) assert.equal(lib.isBroadRoot(root), false, root);
+  for (const root of ["/srv/web", "/reach", "C:\\work", "C:\\Users\\Andre\\Documents", "\\\\host\\share", "", "relative"]) assert.equal(lib.isBroadRoot(root), false, root);
 });
 
 test("Projects: table edits autosave, the drawer autosaves the same way, and a broad root is confirmed before the PUT is sent", () => {
