@@ -5,7 +5,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { NO_AUDIT, type Audit } from "./audit.ts";
 import { ConfigError, parseClientAutoUpdateUpdate, parseClientDisplayNameUpdate } from "./config.ts";
-import { NO_LOGGER, type Logger } from "./logging.ts";
+import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 import { renderAdminPage } from "./admin-page.ts";
 import { LOGO_PNG } from "./admin-ui/assets.ts";
 import { createDevReload, DEV_RELOAD_PATH } from "./admin-ui/dev-reload.ts";

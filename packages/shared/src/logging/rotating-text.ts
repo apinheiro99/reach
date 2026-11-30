@@ -1,4 +1,4 @@
-// The one rotating plain-text file primitive of the Server. The operational log and the audit trail each own one
+// The one rotating plain-text file primitive. The operational logs of Server and Client and the Server audit trail each own one
 // RotatingTextWriter and nothing else appends, rotates or deletes their files. Files are named by the local date they hold:
 // `<base>-YYYY-MM-DD.log`, and when a line would pass the size limit the next same-day segment `<base>-YYYY-MM-DD.log.1`, `.2`, ...
 // is written instead (nothing is renamed). A new date starts a new base file, so daily rotation needs no timer and no restart.

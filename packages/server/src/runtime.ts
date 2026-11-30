@@ -16,11 +16,11 @@ import { ClientConnectionRegistry } from "./connections.ts";
 import { createHttpServer } from "./http-server.ts";
 import { createInstallHandler, installerFacts } from "./install-discovery.ts";
 import { createReleaseHandler } from "./release.ts";
-import { OperationalLogger } from "./logging.ts";
+import { OperationalLogger } from "@reach-mcp/shared/logging";
 import { parseTrustedSources } from "./trusted-network.ts";
 import { ProposalStore } from "./proposals.ts";
 import { ExecTranscriptStore } from "./exec-transcripts.ts";
-import { RotatingTextWriter } from "./rotating-text.ts";
+import { RotatingTextWriter } from "@reach-mcp/shared/logging";
 import { ServerTrustStore } from "./server-trust.ts";
 
 export type ServerArgs = {

@@ -12,7 +12,7 @@ import { capabilitiesOfMode } from "@reach-mcp/shared/wire";
 import { ConfigError, EditableView, ProposedEdit, type ServerConfigStore } from "./config.ts";
 import { NO_AUDIT, type Audit } from "./audit.ts";
 import type { ClientConnectionRegistry } from "./connections.ts";
-import { NO_LOGGER, type Logger } from "./logging.ts";
+import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 
 const RULE_LISTS = ["writable_globs", "deny_globs", "allow_globs"] as const;
 type Entry = Record<string, unknown>;
