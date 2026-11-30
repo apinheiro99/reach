@@ -158,6 +158,30 @@ test("static owner audit: admin holds no schema, store, session or health calcul
   assert.ok(!/node:fs|syncAllPolicies|ServerConfigStore\(/.test(dataPlane), "the listener only mounts the admin owner, it owns none of it");
 });
 
+test("Clients API: Enabled leaves out live Incompatible Clients and keeps their Access; compatible, offline, Pending and Disabled are unchanged", async () => {
+  const rt = await start(true);
+  const ids = ["a", "b", "c", "compatible", "offline"];
+  for (const id of ids) {
+    rt.config.registerPendingClient(id, newIdentity().publicKey, id);
+    assert.equal((await fetch(`${rt.a}/admin/api/clients/${id}/enable`, { method: "POST" })).status, 200);
+  }
+  rt.config.registerPendingClient("waiting", newIdentity().publicKey, "waiting");
+  const session = (client_id: string, compatible: boolean) => ({ client_id, compatible, online: true, client_build: compatible ? "srv-a" : "old", update_capable: false, connected_since: 1 });
+  type View = { clients: { client_id: string; status: string }[]; counts: Record<string, number> };
+  const view = async (sessions: ReturnType<typeof session>[]) => {
+    rt.connections.status = () => sessions as unknown as ReturnType<typeof rt.connections.status>;
+    return (await (await fetch(`${rt.a}/admin/api/clients`)).json()) as View;
+  };
+  const rollout = await view(["a", "b", "c"].map((id) => session(id, false)));
+  assert.deepEqual(rollout.counts, { total: 7, enabled: 2, pending: 1, disabled: 1, online: 0, incompatible: 3, offline: 4 });
+  assert.ok(rollout.clients.filter((c) => ids.includes(c.client_id)).every((c) => c.status === "enabled"), "Access stays on");
+  const allIncompatible = await view(ids.map((id) => session(id, false)));
+  assert.deepEqual([allIncompatible.counts.enabled, allIncompatible.counts.incompatible], [0, 5]);
+  const mixed = await view([session("a", false), session("compatible", true)]);
+  assert.deepEqual(mixed.counts, { total: 7, enabled: 4, pending: 1, disabled: 1, online: 1, incompatible: 1, offline: 5 });
+  await rt.close();
+});
+
 test("Clients API: one safe list with counts that add up; Enable and Disable persist through the config owner; Rotate Key refuses what is not an online Enabled Client; nothing leaks a key", async () => {
   const rt = await start(true);
   const identity = newIdentity();
@@ -165,7 +189,7 @@ test("Clients API: one safe list with counts that add up; Enable and Disable per
   const list = async () => (await (await fetch(`${rt.a}/admin/api/clients`)).json()) as { clients: { client_id: string; display_name?: string; status: string; online: boolean; fingerprint: string | null; last_seen: number | null }[]; counts: Record<string, number> };
   let view = await list();
   assert.deepEqual(view.counts, { total: 2, enabled: 0, pending: 1, disabled: 1, online: 0, incompatible: 0, offline: 2 });
-  assert.equal(view.counts.pending! + view.counts.enabled! + view.counts.disabled!, view.counts.total, "the statuses always add up");
+  assert.equal(view.counts.pending! + view.counts.enabled! + view.counts.disabled!, view.counts.total, "with no Incompatible Client the statuses add up");
   const box = view.clients.find((c) => c.client_id === "box")!;
   assert.deepEqual([box.display_name, box.status, box.online], ["Friendly box", "pending", false]);
   assert.match(box.fingerprint!, /^ed25519:[0-9a-f]{64}$/);

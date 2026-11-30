@@ -52,16 +52,15 @@ async function renderOverview(view) {
   if (!state.ok || !list.ok) { view.replaceChildren(UI.card({ title: "Overview", icon: "info", children: [UI.unavailable("The Server did not answer the state request.")] })); return; }
   const h = state.json.health;
   const clients = list.json.clients;
-  const { total, online, enabled, pending, disabled } = list.json.counts;
-  const count = { enabled, pending, disabled };
+  const { total, online, incompatible, offline, enabled, pending, disabled } = list.json.counts;
 
   const stats = UI.el("div", { className: "ov-stats" },
     UI.stat({ icon: "users", value: total, label: "Total Clients" }),
-    UI.stat({ icon: "check-circle", value: count.enabled, label: "Enabled", tone: "ok" }),
-    UI.stat({ icon: "clock", value: count.pending, label: "Pending", tone: "warn" }),
-    UI.stat({ icon: "ban", value: count.disabled, label: "Disabled", tone: "bad" }),
+    UI.stat({ icon: "check-circle", value: enabled, label: "Enabled", tone: "ok" }),
+    UI.stat({ icon: "clock", value: pending, label: "Pending", tone: "warn" }),
+    UI.stat({ icon: "ban", value: disabled, label: "Disabled", tone: "bad" }),
     UI.stat({ icon: "wifi", value: online, label: "Online", tone: "ok" }),
-    UI.stat({ icon: "wifi-off", value: total - online, label: "Offline" }));
+    UI.stat({ icon: "wifi-off", value: offline, label: "Offline" }));
 
   const legendRow = (tone, label, n) => {
     const row = UI.row({ title: label, aside: n + " (" + (total ? Math.round((n / total) * 100) : 0) + "%)" });
@@ -70,9 +69,9 @@ async function renderOverview(view) {
     row.prepend(dot);
     return row;
   };
-  const legend = UI.el("div", { className: "legend" }, legendRow("ok", "Enabled", count.enabled), legendRow("warn", "Pending", count.pending), legendRow("bad", "Disabled", count.disabled));
-  const status = UI.card({ icon: "users", title: "Client Status", subtitle: "Distribution of clients by access status", children: [
-    UI.el("div", { className: "donut-wrap" }, donut([{ tone: "ok", count: count.enabled }, { tone: "warn", count: count.pending }, { tone: "bad", count: count.disabled }], total), legend)] });
+  const legend = UI.el("div", { className: "legend" }, legendRow("ok", "Online", online), legendRow("warn", "Incompatible", incompatible), legendRow("bad", "Offline", offline));
+  const status = UI.card({ icon: "users", title: "Client Status", subtitle: "Distribution of clients by operational status", children: [
+    UI.el("div", { className: "donut-wrap" }, donut([{ tone: "ok", count: online }, { tone: "warn", count: incompatible }, { tone: "bad", count: offline }], total), legend)] });
 
   const name = (c) => c.display_name || c.client_id;
   const recent = clients.filter((c) => c.last_seen).sort((a, b) => b.last_seen - a.last_seen).slice(0, 4);
