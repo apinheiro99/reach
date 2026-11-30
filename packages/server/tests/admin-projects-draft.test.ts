@@ -21,8 +21,8 @@ async function openProjects(stored: Config) {
     redraw: () => {},
   };
   const UI = new Proxy(kit, { get: (target, name: string) => target[name] ?? node });
-  const api = async (method: string, _path: string, body?: Config) => {
-    if (method === "PUT") { puts.push(structuredClone(body!)); stored = structuredClone(body!); }
+  const api = async (method: string, _path: string, body?: Config): Promise<{ ok: boolean; json: Config }> => {
+    if (method === "PUT") { const sent: Config = structuredClone(body!); puts.push(sent); stored = sent; }
     return { ok: true, json: structuredClone(stored) };
   };
   const scope = {
@@ -67,7 +67,7 @@ test("removing a draft sends nothing and lets the refresh show the Server state 
   view.click("Add project");
   view.click("Remove this project");
   assert.equal(view.pending(), false);
-  assert.deepEqual(view.puts, []);
+  assert.equal(view.puts.length, 0);
   view.external({ clients: [{ client_id: "windows", enabled: true, projects: [{ project_id: "other", physical_root: "/srv", capabilities: { read: true } }] }] });
   view.redrawnFields();
   await view.refresh();
