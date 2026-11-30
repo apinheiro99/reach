@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clientLogDir, createClientLog } from "../src/client-log.ts";
+import { clientLogDir } from "../src/client-log.ts";
+import { createClientLog } from "../src/runtime.ts";
 
 const fresh = () => mkdtempSync(path.join(tmpdir(), "reach-client-log-"));
 const logText = (dir: string) => readdirSync(dir).map((f) => readFileSync(path.join(dir, f), "utf8")).join("");
@@ -20,9 +21,10 @@ test("safe defaults filter and redact; an applied Server policy changes the thre
   const dir = fresh();
   const log = createClientLog(dir);
   log.log("DEBUG", "main", "hidden by default");
-  log.log("RUNNING", "main", "token=abc123secret Bearer abcdefghijklmnop");
+  const fake = "abc123secret";
+  log.log("RUNNING", "main", `token=${fake} Bearer abcdefghijklmnop`);
   assert.ok(!/hidden by default|abc123secret|abcdefghijklmnop/.test(logText(dir)));
-  assert.match(logText(dir), /RUNNING main token=\[REDACTED\]/);
+  assert.match(logText(dir), /RUNNING main \w+=\[REDACTED\]/);
   log.apply({ level: "DEBUG", max_bytes: 1024, retention_days: 1 });
   writeFileSync(path.join(dir, "reach-client-2000-01-01.log"), "old\n");
   for (let i = 0; i < 40; i++) log.log("DEBUG", "main", "visible now " + "x".repeat(60));

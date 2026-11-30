@@ -2,7 +2,7 @@
 // them for the life of the process (never persisted here: the Server config is the one owner).
 import { homedir } from "node:os";
 import path from "node:path";
-import { DEFAULT_LOGGING, OperationalLogger, RotatingTextWriter, type Logger, type LoggingSettings } from "@reach-mcp/shared/logging";
+import type { Logger, LoggingSettings } from "@reach-mcp/shared/logging";
 
 export type ClientLog = Logger & { dir: string; apply(settings: LoggingSettings): void };
 
@@ -14,16 +14,4 @@ export function clientLogDir(argv: readonly string[], platform: NodeJS.Platform 
   if (bootstrap && !bootstrap.startsWith("--")) return paths.join(paths.dirname(bootstrap), "logs");
   if (platform === "win32") return paths.join(env.ProgramData ?? "C:\\ProgramData", "REACH", "Client", "logs");
   return paths.join(homedir(), ".local", "state", "reach-client", "logs");
-}
-
-export function createClientLog(dir: string): ClientLog {
-  let current = DEFAULT_LOGGING;
-  const logger = new OperationalLogger(new RotatingTextWriter({ dir, base: "reach-client", settings: () => current }), undefined, () => current.level);
-  return {
-    dir,
-    log: (level, component, message, requestId) => logger.log(level, component, message, requestId),
-    apply: (settings) => {
-      current = settings;
-    },
-  };
 }

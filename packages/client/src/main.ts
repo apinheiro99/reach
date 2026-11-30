@@ -1,8 +1,8 @@
 // Client process entry: parse the command line, start the Client, stop it on SIGTERM or SIGINT. systemd owns restarts.
 import { CliError } from "@reach-mcp/shared/cli";
 import { BootstrapError } from "./bootstrap.ts";
-import { clientLogDir, createClientLog } from "./client-log.ts";
-import { CLIENT_USAGE, parseClientArgs, startClient, type RunningClient } from "./runtime.ts";
+import { clientLogDir } from "./client-log.ts";
+import { CLIENT_USAGE, createClientLog, parseClientArgs, startClient, type RunningClient } from "./runtime.ts";
 
 // Distinct from 1 (crash) and 2 (usage): the Linux unit lists it in RestartPreventExitStatus so a refused Client never restarts in a loop.
 const REFUSED_EXIT_CODE = 3;

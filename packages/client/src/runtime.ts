@@ -1,6 +1,7 @@
 // The Client process composition: the one place that builds a running Client. Endpoint, id, credential and root anchors
 // come only from the bootstrap file; the command line carries the build id and the explicit development switch.
 import { parseFlags } from "@reach-mcp/shared/cli";
+import { DEFAULT_LOGGING, OperationalLogger, RotatingTextWriter } from "@reach-mcp/shared/logging";
 import type { WireError } from "@reach-mcp/shared/wire";
 import { loadBootstrap } from "./bootstrap.ts";
 import { ClientDispatcher } from "./dispatcher.ts";
@@ -17,6 +18,18 @@ export const CLIENT_USAGE = "usage: client --bootstrap <file> --build <id> [--al
 export function parseClientArgs(argv: readonly string[]): ClientArgs {
   const flags = parseFlags(argv, { bootstrap: { required: true }, build: { required: true }, "allow-insecure-ws": { boolean: true } });
   return { bootstrap: flags.bootstrap as string, build: flags.build as string, allowInsecureWs: flags["allow-insecure-ws"] === true };
+}
+
+export function createClientLog(dir: string): ClientLog {
+  let current = DEFAULT_LOGGING;
+  const logger = new OperationalLogger(new RotatingTextWriter({ dir, base: "reach-client", settings: () => current }), undefined, () => current.level);
+  return {
+    dir,
+    log: (level, component, message, requestId) => logger.log(level, component, message, requestId),
+    apply: (settings) => {
+      current = settings;
+    },
+  };
 }
 
 export type RunningClient = { transport: ClientTransport; stop(): void };
