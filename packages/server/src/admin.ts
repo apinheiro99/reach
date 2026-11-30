@@ -90,7 +90,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     }
   };
 
-  /** Every Client as the Clients screen reads it: config facts and live session facts joined, plus the counts that always add up. */
+  /** Every Client as the Clients screen reads it: config facts and live session facts joined, plus the Server-owned summary counts. */
   const clientsView = () => {
     const sessions = connections.status();
     const clients = config.clientSummaries().map((c) => {
@@ -101,9 +101,10 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     });
     const count = (status: string) => clients.filter((c) => c.status === status).length;
     // Operational state is one partition: a live compatible session is Online, a live incompatible (management-only) one is Incompatible, no live session is Offline.
+    // The Enabled summary leaves out the Incompatible ones: each row's Access (c.status) is unchanged, and an Offline enabled Client still counts.
     const incompatible = clients.filter((c) => c.online && c.compatible === false).length;
     const live = clients.filter((c) => c.online).length;
-    return { server_build: deps.serverBuild, clients, counts: { total: clients.length, enabled: count("enabled"), pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
+    return { server_build: deps.serverBuild, clients, counts: { total: clients.length, enabled: count("enabled") - incompatible, pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
   };
 
   /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. */
