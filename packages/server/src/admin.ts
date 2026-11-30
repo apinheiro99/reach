@@ -106,6 +106,13 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     return { server_build: deps.serverBuild, clients, counts: { total: clients.length, enabled: count("enabled"), pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
   };
 
+  /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. */
+  const logsView = () => {
+    const { events, truncated } = deps.logsDir ? readLogs(deps.logsDir) : { events: [], truncated: false };
+    const clients = config.isActive() ? config.clientSummaries() : [];
+    return { events: events.map((e) => { const name = clients.find((c) => c.client_id === e.client)?.display_name; return name ? { ...e, client_name: name } : e; }), truncated };
+  };
+
   return (req, res) => {
     handle(req, res).catch(() => {
       if (!res.headersSent) send(res, 500);
@@ -135,7 +142,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       if (method !== "GET") return send(res, 405);
       const health = buildHealth({ ...deps, uptimeSeconds });
       if (pathname === "/admin/api/system") return send(res, 200, systemView(health, [...(deps.logsDir ? [{ name: "Logs", dir: deps.logsDir }] : []), ...(deps.artifactsDir ? [{ name: "Release artifacts", dir: deps.artifactsDir }] : [])]));
-      if (pathname === "/admin/api/logs") return send(res, 200, deps.logsDir ? readLogs(deps.logsDir) : { events: [], truncated: false });
+      if (pathname === "/admin/api/logs") return send(res, 200, logsView());
       const endpoints = endpointCatalog({ configActive: health.config_active, artifactsConfigured: deps.artifactsDir !== undefined, installers: deps.installers ?? { sh: false, ps1: false } });
       const http = endpoints.filter((e) => e.method !== "WS").length;
       return send(res, 200, { endpoints, counts: { http, websocket: endpoints.length - http, healthy: endpoints.filter((e) => e.status === "healthy").length, errors: endpoints.filter((e) => e.status === "unavailable").length, connected_clients: health.clients.connected }, requests: health.requests });
