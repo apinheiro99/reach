@@ -49,3 +49,7 @@ Story #57 Tasks #58–#61 provide the implementation and validation evidence: wo
 ## Implementation notes
 
 Public product documentation must not hardcode the Product Owner's private `/reach/reach-private` environment layout. The private environment currently groups live runtime configuration under `runtime/server` and `runtime/client`, with provisioning kept separate.
+
+## Amendment (2026-11-30, Task #258)
+
+The bootstrap anchors no longer limit project roots (decision 6 and the "hard machine blast-radius boundary" consequence are superseded). The Server is the only project-root authority; the host boundary is the OS account the Client runs as. Snapshots stay atomic.
