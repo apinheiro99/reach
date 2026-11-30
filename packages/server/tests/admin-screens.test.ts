@@ -105,7 +105,7 @@ test("Projects view: six counters, one search, one Client filter, the six refere
   assert.ok(src.includes('"Client", "Project", "Root Path", "Policy", "Access", "Actions"'));
   assert.ok(/className: "pj-root"/.test(src) && /UI\.icon\("folder"\)/.test(src) && /kind: "path"/.test(src), "the stronger boxed root-path treatment");
   assert.ok(/setTimeout\(save, autosaveDebounceMs\)/.test(src) && /api\("PUT", "\/admin\/api\/config"/.test(src), "autosave with the configured debounce through the config owner");
-  assert.ok(!/Save["']|"Save/.test(src.replace(/Autosaved|Saving…|Not saved|Save changes/g, "")), "no Save button");
+  assert.ok(!/Save["']|"Save/.test(src.replace(/Autosaved|Saving…|Not saved/g, "")), "no Save button");
   assert.ok(!/rotate-key/.test(src), "no project-scoped rotation: Rotate Key stays on the Clients screen");
   assert.ok(!/public_key|has_public_key/.test(src), "the view never touches key material");
   assert.equal(src.match(/every\(load\)/g)?.length, 1);
@@ -219,24 +219,16 @@ test("access rules: removing the last writable path keeps writing closed; blank 
   assert.deepEqual(policyOf(stored, " scope ", " /scope ", draft), { ...stored, writable_globs: [], deny_globs: ["x"] });
 });
 
-test("Projects drawer: right-side panel with project configuration, access rules, explanation and an explicit Save changes / Cancel draft, and the row action is not a new-project plus", () => {
+test("Projects drawer: right-side panel with project configuration, access rules and explanation, no Save or Cancel, and the row action is not a new-project plus", () => {
   const src = ui("projects.ts");
   const components = ui("components.ts");
   assert.ok(/UI\.drawer\(/.test(src) && /drawer\(\{ icon, title, subtitle, children, footer, onClose \}\)/.test(components), "one drawer primitive in components.ts");
-  for (const text of ["Project configuration", "Access rules", "How it works", "Add rule", "Cancel", "Save changes", "Edit access and permissions", "Access & Permissions", "Configuration (JSON)", "Details"]) assert.ok(src.includes(text), text);
+  for (const text of ["Project configuration", "Access rules", "How it works", "Add rule", "Edit access and permissions", "Access & Permissions", "Configuration (JSON)", "Details"]) assert.ok(src.includes(text), text);
+  assert.ok(!src.includes("Save changes") && !src.includes('"Cancel"') && !src.includes("footer:"), "the drawer has no Save or Cancel control");
   assert.ok(!/iconButton\("plus", "Add a project", \(\) => newProject\(c\)\), UI\.iconButton\("trash"/.test(src), "a project row has no plus that implies a new project");
-  assert.ok(!src.includes("Changes are autosaved") && !/apply\(\)/.test(src), "the drawer no longer autosaves or writes through on edit");
   const drawer = src.slice(src.indexOf("function openAccess"), src.indexOf("const row = "));
-  assert.equal(drawer.match(/\bchange\(\)/g), null, "drawer edits never trigger the global autosave");
-  assert.equal(drawer.match(/\bsave\(\)/g)?.length, 1, "Save changes is the only drawer path that persists");
-  assert.ok(/UI\.button\("Cancel", \{ onClick: close \}\)/.test(drawer) && /onClose: close/.test(drawer) && !/close = [^\n]*(save|p\.)/.test(drawer), "Cancel and close discard the draft with no write");
-  assert.ok(/for \(const k of \["_draft", "writable_globs", "deny_globs", "allow_globs"\]\) delete p\[k\]/.test(src), "saving replaces the canonical fields instead of merging stale ones");
-  const commit = drawer.slice(drawer.indexOf("const commit"), drawer.indexOf("const pathBox"));
-  assert.ok(commit.indexOf("await save()") < commit.indexOf("Object.assign(p, next)") && /if \(!saved\) return;/.test(commit), "the live project changes only after the Server accepted the save, and the drawer stays open otherwise");
-  assert.ok(commit.indexOf("if (!saved) return;") < commit.indexOf("close()"), "the drawer closes only after a successful save");
-  const saveFn = src.slice(src.indexOf("async function save()"), src.indexOf("async function setAccess"));
-  assert.equal(saveFn.match(/return false;/g)?.length, 3, "deferral, refused broad-root confirmation and a failed PUT each report not saved");
-  assert.ok(/return true;/.test(saveFn) && /if \(!candidate\) await load\(true\)/.test(saveFn), "success is reported and a refused drawer save does not reload over the draft's project");
+  assert.equal(drawer.match(/\bsave\(\)/g), null, "the drawer persists only through the shared debounced autosave");
+  assert.ok(/for \(const k of \["writable_globs", "deny_globs", "allow_globs"\]\) delete p\[k\]/.test(drawer), "an edit replaces the canonical fields instead of merging stale ones");
 });
 
 test("Admin serialization: no UI-local root syntax decides membership, so POSIX, drive and UNC roots all reach the Server and a malformed one is refused atomically", async () => {

@@ -256,12 +256,12 @@ const UI = {
     });
     return UI.el("table", { className: "table" }, UI.el("thead", {}, UI.el("tr", {}, ...headers.map((h) => UI.el("th", { textContent: h })))), UI.el("tbody", {}, ...body));
   },
-  // A right-side panel over a scrim: header (title, subtitle, close), scrolling body, footer actions. The caller owns what closing means.
+  // A right-side panel over a scrim: header (title, subtitle, close), scrolling body, optional footer actions. The caller owns what closing means.
   drawer({ icon, title, subtitle, children, footer, onClose }) {
     const scrim = UI.el("div", { className: "drawer-scrim" });
     const panel = UI.el("aside", { className: "drawer" },
       UI.el("header", { className: "drawer-head" }, UI.el("div", { className: "identity-badge" }, UI.icon(icon || "folder")), UI.el("div", {}, UI.el("h2", { className: "card-title", textContent: title }), subtitle ? UI.el("p", { className: "card-sub", textContent: subtitle }) : ""), UI.iconButton("close", "Close", onClose)),
-      UI.el("div", { className: "drawer-body" }, ...children), UI.el("footer", { className: "drawer-foot" }, ...footer));
+      UI.el("div", { className: "drawer-body" }, ...children), footer ? UI.el("footer", { className: "drawer-foot" }, ...footer) : "");
     panel.setAttribute("role", "dialog"); panel.setAttribute("aria-label", title);
     scrim.addEventListener("click", onClose);
     return UI.el("div", {}, scrim, panel);
