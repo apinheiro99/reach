@@ -228,7 +228,8 @@ test("Projects drawer: right-side panel with project configuration, access rules
   assert.ok(!/iconButton\("plus", "Add a project", \(\) => newProject\(c\)\), UI\.iconButton\("trash"/.test(src), "a project row has no plus that implies a new project");
   const drawer = src.slice(src.indexOf("function openAccess"), src.indexOf("const row = "));
   assert.equal(drawer.match(/\bsave\(\)/g), null, "the drawer persists only through the shared debounced autosave");
-  assert.ok(/for \(const k of \["writable_globs", "deny_globs", "allow_globs"\]\) delete p\[k\]/.test(drawer), "an edit replaces the canonical fields instead of merging stale ones");
+  assert.ok(/for \(const k of \["writable_globs", "deny_globs", "allow_globs"\]\) delete p\[k\]/.test(src), "an edit replaces the canonical fields instead of merging stale ones");
+  assert.ok(!/UI\.toggle\(|pillToggle|setCapability\(/.test(drawer), "capabilities are controlled only by the Policy pills");
 });
 
 test("Admin serialization: no UI-local root syntax decides membership, so POSIX, drive and UNC roots all reach the Server and a malformed one is refused atomically", async () => {
