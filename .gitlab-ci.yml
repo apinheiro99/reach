@@ -17,8 +17,9 @@ stages:
   - deploy
 
 default:
+  # Logical project tag, never a host name: any further runner host joins by carrying it.
   tags:
-    - scope
+    - reach
   # The npm download cache is keyed by the lockfile: every job reuses it instead of fetching 115 packages again (npm ci itself was ~3 min of every job).
   cache:
     key:

@@ -130,6 +130,11 @@ test("production delivery: jobs run on the docker-prod runner, call the controll
   assert.doesNotMatch(ci, /docker (build|compose|push|run)|ssh |scp /, "no deployment logic in the YAML");
 });
 
+test("runner routing: generic jobs default to the logical reach tag; only the host-local jobs name docker-prod", () => {
+  assert.match(block("default"), /tags:\n\s+- reach\n/);
+  assert.deepEqual([...ci.matchAll(/^ +tags:\n +- (\S+)$/gm)].map((m) => m[1]), ["reach", "docker-prod", "docker-prod"]);
+});
+
 const gitgateConfig = JSON.parse(readFileSync(new URL("../.gitgate.json", import.meta.url), "utf8")) as Record<string, unknown>;
 const publishScript = readFileSync(new URL("../scripts/git-ci/publish-github.ts", import.meta.url), "utf8");
 
