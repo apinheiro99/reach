@@ -407,7 +407,6 @@ test("a queued mutation runs under the policy active when it starts: read_only, 
     const g = gated();
     const writes: string[] = [];
     const d = new ClientDispatcher({
-      anchors: [anchor],
       createRuntime: (policy) => {
         const rt = g.runtime(policy.project_id);
         const write = rt.writer!.write;
