@@ -128,6 +128,9 @@ test("missing telemetry: exactly the seven ledger values are shared, muted, mark
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 2, "failed state request and empty activity list stay unavailable states");
   assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.ok(overview.includes('donut([{ tone: "ok", count: online }, { tone: "warn", count: incompatible }, { tone: "bad", count: offline }], total)'), "the Client Status donut is the Server's operational partition");
+  for (const row of ['legendRow("ok", "Online", online)', 'legendRow("warn", "Incompatible", incompatible)', 'legendRow("bad", "Offline", offline)']) assert.ok(overview.includes(row), row);
+  assert.ok(!/total - online|by access status/.test(overview), "no browser-derived offline count and no access-status partition");
 });
 
 test("page: vanilla and self-contained, autosave states, no Save button, no framework, remote script or old logo mark", () => {
