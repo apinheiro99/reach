@@ -21,6 +21,8 @@ export const COMPONENT_CSS = `
 .icon{width:1.5rem;height:1.5rem;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .pill{display:inline-flex;align-items:center;gap:.35rem;padding:.2rem .65rem;border-radius:var(--radius-pill);border:1px solid var(--c-border-strong);background:transparent;color:var(--c-muted);font-size:var(--fs-sm);font-weight:600;white-space:nowrap}
 .pill .icon{width:1rem;height:1rem}
+button.pill{font-family:inherit;cursor:pointer}
+button.pill:hover{border-color:var(--c-accent)}
 .pill[data-tone="ok"]{color:var(--c-ok);border-color:var(--c-ok);background:var(--c-ok-soft)}
 .pill[data-tone="warn"]{color:var(--c-warn);border-color:var(--c-warn);background:var(--c-warn-soft)}
 .pill[data-tone="bad"]{color:var(--c-bad);border-color:var(--c-bad);background:var(--c-bad-soft)}
@@ -175,6 +177,15 @@ const UI = {
     p.setAttribute("d", ICONS[name]); svg.append(p); return svg;
   },
   pill(text, tone, icon) { const n = UI.el("span", { className: "pill", textContent: text }); if (tone) n.dataset.tone = tone; if (icon) n.prepend(UI.icon(icon)); return n; },
+  // A pill that is the control of an on/off state: green and pressed when on, neutral when off.
+  pillToggle(text, on, onClick, accessibleName) {
+    const n = UI.el("button", { className: "pill", type: "button", textContent: text, title: accessibleName });
+    n.setAttribute("aria-label", accessibleName);
+    n.setAttribute("aria-pressed", String(on));
+    if (on) n.dataset.tone = "ok";
+    n.addEventListener("click", () => onClick(!on));
+    return n;
+  },
   card({ icon, title, subtitle, variant, tone, children }) {
     const n = UI.el("section", { className: "card" });
     if (variant) n.dataset.variant = variant;

@@ -50,7 +50,7 @@ const sendable = (p) => !p._draft || filledProject(p);
 async function renderProjects(view) {
   // True while the access drawer is open: it holds a project of ui.data, so a refresh must not replace that object.
   let drawerOpen = false;
-  const ui = { data: null, search: "", client: "all", dirty: false, rev: 0, timer: null, confirmed: new Set() };
+  const ui = { data: null, search: "", client: "all", dirty: false, rev: 0, timer: null, confirmed: new Set(), toggled: false };
   const proposalHost = UI.el("div", {});
   const proposals = renderProposals(proposalHost, () => load(true));
   const rootKey = (c, p) => c.client_id + "/" + p.project_id + "@" + p.physical_root.trim();
@@ -87,8 +87,12 @@ async function renderProjects(view) {
       projects: c.projects.filter(sendable).map(({ _draft, ...p }) => p) }));
     say("saving", "Saving…");
     const r = await api("PUT", "/admin/api/config", { clients });
-    if (!r.ok) { say("error", "Not saved: " + (r.json.problems || ["unexpected error"]).join("; ")); return; }
-    if (rev === ui.rev) ui.dirty = false;
+    if (!r.ok) {
+      // A refused capability pill must not keep showing the new state: the table goes back to what the Server holds.
+      if (ui.toggled && !drawerOpen) await load(true);
+      say("error", "Not saved: " + (r.json.problems || ["unexpected error"]).join("; ")); return;
+    }
+    if (rev === ui.rev) { ui.dirty = false; ui.toggled = false; }
     for (const c of ui.data.clients) for (const p of c.projects) if (filledProject(p)) delete p._draft;
     say("saved", "Autosaved · " + clock());
     drawStats();
@@ -106,6 +110,19 @@ async function renderProjects(view) {
   const newProject = (c) => { c.projects.push({ ...newPolicy(), _draft: true }); drawTable(); };
   // A draft was never stored, so removing it sends nothing.
   const removeProject = (c, p) => { c.projects.splice(c.projects.indexOf(p), 1); drawTable(); if (!p._draft) change(); };
+  // Writes an edited policy into the project object itself and schedules the autosave.
+  const applyPolicy = (p, next) => {
+    for (const k of ["writable_globs", "deny_globs", "allow_globs"]) delete p[k];
+    Object.assign(p, next);
+    change();
+  };
+  const toggleCapability = (p, name, on) => {
+    const draft = rulesOf(p);
+    setCapability(draft, name, on);
+    ui.toggled = true;
+    applyPolicy(p, policyOf(p, p.project_id, p.physical_root, draft));
+    drawStats(); drawTable();
+  };
   const host = UI.el("div", {});
   document.body.append(host);
 
@@ -117,17 +134,11 @@ async function renderProjects(view) {
     const close = () => { drawerOpen = false; host.replaceChildren(); drawTable(); if (ui.dirty) change(); };
     const body = UI.el("div", { className: "stack" });
     const current = () => policyOf(p, draft.name, draft.root, draft);
-    const apply = () => {
-      const next = current();
-      for (const k of ["writable_globs", "deny_globs", "allow_globs"]) delete p[k];
-      Object.assign(p, next);
-      change();
-    };
+    const apply = () => applyPolicy(p, current());
     const tone = (perm) => (perm === "deny" ? "bad" : "ok");
     const pathBox = (value, onInput) => { const input = UI.input({ kind: "path", value, placeholder: "/absolute/path/on/the/client", onInput }); input.dataset.root = "1"; return UI.el("div", { className: "pj-root" }, UI.icon("folder"), input); };
     function accessTab() {
       const perms = draft.capabilities.write ? RULE_PERMS : RULE_PERMS.filter(([v]) => v !== "write");
-      const switches = CAPABILITIES.map(([name, label]) => UI.toggle(label, draft.capabilities[name], (on) => { setCapability(draft, name, on); apply(); redraw(); }));
       const ruleRows = draft.rules.map((r, i) => {
         const perm = UI.select(perms, r.perm, (v) => { r.perm = v; perm.dataset.tone = tone(v); apply(); });
         perm.dataset.tone = tone(r.perm);
@@ -135,8 +146,7 @@ async function renderProjects(view) {
         return [String(i + 1), path, perm, UI.iconButton("trash", "Remove this rule", () => { draft.rules.splice(i, 1); apply(); redraw(); })];
       });
       return [
-        UI.card({ title: "Project configuration", children: [UI.el("div", { className: "form-grid" }, UI.field("Project name", UI.input({ value: draft.name, placeholder: "project-id", onInput: (v) => { draft.name = v; apply(); } })), UI.field("Root (base path on the client)", pathBox(draft.root, (v) => { draft.root = v; apply(); }))), UI.el("div", { className: "actions" }, ...switches),
-          UI.el("p", { className: "hint", textContent: "Each capability is granted on its own. Execute is stored only: command execution is not available yet." })] }),
+        UI.card({ title: "Project configuration", children: [UI.el("div", { className: "form-grid" }, UI.field("Project name", UI.input({ value: draft.name, placeholder: "project-id", onInput: (v) => { draft.name = v; apply(); } })), UI.field("Root (base path on the client)", pathBox(draft.root, (v) => { draft.root = v; apply(); })))] }),
         UI.card({ title: "Access rules", subtitle: "Exact files or globs relative to the root. The order of rules does not matter; the Server decides which rule applies (Deny, then Allow, then the built-in protections).", children: [
           UI.el("div", { className: "actions" }, UI.button("Add rule", { variant: "accent", icon: "plus", onClick: () => { draft.rules.push({ path: "", perm: "deny" }); redraw(); } })),
           ruleRows.length ? UI.table(["#", "Path (relative to root)", "Permission", "Actions"], ruleRows) : UI.unavailable("No rules: the capabilities apply to the whole project"),
@@ -173,8 +183,8 @@ async function renderProjects(view) {
     const rootInput = UI.input({ kind: "path", value: p.physical_root, placeholder: "/absolute/path/on/the/client", onInput: (v) => { p.physical_root = v.trim(); change(); } });
     rootInput.dataset.root = "1";
     const root = UI.el("div", { className: "pj-root" }, UI.icon("folder"), rootInput);
-    const granted = grantedOf(p);
-    const policy = UI.el("div", { className: "pj-actions" }, ...(granted.length ? granted.map((label) => UI.pill(label)) : [UI.unavailable("No access")]));
+    const policy = UI.el("div", { className: "pj-actions" }, ...CAPABILITIES.map(([name, label]) => UI.pillToggle(label, p.capabilities[name], (on) => toggleCapability(p, name, on),
+      label + (name === "write" && p.writable_globs ? " (listed paths)" : "") + ": " + p.project_id)));
     return {
       tone: status === "pending" ? "warn" : undefined,
       cells: [who, id, root, policy, access, UI.el("div", { className: "pj-actions" }, UI.iconButton("shield", "Edit access and permissions", () => openAccess(c, p)), UI.iconButton("trash", "Remove this project", () => removeProject(c, p)))],
@@ -216,6 +226,7 @@ async function renderProjects(view) {
     if (!force && holdsUnsaved()) return;
     ui.data = r.json;
     ui.dirty = false;
+    ui.toggled = false;
     for (const c of ui.data.clients) for (const p of c.projects) if (isBroadRoot(p.physical_root)) ui.confirmed.add(rootKey(c, p));
     if (ui.client !== "all" && !ui.data.clients.some((c) => c.client_id === ui.client)) ui.client = "all";
     drawStats(); drawFilter(); drawTable();
