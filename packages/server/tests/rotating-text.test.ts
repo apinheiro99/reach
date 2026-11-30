@@ -140,8 +140,10 @@ test("a single line larger than max_bytes is refused whole: nothing is created, 
 test("one rotation implementation serves both writers; no logging framework or global exists", () => {
   const src = path.join(import.meta.dirname, "..", "src");
   const read = (f: string) => readFileSync(path.join(src, f), "utf8");
-  for (const f of ["logging.ts", "audit.ts"]) assert.ok(!/renameSync|unlinkSync|appendFileSync|readdirSync|node:fs/.test(read(f)), `${f} holds no file mechanics`);
-  assert.equal((read("rotating-text.ts").match(/renameSync\(/g) ?? []).length, 0, "segments are written, never renamed");
+  const shared = path.join(import.meta.dirname, "..", "..", "shared", "src", "logging");
+  const readShared = (f: string) => readFileSync(path.join(shared, f), "utf8");
+  for (const [f, text] of [["logging.ts", readShared("logging.ts")], ["audit.ts", read("audit.ts")]] as const) assert.ok(!/renameSync|unlinkSync|appendFileSync|readdirSync|node:fs/.test(text), `${f} holds no file mechanics`);
+  assert.equal((readShared("rotating-text.ts").match(/renameSync\(/g) ?? []).length, 0, "segments are written, never renamed");
   const all = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts")).map(read).join("\n");
   assert.ok(!/console\.(log|error|warn)|EventEmitter|winston|pino|prom-client|opentelemetry/.test(all), "no console logger, event bus or framework");
   const pkg = readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8");

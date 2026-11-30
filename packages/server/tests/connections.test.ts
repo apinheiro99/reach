@@ -631,10 +631,25 @@ test("policy snapshots carry the live Client timing so a connected Client can fo
   const c = await t.connect();
   await until(() => c.frames.length === 3, "admitted");
   const live = { ...RUNTIME_DEFAULTS, heartbeat_interval_ms: 5_000, stale_ms: 20_000, reconnect_initial_ms: 200 };
-  t.config.applyEdit({ runtime: live, clients: t.config.editableView().clients.map(editableClient) });
+  const client_logging = { level: "DEBUG" as const };
+  t.config.applyEdit({ runtime: live, client_logging, clients: t.config.editableView().clients.map(editableClient) });
   t.registry.syncAllPolicies();
   await until(() => c.frames.length === 4, "second policy snapshot");
+  assert.deepEqual((c.frames[3] as { logging?: unknown }).logging, t.config.clientLoggingSettings());
+  assert.equal(t.config.clientLoggingSettings().level, "DEBUG");
   assert.deepEqual((c.frames[3] as { runtime?: unknown }).runtime, clientRuntimeOf(live));
+  await t.done();
+});
+
+test("forwarded Client log lines are attributed to the authenticated Client, written once and acknowledged", async () => {
+  const written: string[] = [];
+  const t = await setup({ logger: { log: (level, component, message) => void written.push(`${level} ${component} ${message}`) } });
+  const c = await t.connect();
+  await until(() => c.frames.length === 3, "admitted");
+  const line = "2026-01-01T00:00:00.000Z ERROR main startup failed";
+  for (let i = 0; i < 2; i++) c.ws.send(JSON.stringify({ kind: "log_events", lines: [line] }));
+  await until(() => c.frames.filter((f) => f.kind === "log_ack").length === 2, "both acknowledged");
+  assert.deepEqual(written.filter((w) => w.includes("startup failed")), [`ERROR client client_id=laptop ${line}`]);
   await t.done();
 });
 
@@ -956,8 +971,25 @@ test("auto update: only an opted-in, outdated, update-capable Client is asked, a
   await t.done();
 });
 
-test("auto update: one at a time; the next starts only after a durable applied receipt AND a healthy reconnect on the canonical build", async () => {
+const limitAutoUpdates = (t: Awaited<ReturnType<typeof setup>>, auto_update_concurrency: number) =>
+  t.config.applyEdit({ clients: t.config.snapshot().clients, runtime: { ...t.config.runtimeSettings(), auto_update_concurrency } });
+
+test("auto update: Clients update together within the configured bound, one attempt each; a stuck one only holds its own slot", async () => {
   const t = await setup(compatSrv);
+  const first = await t.connect({ extra: { update_capable: true } });
+  const second = await t.connect({ id: "desktop", identity: DESKTOP, extra: { update_capable: true } });
+  await until(() => first.frames.length === 3 && second.frames.length === 3, "admitted");
+  optIn(t, ["laptop", "desktop"]);
+  await until(() => updateFrames(first).length === 1 && updateFrames(second).length === 1, "the default bound starts both while neither has finished");
+  t.registry.syncAllPolicies();
+  await settle();
+  assert.deepEqual([updateFrames(first).length, updateFrames(second).length], [1, 1], "one attempt per Client");
+  await t.done();
+});
+
+test("auto update: bound one: the next starts only after a durable applied receipt AND a healthy reconnect on the canonical build", async () => {
+  const t = await setup(compatSrv);
+  limitAutoUpdates(t, 1);
   const first = await t.connect({ extra: { update_capable: true } });
   const second = await t.connect({ id: "desktop", identity: DESKTOP, extra: { update_capable: true } });
   await until(() => first.frames.length === 3 && second.frames.length === 3, "admitted");
@@ -981,8 +1013,9 @@ test("auto update: one at a time; the next starts only after a durable applied r
   await t.done();
 });
 
-test("auto update: a terminal failure pauses the rollout with no automatic retry, and a manual update is unchanged", async () => {
+test("auto update: a terminal failure frees its slot for the next Client and is never retried; a manual update is unchanged", async () => {
   const t = await setup(compatSrv);
+  limitAutoUpdates(t, 1);
   const first = await t.connect({ extra: { update_capable: true } });
   const second = await t.connect({ id: "desktop", identity: DESKTOP, extra: { update_capable: true } });
   await until(() => first.frames.length === 3 && second.frames.length === 3, "admitted");
@@ -990,11 +1023,11 @@ test("auto update: a terminal failure pauses the rollout with no automatic retry
   await until(() => updateFrames(first).length === 1, "asked");
   updateState(first, updateIdOf(first), { state: "failed", reason: "verification" });
   await until(() => t.registry.status().find((s) => s.client_id === "laptop")?.update?.state === "failed", "failed");
+  await until(() => updateFrames(second).length === 1, "the next Client takes the freed slot");
   t.registry.syncAllPolicies();
   await settle();
-  assert.deepEqual([updateFrames(first).length, updateFrames(second).length], [1, 0], "no retry of the failed Client and no next Client");
-  assert.equal(t.registry.requestUpdate("desktop"), "accepted", "the manual path still works");
-  await until(() => updateFrames(second).length === 1, "manual command");
+  assert.deepEqual([updateFrames(first).length, updateFrames(second).length], [1, 1], "no retry of the failed Client");
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted", "the manual path still works");
   await t.done();
 });
 

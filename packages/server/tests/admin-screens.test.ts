@@ -85,6 +85,18 @@ test("Logs: the endpoint returns the bounded normalized events of the existing f
 
 const stat = (src: string) => [...src.matchAll(/UI\.stat\(\{ icon: "[a-z-]+", value: [^,]+, label: "([^"]+)"/g)].map((m) => m[1]);
 
+test("Logs: a forwarded Client line carries the current display name beside its id; an unknown id stays as it is", async () => {
+  const rt = await start();
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(rt.logs, { recursive: true });
+  await fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [] }] }) });
+  rt.config.setClientDisplayName("laptop", "Office Laptop");
+  writeFileSync(path.join(rt.logs, "reach.log"), "2026-11-20T10:00:00Z INFO client client_id=laptop line\n2026-11-20T09:00:00Z INFO client client_id=retired line\n");
+  const { events } = await rt.get("/admin/api/logs");
+  assert.deepEqual(events.map((e: { source: string; client: string; client_name?: string }) => [e.source, e.client, e.client_name]), [["client", "laptop", "Office Laptop"], ["client", "retired", undefined]]);
+  await rt.close();
+});
+
 test("Projects view: six counters, one search, one Client filter, the six reference columns, boxed path control, autosave and no Save button", () => {
   const src = ui("projects.ts");
   assert.deepEqual(stat(src), ["Projects", "Mapped Clients", "Roots", "Read / Write", "Active", "Pending Review"]);
@@ -93,7 +105,7 @@ test("Projects view: six counters, one search, one Client filter, the six refere
   assert.ok(src.includes('"Client", "Project", "Root Path", "Policy", "Access", "Actions"'));
   assert.ok(/className: "pj-root"/.test(src) && /UI\.icon\("folder"\)/.test(src) && /kind: "path"/.test(src), "the stronger boxed root-path treatment");
   assert.ok(/setTimeout\(save, autosaveDebounceMs\)/.test(src) && /api\("PUT", "\/admin\/api\/config"/.test(src), "autosave with the configured debounce through the config owner");
-  assert.ok(!/Save["']|"Save/.test(src.replace(/Autosaved|Saving…|Not saved|Save changes/g, "")), "no Save button");
+  assert.ok(!/Save["']|"Save/.test(src.replace(/Autosaved|Saving…|Not saved/g, "")), "no Save button");
   assert.ok(!/rotate-key/.test(src), "no project-scoped rotation: Rotate Key stays on the Clients screen");
   assert.ok(!/public_key|has_public_key/.test(src), "the view never touches key material");
   assert.equal(src.match(/every\(load\)/g)?.length, 1);
@@ -119,7 +131,37 @@ test("Logs view: six counters, one search, source and severity filters, an expli
   assert.equal(src.match(/UI\.select\(/g)?.length, 2, "source and severity");
   assert.ok(/UI\.button\("Refresh"/.test(src) && src.match(/every\(load\)/g)?.length === 1 && !/setInterval|setTimeout/.test(src));
   assert.ok(src.includes('"Time", "Source", "Severity", "Event", "Client", "Details"') && !/value: "tunnel"|"Tunnel/i.test(src), "no tunnel source");
+  assert.ok(src.includes('["client", "Client"]') && src.includes("e.client_name"), "Client source filter and name beside the id");
   assert.ok(/api\("GET", "\/admin\/api\/logs"\)/.test(src));
+});
+
+test("Logs view: each source counter equals what its Source filter shows; a client_id alone is not a Client event", async () => {
+  const { LOGS_JS } = await import("../src/admin-ui/logs.ts");
+  const event = (source: string) => ({ time: "2026-11-20T10:00:00Z", source, severity: "info", event: source, client: "laptop", details: "" });
+  const counts = new Map<string, number>();
+  let rows: unknown[];
+  let pickSource: (value: string) => void = () => {};
+  const node = () => ({ replaceChildren: () => {} });
+  const UI = {
+    el: node, icon: node, pill: node, button: node, search: node, toolbar: node, card: node, unavailable: node,
+    select: (options: string[][], ...rest: [string, (v: string) => void]) => { if (options[0]?.[0] === "all" && options[1]?.[0] === "server") pickSource = rest[1]; },
+    stat: (s: { label: string; value: number }) => counts.set(s.label, s.value), stats: node,
+    table: (_head: string[], shown: unknown[]) => { rows = shown; },
+  };
+  UI.card = ((c: unknown) => c) as typeof node;
+  const events = [event("server"), event("server"), event("audit")];
+  const api = async () => ({ ok: true, json: { events, truncated: false } });
+  const render = new Function("UI", "api", "say", "every", `${LOGS_JS}; return renderLogs;`)(UI, api, () => {}, () => {});
+  for (const forwarded of [0, 1]) {
+    if (forwarded) events.push(event("client"));
+    await render(node());
+    for (const [source, label] of [["server", "Server Events"], ["client", "Client Events"], ["audit", "Audit Events"]] as const) {
+      rows = []; // an empty filter result draws no table
+      pickSource(source);
+      assert.equal(counts.get(label), rows.length, label);
+    }
+    assert.equal(counts.get("Client Events"), forwarded);
+  }
 });
 
 test("all six screens are real: no placeholder remains, one poller owner, and the Overview contract names its real endpoints", () => {
@@ -177,24 +219,17 @@ test("access rules: removing the last writable path keeps writing closed; blank 
   assert.deepEqual(policyOf(stored, " scope ", " /scope ", draft), { ...stored, writable_globs: [], deny_globs: ["x"] });
 });
 
-test("Projects drawer: right-side panel with project configuration, access rules, explanation and an explicit Save changes / Cancel draft, and the row action is not a new-project plus", () => {
+test("Projects drawer: right-side panel with project configuration, access rules and explanation, no Save or Cancel, and the row action is not a new-project plus", () => {
   const src = ui("projects.ts");
   const components = ui("components.ts");
   assert.ok(/UI\.drawer\(/.test(src) && /drawer\(\{ icon, title, subtitle, children, footer, onClose \}\)/.test(components), "one drawer primitive in components.ts");
-  for (const text of ["Project configuration", "Access rules", "How it works", "Add rule", "Cancel", "Save changes", "Edit access and permissions", "Access & Permissions", "Configuration (JSON)", "Details"]) assert.ok(src.includes(text), text);
+  for (const text of ["Project configuration", "Access rules", "How it works", "Add rule", "Edit access and permissions", "Access & Permissions", "Configuration (JSON)", "Details"]) assert.ok(src.includes(text), text);
+  assert.ok(!src.includes("Save changes") && !src.includes('"Cancel"') && !src.includes("footer:"), "the drawer has no Save or Cancel control");
   assert.ok(!/iconButton\("plus", "Add a project", \(\) => newProject\(c\)\), UI\.iconButton\("trash"/.test(src), "a project row has no plus that implies a new project");
-  assert.ok(!src.includes("Changes are autosaved") && !/apply\(\)/.test(src), "the drawer no longer autosaves or writes through on edit");
   const drawer = src.slice(src.indexOf("function openAccess"), src.indexOf("const row = "));
-  assert.equal(drawer.match(/\bchange\(\)/g), null, "drawer edits never trigger the global autosave");
-  assert.equal(drawer.match(/\bsave\(\)/g)?.length, 1, "Save changes is the only drawer path that persists");
-  assert.ok(/UI\.button\("Cancel", \{ onClick: close \}\)/.test(drawer) && /onClose: close/.test(drawer) && !/close = [^\n]*(save|p\.)/.test(drawer), "Cancel and close discard the draft with no write");
-  assert.ok(/for \(const k of \["_draft", "writable_globs", "deny_globs", "allow_globs"\]\) delete p\[k\]/.test(src), "saving replaces the canonical fields instead of merging stale ones");
-  const commit = drawer.slice(drawer.indexOf("const commit"), drawer.indexOf("const pathBox"));
-  assert.ok(commit.indexOf("await save()") < commit.indexOf("Object.assign(p, next)") && /if \(!saved\) return;/.test(commit), "the live project changes only after the Server accepted the save, and the drawer stays open otherwise");
-  assert.ok(commit.indexOf("if (!saved) return;") < commit.indexOf("close()"), "the drawer closes only after a successful save");
-  const saveFn = src.slice(src.indexOf("async function save()"), src.indexOf("async function setAccess"));
-  assert.equal(saveFn.match(/return false;/g)?.length, 3, "deferral, refused broad-root confirmation and a failed PUT each report not saved");
-  assert.ok(/return true;/.test(saveFn) && /if \(!candidate\) await load\(true\)/.test(saveFn), "success is reported and a refused drawer save does not reload over the draft's project");
+  assert.equal(drawer.match(/\bsave\(\)/g), null, "the drawer persists only through the shared debounced autosave");
+  assert.ok(/for \(const k of \["writable_globs", "deny_globs", "allow_globs"\]\) delete p\[k\]/.test(src), "an edit replaces the canonical fields instead of merging stale ones");
+  assert.ok(!/UI\.toggle\(|pillToggle|setCapability\(/.test(drawer), "capabilities are controlled only by the Policy pills");
 });
 
 test("Admin serialization: no UI-local root syntax decides membership, so POSIX, drive and UNC roots all reach the Server and a malformed one is refused atomically", async () => {

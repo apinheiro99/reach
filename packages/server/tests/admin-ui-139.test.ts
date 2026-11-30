@@ -46,10 +46,9 @@ test("broad root: POSIX / and Windows drive roots need confirmation, ordinary ro
   for (const root of ["/srv/web", "C:\\work", "\\\\host\\share", "", "relative"]) assert.equal(lib.isBroadRoot(root), false, root);
 });
 
-test("Projects: table edits autosave, the drawer saves only on Save changes, and a broad root is confirmed before the PUT is sent", () => {
+test("Projects: table edits autosave, the drawer autosaves the same way, and a broad root is confirmed before the PUT is sent", () => {
   const src = ui("projects.ts");
-  assert.ok(/Save changes/.test(src) && /"Cancel"/.test(src), "the drawer has explicit Save changes / Cancel");
-  assert.ok(!/apply\(\)/.test(src) && /setTimeout\(save, autosaveDebounceMs\)/.test(src), "drawer edits stay in the draft; table edits keep the shared debounce");
+  assert.ok(!/Save changes/.test(src) && /setTimeout\(save, autosaveDebounceMs\)/.test(src), "one shared debounce for table and drawer edits");
   const save = src.slice(src.indexOf("async function save()"), src.indexOf("async function setAccess"));
   assert.ok(save.indexOf("isBroadRoot") !== -1 && save.indexOf("confirm(") !== -1 && save.indexOf("confirm(") < save.indexOf('api("PUT"'), "the confirmation precedes the request");
   assert.ok(/await load\(true\)/.test(save), "cancelling the confirmation reloads the Server state and sends nothing");

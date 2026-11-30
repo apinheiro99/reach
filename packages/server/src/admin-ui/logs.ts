@@ -6,12 +6,14 @@ export const LOGS_CSS = `
 .lg-source{display:flex;align-items:center;gap:var(--sp-2);white-space:nowrap}
 .lg-source .icon{width:1.1rem;height:1.1rem;color:var(--c-accent)}
 .lg-details{color:var(--c-muted)}
+.lg-client-id{display:block;color:var(--c-muted)}
 .lg-empty{padding:var(--sp-5);text-align:center}
 `;
 
 export const LOGS_JS = `
 const SEVERITY_PILL = { success: ["Success", "ok", "check"], info: ["Info", "accent", "info"], warning: ["Warning", "warn", "alert"], error: ["Error", "bad", "ban"] };
-const SOURCES = [["all", "All Sources"], ["server", "Server"], ["audit", "Audit"]];
+const SOURCES = [["all", "All Sources"], ["server", "Server"], ["client", "Client"], ["audit", "Audit"]];
+const SOURCE_BADGE = { server: ["server", "Server"], client: ["users", "Client"], audit: ["shield", "Audit"] };
 const SEVERITIES = [["all", "All Severities"], ["success", "Success"], ["info", "Info"], ["warning", "Warning"], ["error", "Error"]];
 
 async function renderLogs(view) {
@@ -26,13 +28,17 @@ async function renderLogs(view) {
     refresh), tableHost);
 
   const matches = (e) => (ui.source === "all" || e.source === ui.source) && (ui.severity === "all" || e.severity === ui.severity)
-    && (!ui.search || [e.event, e.client, e.project, e.details].some((v) => (v || "").toLowerCase().includes(ui.search)));
+    && (!ui.search || [e.event, e.client_name, e.client, e.project, e.details].some((v) => (v || "").toLowerCase().includes(ui.search)));
 
   const row = (e) => {
     const [label, tone, icon] = SEVERITY_PILL[e.severity];
+    const [sourceIcon, sourceLabel] = SOURCE_BADGE[e.source];
+    const client = e.client_name
+      ? UI.el("span", {}, e.client_name, UI.el("span", { className: "lg-client-id", textContent: e.client }))
+      : e.client || "—";
     return [UI.el("span", { className: "lg-time", textContent: new Date(e.time).toLocaleString([], { hour12: false }) }),
-      UI.el("span", { className: "lg-source" }, UI.icon(e.source === "audit" ? "shield" : "server"), e.source === "audit" ? "Audit" : "Server"),
-      UI.pill(label, tone, icon), e.event, e.client || "—", UI.el("span", { className: "lg-details", textContent: e.details })];
+      UI.el("span", { className: "lg-source" }, UI.icon(sourceIcon), sourceLabel),
+      UI.pill(label, tone, icon), e.event, client, UI.el("span", { className: "lg-details", textContent: e.details })];
   };
 
   function draw() {
@@ -43,7 +49,7 @@ async function renderLogs(view) {
       UI.stat({ icon: "layers", value: all.length, label: "Total Events" }),
       UI.stat({ icon: "alert", value: n((e) => e.severity === "warning"), label: "Warnings", tone: "warn" }),
       UI.stat({ icon: "ban", value: n((e) => e.severity === "error"), label: "Errors", tone: "bad" }),
-      UI.stat({ icon: "users", value: n((e) => e.client), label: "Client Events" }),
+      UI.stat({ icon: "users", value: n((e) => e.source === "client"), label: "Client Events" }),
       UI.stat({ icon: "server", value: n((e) => e.source === "server"), label: "Server Events" }),
       UI.stat({ icon: "shield", value: n((e) => e.source === "audit"), label: "Audit Events" })]));
     const shown = all.filter(matches);

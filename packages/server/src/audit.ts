@@ -1,8 +1,8 @@
 // The audit trail: one compact line per security- or configuration-relevant action, separate from the operational log (and never filtered by its level) and
 // written through its own RotatingTextWriter. It records who did what, where, when and with what result; never a
 // credential (every value is redacted before it is written), digest, request payload, file content or configuration body.
-import { redact } from "./redact.ts";
-import { oneLine, type RotatingTextWriter } from "./rotating-text.ts";
+import { redact } from "@reach-mcp/shared/logging";
+import { oneLine, type RotatingTextWriter } from "@reach-mcp/shared/logging";
 
 export type AuditEvent = {
   /** Who acted: `chatgpt`, `admin` or `ai`. */
