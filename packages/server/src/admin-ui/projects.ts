@@ -106,6 +106,8 @@ async function renderProjects(view) {
   }
 
   const newProject = (c) => { c.projects.push({ ...newPolicy(), _draft: true }); drawTable(); };
+  // A draft was never stored, so removing it sends nothing.
+  const removeProject = (c, p) => { c.projects.splice(c.projects.indexOf(p), 1); drawTable(); if (!p._draft) change(); };
   const host = UI.el("div", {});
   document.body.append(host);
 
@@ -207,11 +209,16 @@ async function renderProjects(view) {
     clientFilter.replaceChildren(UI.select([["all", "All clients"], ...ui.data.clients.map((c) => [c.client_id, c.display_name || c.client_id])], ui.client, (v) => { ui.client = v; drawTable(); }));
   }
 
+  // A refresh never replaces unsaved work: a pending edit, a draft not yet stored, or a field being typed in.
+  const holdsUnsaved = () => ui.dirty || tableHost.contains(document.activeElement) || Boolean(ui.data && ui.data.clients.some((c) => c.projects.some((p) => p._draft)));
+
   async function load(force) {
     proposals.refresh();
-    if (!force && (ui.dirty || tableHost.contains(document.activeElement))) return;
+    if (!force && holdsUnsaved()) return;
     const r = await api("GET", "/admin/api/config");
     if (!r.ok) { say("error", "The Server did not answer"); return; }
+    // Checked again: a draft or an edit may have started while the request was in flight.
+    if (!force && holdsUnsaved()) return;
     ui.data = r.json;
     ui.dirty = false;
     for (const c of ui.data.clients) for (const p of c.projects) if (isBroadRoot(p.physical_root)) ui.confirmed.add(rootKey(c, p));
