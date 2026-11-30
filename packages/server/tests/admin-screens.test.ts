@@ -135,6 +135,35 @@ test("Logs view: six counters, one search, source and severity filters, an expli
   assert.ok(/api\("GET", "\/admin\/api\/logs"\)/.test(src));
 });
 
+test("Logs view: each source counter equals what its Source filter shows; a client_id alone is not a Client event", async () => {
+  const { LOGS_JS } = await import("../src/admin-ui/logs.ts");
+  const event = (source: string) => ({ time: "2026-11-20T10:00:00Z", source, severity: "info", event: source, client: "laptop", details: "" });
+  const counts = new Map<string, number>();
+  let rows: unknown[];
+  let pickSource: (value: string) => void = () => {};
+  const node = () => ({ replaceChildren: () => {} });
+  const UI = {
+    el: node, icon: node, pill: node, button: node, search: node, toolbar: node, card: node, unavailable: node,
+    select: (options: string[][], ...rest: [string, (v: string) => void]) => { if (options[0]?.[0] === "all" && options[1]?.[0] === "server") pickSource = rest[1]; },
+    stat: (s: { label: string; value: number }) => counts.set(s.label, s.value), stats: node,
+    table: (_head: string[], shown: unknown[]) => { rows = shown; },
+  };
+  UI.card = ((c: unknown) => c) as typeof node;
+  const events = [event("server"), event("server"), event("audit")];
+  const api = async () => ({ ok: true, json: { events, truncated: false } });
+  const render = new Function("UI", "api", "say", "every", `${LOGS_JS}; return renderLogs;`)(UI, api, () => {}, () => {});
+  for (const forwarded of [0, 1]) {
+    if (forwarded) events.push(event("client"));
+    await render(node());
+    for (const [source, label] of [["server", "Server Events"], ["client", "Client Events"], ["audit", "Audit Events"]] as const) {
+      rows = []; // an empty filter result draws no table
+      pickSource(source);
+      assert.equal(counts.get(label), rows.length, label);
+    }
+    assert.equal(counts.get("Client Events"), forwarded);
+  }
+});
+
 test("all six screens are real: no placeholder remains, one poller owner, and the Overview contract names its real endpoints", () => {
   const page = readFileSync(path.join(UI_DIR, "..", "admin-page.ts"), "utf8");
   assert.ok(!/built in a later task/.test(page), "no placeholder screen is left");

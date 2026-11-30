@@ -49,7 +49,7 @@ async function renderLogs(view) {
       UI.stat({ icon: "layers", value: all.length, label: "Total Events" }),
       UI.stat({ icon: "alert", value: n((e) => e.severity === "warning"), label: "Warnings", tone: "warn" }),
       UI.stat({ icon: "ban", value: n((e) => e.severity === "error"), label: "Errors", tone: "bad" }),
-      UI.stat({ icon: "users", value: n((e) => e.client), label: "Client Events" }),
+      UI.stat({ icon: "users", value: n((e) => e.source === "client"), label: "Client Events" }),
       UI.stat({ icon: "server", value: n((e) => e.source === "server"), label: "Server Events" }),
       UI.stat({ icon: "shield", value: n((e) => e.source === "audit"), label: "Audit Events" })]));
     const shown = all.filter(matches);
