@@ -71,6 +71,16 @@ test("approve: activates through the config owner, syncs policies exactly once, 
   await rt.close();
 });
 
+test("approve: a proposal that omits auto_update neither reviews nor changes it", async () => {
+  const rt = await startRuntime();
+  rt.config.setClientAutoUpdate("laptop", true);
+  const id = (rt.proposals.propose(edit(rt)) as { proposal_id: string }).proposal_id;
+  assert.deepEqual(rt.proposals.pending()?.diff.map((d) => d.path), ["clients[laptop].projects[api].capabilities"]);
+  assert.deepEqual(rt.proposals.approve(id), { status: "approved", remaining: 0 });
+  assert.equal(rt.config.editableView().clients[0]?.auto_update, true);
+  await rt.close();
+});
+
 test("approve: a proposal made stale by a human edit is refused, stays pending and changes nothing", async () => {
   const rt = await startRuntime();
   const id = (rt.proposals.propose(edit(rt)) as { proposal_id: string }).proposal_id;

@@ -45,7 +45,7 @@ const ClientEntry = z.strictObject({
   next_public_key: PublicKey.optional(),
   /** The non-secret Machine UUID of this Client's OS machine, bound once by an authenticated Client. Server-owned: correlation only, never edited by a human and never authentication. */
   machine_uuid: MachineUuid.optional(),
-  /** Per-Client opt-in: ON lets the Server trigger the one canonical update automatically; OFF (the default, also for configs written before this field) is manual only. */
+  /** Per-Client opt-in: ON lets the Server trigger the one canonical update automatically; OFF is manual only. A new registration is ON; a stored record without the field (written before it existed) is OFF. */
   auto_update: z.boolean().default(false),
   projects: z.array(ProjectPolicyInput).max(POLICY_SYNC_MAX_PROJECTS),
 });
@@ -102,7 +102,10 @@ const AdminEdit = z.strictObject({
   logging: LoggingEdit.optional(),
   client_logging: LoggingEdit.optional(),
   runtime: RuntimeSettings.optional(),
-  clients: z.array(ClientEntry.omit({ public_key: true, next_public_key: true, pending: true, machine_uuid: true })).max(500),
+  clients: z.array(ClientEntry.omit({ public_key: true, next_public_key: true, pending: true, machine_uuid: true }).extend({
+    /** Omitted = keep the stored value: an edit never carries the persisted default. */
+    auto_update: z.boolean().optional(),
+  })).max(500),
 });
 /** The shape of editableView(): Clients with their policies and an enrollment flag, never the key. Strict, for readers of stored copies. */
 export const EditableView = z.strictObject({
@@ -220,7 +223,7 @@ export class ServerConfigStore {
     if (active.clients.some((c) => c.client_id === clientId)) throw new ConfigError(["client_id: already registered"]);
     if (machineUuid && active.clients.some((c) => c.machine_uuid === machineUuid)) throw new ConfigError(["machine_uuid: already registered"]);
     const name = displayName && uniqueDisplayName(displayName, active.clients.map((c) => c.display_name));
-    this.activateCandidate({ ...active, clients: [...active.clients, { client_id: clientId, ...(name ? { display_name: name } : {}), enabled: false, pending: true, public_key: publicKey, ...(machineUuid ? { machine_uuid: machineUuid } : {}), projects: [] }] });
+    this.activateCandidate({ ...active, clients: [...active.clients, { client_id: clientId, ...(name ? { display_name: name } : {}), enabled: false, pending: true, auto_update: true, public_key: publicKey, ...(machineUuid ? { machine_uuid: machineUuid } : {}), projects: [] }] });
   }
 
   /** The human decision to authorize (true) or refuse (false) a registered Client; its identity, key and projects are kept either way. */
@@ -315,7 +318,8 @@ export class ServerConfigStore {
   #editCandidate(clients: ProposedEdit["clients"], mcp_bearer_sha256: string, logs: { logging?: LoggingSettings | undefined; client_logging?: LoggingSettings | undefined } | undefined, runtime: RuntimeSettings | undefined) {
     const keys = new Map((this.#active?.clients ?? []).map((c) => [c.client_id, { public_key: c.public_key, next_public_key: c.next_public_key, machine_uuid: c.machine_uuid }]));
     const pending = new Set((this.#active?.clients ?? []).filter((c) => c.pending).map((c) => c.client_id));
-    return { mcp_bearer_sha256, logging: logs?.logging, client_logging: logs?.client_logging, runtime, clients: clients.map((c) => ({ ...c, ...keys.get(c.client_id), ...(pending.has(c.client_id) && !c.enabled ? { pending: true } : {}) })) };
+    const autoUpdate = new Map((this.#active?.clients ?? []).map((c) => [c.client_id, c.auto_update]));
+    return { mcp_bearer_sha256, logging: logs?.logging, client_logging: logs?.client_logging, runtime, clients: clients.map((c) => ({ ...c, auto_update: c.auto_update ?? autoUpdate.get(c.client_id), ...keys.get(c.client_id), ...(pending.has(c.client_id) && !c.enabled ? { pending: true } : {}) })) };
   }
 
   #changeClient(clientId: string, change: (client: ServerConfig["clients"][number]) => ServerConfig["clients"][number]): void {
