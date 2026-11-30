@@ -85,6 +85,18 @@ test("Logs: the endpoint returns the bounded normalized events of the existing f
 
 const stat = (src: string) => [...src.matchAll(/UI\.stat\(\{ icon: "[a-z-]+", value: [^,]+, label: "([^"]+)"/g)].map((m) => m[1]);
 
+test("Logs: a forwarded Client line carries the current display name beside its id; an unknown id stays as it is", async () => {
+  const rt = await start();
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(rt.logs, { recursive: true });
+  await fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [] }] }) });
+  rt.config.setClientDisplayName("laptop", "Office Laptop");
+  writeFileSync(path.join(rt.logs, "reach.log"), "2026-11-20T10:00:00Z INFO client client_id=laptop line\n2026-11-20T09:00:00Z INFO client client_id=retired line\n");
+  const { events } = await rt.get("/admin/api/logs");
+  assert.deepEqual(events.map((e: { source: string; client: string; client_name?: string }) => [e.source, e.client, e.client_name]), [["client", "laptop", "Office Laptop"], ["client", "retired", undefined]]);
+  await rt.close();
+});
+
 test("Projects view: six counters, one search, one Client filter, the six reference columns, boxed path control, autosave and no Save button", () => {
   const src = ui("projects.ts");
   assert.deepEqual(stat(src), ["Projects", "Mapped Clients", "Roots", "Read / Write", "Active", "Pending Review"]);
@@ -119,6 +131,7 @@ test("Logs view: six counters, one search, source and severity filters, an expli
   assert.equal(src.match(/UI\.select\(/g)?.length, 2, "source and severity");
   assert.ok(/UI\.button\("Refresh"/.test(src) && src.match(/every\(load\)/g)?.length === 1 && !/setInterval|setTimeout/.test(src));
   assert.ok(src.includes('"Time", "Source", "Severity", "Event", "Client", "Details"') && !/value: "tunnel"|"Tunnel/i.test(src), "no tunnel source");
+  assert.ok(src.includes('["client", "Client"]') && src.includes("e.client_name"), "Client source filter and name beside the id");
   assert.ok(/api\("GET", "\/admin\/api\/logs"\)/.test(src));
 });
 
