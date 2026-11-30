@@ -79,6 +79,7 @@ Every mutable runtime value has ONE owner: the `runtime` section of the Server c
 | `reconnect_max_ms` | 60000 ms | 1000..3600000 | yes | longest reconnect delay; read at every retry, pushed to connected Clients |
 | `reconnect_jitter` | 0.2  | 0..1 | yes | fraction a reconnect delay may shrink or grow; read at every retry |
 | `admin_autosave_debounce_ms` | 500 ms | 100..10000 | yes | Admin UI autosave delay; read by the UI from /admin/api/state |
+| `auto_update_concurrency` | 2 Clients | 1..20 | yes | Clients Auto Update may update at the same time |
 | `exec_default_timeout_ms` | 120000 ms | 1000..300000 | yes | command deadline when an `exec_run` call names none; the max also bounds a call's `timeout_ms` |
 | `exec_output_bytes` | 200000 bytes | 4096..1000000 | yes | bytes kept of each of a command's stdout and stderr |
 

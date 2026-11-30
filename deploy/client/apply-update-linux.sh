@@ -1,9 +1,10 @@
 #!/bin/sh
 # The privileged half of an operator-triggered REACH Client update on Linux. Started by systemd as root (reach-mcp-client-update.service)
 # when the unprivileged Client has staged a verified archive and created the marker. This script holds no install logic of its own: it
-# reruns the public installer (install.sh, the one owner of manifest selection, verification, the swap, the unit and the restart) on the
-# staged archive. The staged file is written by the Client's account, so it is trusted for nothing: the installer checks its size and
-# SHA-256 against the Server's manifest before anything changes, and a failure leaves the current install and its bootstrap untouched.
+# runs the public installer carried by the NEW release (install.sh, the one owner of the swap, the unit and everything the release needs)
+# on that archive, never the installed old one. The staged file is written by the Client's account, so it is trusted for nothing: it is
+# copied to a private directory and its SHA-256 must be listed in the Server's manifest before anything from it runs; the installer
+# checks it again, and a failure leaves the current install and its bootstrap untouched.
 # It is also the ONLY author of the terminal result (update/apply-result.json): the Client's apply-request.json is copied verbatim and closed with
 # the outcome, so the Windows wrapper produces the same bytes. The request is correlation only, never an authority over the installer.
 set -eu
@@ -65,9 +66,16 @@ origin="$(sed -n 's/^REACH_SERVER_ORIGIN=//p' "$control")"
 trust_key="$(sed -n 's/^REACH_SERVER_TRUST_KEY=//p' "$control")"
 case "$origin" in http://?*) ;; *) fail "the privileged update control has no Server origin" ;; esac
 printf '%s\n' "$trust_key" | grep -Eqx '[A-Za-z0-9_-]{43}' || fail "the privileged update control has no Server trust key"
-trap 'rm -f "$staged"' EXIT
+work="$(mktemp -d)" || fail "no private work directory"
+trap 'rm -rf "$staged" "$work"' EXIT
+archive="$work/client.tgz"
+cp "$staged" "$archive" || fail "the staged archive could not be copied"
+curl -g --fail --silent --show-error --proto '=http' --max-redirs 0 --max-time 60 -o "$work/manifest.json" "$origin/release/manifest" || fail "the release manifest could not be downloaded"
+sha="$(sha256sum "$archive" | cut -d ' ' -f 1)"
+grep -Eq "\"sha256\"[[:space:]]*:[[:space:]]*\"$sha\"" "$work/manifest.json" || fail "the staged archive is not an artifact of the Server's release"
+tar -xzf "$archive" -C "$work" --no-same-owner reach-client/deploy/install.sh || fail "the archive has no reach-client/deploy/install.sh"
 code=0
-REACH_NO_START=1 REACH_SERVER_TRUST_KEY="$trust_key" sh "$install_dir/deploy/install.sh" --server-origin "$origin" --control-dir "$(dirname "$control")" --state-dir "$state_dir" --install-dir "$install_dir" --unit-dir "$unit_dir" --staged "$staged" || code=$?
+REACH_NO_START=1 REACH_SERVER_TRUST_KEY="$trust_key" sh "$work/reach-client/deploy/install.sh" --server-origin "$origin" --control-dir "$(dirname "$control")" --state-dir "$state_dir" --install-dir "$install_dir" --unit-dir "$unit_dir" --staged "$archive" || code=$?
 [ "$code" -eq 0 ] || fail "the installer failed; the current install was left in place" "$code"
 write_result applied ""
 # `applied` means the verified swap is committed and the start was requested; if the start itself is refused the attempt is `failed`, still before any new Client could connect.

@@ -3,7 +3,7 @@
 // carry their own copy of a default. `RUNTIME_KNOBS` is also what the hardcode guard (tests/runtime-guard) checks the sources against.
 import { z } from "zod";
 
-type Knob = { default: number; min: number; max: number; unit: "ms" | "ratio" | "bytes"; restart_required: boolean; applies: string; guard: RegExp };
+type Knob = { default: number; min: number; max: number; unit: "ms" | "ratio" | "bytes" | "clients"; restart_required: boolean; applies: string; guard: RegExp };
 
 /** Every runtime knob. `restart_required` is true only for a value that cannot change in a running process (none today). */
 export const RUNTIME_KNOBS = {
@@ -15,6 +15,7 @@ export const RUNTIME_KNOBS = {
   reconnect_max_ms: { default: 60_000, min: 1_000, max: 3_600_000, unit: "ms", restart_required: false, applies: "longest reconnect delay; read at every retry, pushed to connected Clients", guard: /backoff|reconnect|maxMs/i },
   reconnect_jitter: { default: 0.2, min: 0, max: 1, unit: "ratio", restart_required: false, applies: "fraction a reconnect delay may shrink or grow; read at every retry", guard: /backoff|reconnect|jitter/i },
   admin_autosave_debounce_ms: { default: 500, min: 100, max: 10_000, unit: "ms", restart_required: false, applies: "Admin UI autosave delay; read by the UI from /admin/api/state", guard: /debounce|autosave|setTimeout/i },
+  auto_update_concurrency: { default: 2, min: 1, max: 20, unit: "clients", restart_required: false, applies: "Clients Auto Update may update at the same time; read at every trigger", guard: /concurrency/i },
   exec_default_timeout_ms: { default: 120_000, min: 1_000, max: 300_000, unit: "ms", restart_required: false, applies: "command deadline when an exec_run call names none; its max also bounds a call's timeout_ms; pushed to connected Clients", guard: /exec.?(default.?)?timeout|command.?timeout/i },
   exec_output_bytes: { default: 200_000, min: 4_096, max: 1_000_000, unit: "bytes", restart_required: false, applies: "bytes kept of each of an exec_run command's stdout and stderr; pushed to connected Clients", guard: /exec.?output|output.?bytes/i },
 } as const satisfies Record<string, Knob>;
@@ -36,6 +37,7 @@ export const RuntimeSettings = z
     reconnect_max_ms: field("reconnect_max_ms"),
     reconnect_jitter: field("reconnect_jitter"),
     admin_autosave_debounce_ms: field("admin_autosave_debounce_ms"),
+    auto_update_concurrency: field("auto_update_concurrency"),
     exec_default_timeout_ms: field("exec_default_timeout_ms"),
     exec_output_bytes: field("exec_output_bytes"),
   })
