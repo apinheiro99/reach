@@ -693,8 +693,26 @@ test("the evidence carries the digest of the release manifest: one artifact depl
   const b = world();
   const staging = await deploy(opts(a, release, stateDir(), { serverOnly: true, tunnelBinary: undefined, tunnelDir: undefined }), a.deps);
   const production = await deploy(opts(b, release, stateDir()), b.deps);
-  assert.match(staging.evidence.release_sha256, /^[0-9a-f]{64}$/);
-  assert.equal(production.evidence.release_sha256, staging.evidence.release_sha256);
+  assert.match(staging.evidence.candidate.release_sha256, /^[0-9a-f]{64}$/);
+  assert.equal(production.evidence.candidate.release_sha256, staging.evidence.candidate.release_sha256);
   const c = world();
-  assert.notEqual((await deploy(opts(c, make("d2").dir, stateDir()), c.deps)).evidence.release_sha256, staging.evidence.release_sha256);
+  assert.notEqual((await deploy(opts(c, make("d2").dir, stateDir()), c.deps)).evidence.candidate.release_sha256, staging.evidence.candidate.release_sha256);
+});
+
+test("rollback needs no release, rebuilds nothing, names the exact previous artifact by digest and keeps the order mark", async () => {
+  const w = world();
+  const state = stateDir();
+  const first = await deploy(opts(w, make("r1").dir, state, { order: 20 }), w.deps);
+  await deploy(opts(w, make("r2").dir, state, { order: 21 }), w.deps);
+  const builds = w.log.length;
+  const back = await rollback(opts(w, "", state), w.deps);
+  assert.equal(back.exit, 0);
+  assert.equal(back.evidence.to.build_id, "r1");
+  assert.equal(back.evidence.to.release_sha256, first.evidence.candidate.release_sha256, "the evidence names the previous artifact, not a rebuilt one");
+  assert.equal(back.evidence.from.build_id, "r2");
+  assert.equal(w.log.length, builds + 1, "one compose apply of the recorded image, no other action");
+  assert.equal(w.log.at(-1)!.image, "reach-server:r1");
+  const after = status({ state });
+  assert.deepEqual([after.current.build_id, after.previous.build_id, after.deployment_order], ["r1", "r2", 21], "the high-water mark is untouched");
+  assert.ok(!JSON.stringify(back.evidence).includes(PRIVATE) && !JSON.stringify(back.evidence).includes(ADMIN_ALLOW), "evidence carries identities and results only, no private path or policy");
 });

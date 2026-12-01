@@ -65,7 +65,8 @@ export type Options = {
   /** Monotonic pipeline sequence of the candidate. */
   order?: number;
 };
-type DeploymentRecord = { build_id: string; repository_commit: string; image: string; private_path: string | null; deployed_at: string | null };
+/** `release_sha256` (digest of the release manifest) is recorded on every deploy so a rollback and the evidence can name the exact artifact; a record written before it existed simply lacks it. */
+type DeploymentRecord = { build_id: string; repository_commit: string; image: string; private_path: string | null; deployed_at: string | null; release_sha256?: string };
 type State = { schema_version: number; current: DeploymentRecord | null; previous: DeploymentRecord | null; deployment_order?: number; legacy?: { config?: string; proposal?: string } | null };
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== "";
@@ -377,7 +378,7 @@ async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{
   return { ok: checks.every((c) => c.ok), checks };
 }
 
-const brief = (d: DeploymentRecord | null) => (d === null ? null : { build_id: d.build_id, repository_commit: d.repository_commit, image: d.image });
+const brief = (d: DeploymentRecord | null) => (d === null ? null : { build_id: d.build_id, repository_commit: d.repository_commit, image: d.image, ...(d.release_sha256 === undefined ? {} : { release_sha256: d.release_sha256 }) });
 
 async function restore(deps: Deps, opts: Options, d: DeploymentRecord) {
   try {
@@ -402,14 +403,14 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     if (problems.length > 0) throw new Error(`release is not verified, nothing is deployed:\n${problems.join("\n")}`);
     const { release } = JSON.parse(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME), "utf8"));
     const image = `${opts.imageRepo}:${release.build_id}`;
-    const candidate: DeploymentRecord = { build_id: release.build_id, repository_commit: release.repository_commit, image, private_path: opts.privatePath as string, deployed_at: null };
+    // The same release directory has the same manifest bytes in every environment: this digest in the STAGING and PRODUCTION evidence proves one artifact was promoted, never rebuilt.
+    const release_sha256 = createHash("sha256").update(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME))).digest("hex");
+    const candidate: DeploymentRecord = { build_id: release.build_id, repository_commit: release.repository_commit, image, private_path: opts.privatePath as string, deployed_at: null, release_sha256 };
     const state = readState(opts.state);
     const previousGood = state.current;
     assertNewer(opts, state);
     prepareRoot(deps, opts, state);
-    // The same release directory has the same manifest bytes in every environment: this digest in the STAGING and PRODUCTION evidence proves one artifact was promoted, never rebuilt.
-    const release_sha256 = createHash("sha256").update(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME))).digest("hex");
-    const report = { command: "deploy", started_at, candidate: brief(candidate), release_sha256, previous_known_good: brief(previousGood) };
+    const report = { command: "deploy", started_at, candidate: brief(candidate), previous_known_good: brief(previousGood) };
     let outcome: { ok: boolean; checks: Check[] };
     try {
       if (!opts.serverOnly) assertInputFiles(opts);
