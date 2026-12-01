@@ -73,8 +73,16 @@ What a push runs depends on the branch:
 | Branch | Stages |
 |---|---|
 | Task (and any other non-delivery branch) | validate, tag |
-| Sprint (receives each completed Story) | validate, tag, release, deploy |
-| default (receives each completed Sprint) | validate, tag, release, publish, deploy |
+| Sprint (receives each completed Story) | validate, tag, release, deploy (staging and production) |
+| default (receives each completed Sprint) | validate, tag, release, publish, deploy (staging and production) |
+
+### Orchestration
+
+Deploy and rollback jobs run on the ordinary `reach` runner, which is only a transport: `scripts/git-ci/remote-deploy.ts` copies the pipeline's release and the controller to a temporary directory of the target host over SSH, runs `deploy.ts` there, returns its evidence and removes that directory. State, private root and tunnel inputs never leave the target. A target host needs Node >=24, Docker and an account allowed to use it.
+
+The job's GitLab environment (`staging` or `production`) selects the environment-scoped variables `REACH_DEPLOY_HOST`, `REACH_DEPLOY_USER`, `REACH_DEPLOY_ROOT`, `REACH_DEPLOY_SSH_KEY_B64` (masked, one key per environment) and `REACH_DEPLOY_KNOWN_HOSTS` (file with the pinned host key), plus `REACH_PRIVATE_PATH`, `REACH_ADMIN_BIND` and `REACH_ADMIN_ALLOW_FROM`. Host keys are verified, never learned from the network. `<root>/state` holds the deployment state; production also reads `<root>/bin/tunnel-client` and `<root>/tunnel`.
+
+Ordering: `reach-staging` and `reach-production` are independent GitLab resource groups, and rollback shares the production one. Because a lock does not order pipelines, the job passes `--order $CI_PIPELINE_IID` and the controller refuses, before changing anything, a deploy that is not newer than the highest order already promoted on that host. A rollback keeps that mark.
 
 Rollback remains explicit. The existing deployment controller remains the single deployment transaction owner.
 

@@ -9,6 +9,8 @@
 // State (<state>/state.json) keeps two known-good deployments, `current` and `previous`, each: build_id, repository_commit, image,
 // private_path (a path only, never contents), deployed_at. A candidate becomes `current` only after the Server answers healthy,
 // reports exactly the candidate's build id and commit, and the smoke checks pass; the switch is one atomic rename.
+// --order <n> (the pipeline sequence) keeps `deployment_order`, the highest order ever promoted: a deploy that is not newer is refused before
+// anything changes. Rollback is explicit, takes no order and keeps the mark, so the pipeline it undid cannot come back by itself.
 import { execFileSync } from "node:child_process";
 import { accessSync, chownSync, closeSync, constants, copyFileSync, existsSync, fchmodSync, fchownSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -57,11 +59,14 @@ export type Options = {
   privatePath?: string;
   containerUid?: number;
   deployerGid?: number;
+  /** Monotonic pipeline sequence of the candidate. */
+  order?: number;
 };
 type DeploymentRecord = { build_id: string; repository_commit: string; image: string; private_path: string | null; deployed_at: string | null };
-type State = { schema_version: number; current: DeploymentRecord | null; previous: DeploymentRecord | null; legacy?: { config?: string; proposal?: string } | null };
+type State = { schema_version: number; current: DeploymentRecord | null; previous: DeploymentRecord | null; deployment_order?: number; legacy?: { config?: string; proposal?: string } | null };
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+const isOrder = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 
 /** Problems of one persisted deployment record (empty = valid). */
 const recordProblems = (name: string, r: Untrusted): string[] =>
@@ -108,7 +113,7 @@ const readState = (dir: string): State => {
   const problems =
     state === null || typeof state !== "object"
       ? ["the state must be an object"]
-      : [...(state.schema_version === STATE_SCHEMA ? [] : [`unsupported schema_version ${JSON.stringify(state.schema_version)}`]), ...recordProblems("current", state.current), ...recordProblems("previous", state.previous)];
+      : [...(state.schema_version === STATE_SCHEMA ? [] : [`unsupported schema_version ${JSON.stringify(state.schema_version)}`]), ...recordProblems("current", state.current), ...recordProblems("previous", state.previous), ...(state.deployment_order === undefined || isOrder(state.deployment_order) ? [] : ["deployment_order must be a positive integer"])];
   if (problems.length > 0) throw new Error(`deployment state ${file} is invalid: refusing to continue\n${problems.join("\n")}`);
   return state;
 };
@@ -242,6 +247,12 @@ function migrateLegacyData(deps: Deps, opts: Options, legacy: NonNullable<State[
   }
 }
 
+/** A candidate must be newer than every deployment ever promoted here; once a host records an order, an unordered deploy is refused too. */
+function assertNewer(opts: Options, state: State) {
+  const mark = state.deployment_order;
+  if (mark !== undefined && (opts.order === undefined || opts.order <= mark)) throw new Error(`deployment order ${opts.order ?? "(none)"} is not newer than ${mark}, already deployed here: refusing a stale deployment, nothing was changed`);
+}
+
 /** Everything that must hold before Docker is touched: the root exists with the right owner and, on the first run after the layout change, carries the old data. */
 function prepareRoot(deps: Deps, opts: Options, state: State) {
   assertSamePrivateRoot(opts, state.current);
@@ -365,6 +376,7 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     const candidate: DeploymentRecord = { build_id: release.build_id, repository_commit: release.repository_commit, image, private_path: opts.privatePath as string, deployed_at: null };
     const state = readState(opts.state);
     const previousGood = state.current;
+    assertNewer(opts, state);
     prepareRoot(deps, opts, state);
     const report = { command: "deploy", started_at, candidate: brief(candidate), previous_known_good: brief(previousGood) };
     let outcome: { ok: boolean; checks: Check[] };
@@ -378,7 +390,7 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     }
     if (outcome.ok) {
       candidate.deployed_at = deps.now();
-      writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: candidate, previous: previousGood });
+      writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: candidate, previous: previousGood, deployment_order: opts.order ?? state.deployment_order });
       return { exit: 0, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "promoted", checks: outcome.checks }) };
     }
     const rollback = previousGood === null ? "no-previous-known-good" : await restore(deps, opts, previousGood);
@@ -397,7 +409,7 @@ export async function rollback(opts: Options, deps: Deps = defaultDeps()) {
     const report = { command: "rollback", started_at, from: brief(state.current), to: brief(target) };
     const result = await restore(deps, opts, target);
     if (result !== "restored") return { exit: 1, evidence: finish(opts.state, opts.evidence, deps, { ...report, result }) };
-    writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: { ...target, private_path: opts.privatePath, deployed_at: deps.now() }, previous: state.current });
+    writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: { ...target, private_path: opts.privatePath, deployed_at: deps.now() }, previous: state.current, deployment_order: state.deployment_order });
     return { exit: 0, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "restored" }) };
   });
 }
@@ -438,7 +450,12 @@ export function parseArgs(argv: string[]): Options {
     for (const name of ["admin-bind", "admin-allow-from", "private-path"]) if (need(name) === "") throw new Error(`--${name} must not be empty`);
     return { adminBind: flags["admin-bind"], adminAllowFrom: flags["admin-allow-from"], privatePath: path.resolve(flags["private-path"] as string) };
   };
-  if (command === "deploy") return { command, ...opts, release: path.resolve(need("release")), ...tunnel(), ...policy() };
+  const order = () => {
+    if (flags.order === undefined) return {};
+    if (!/^[1-9][0-9]*$/.test(flags.order)) throw new Error("--order must be a positive integer");
+    return { order: Number(flags.order) };
+  };
+  if (command === "deploy") return { command, ...opts, release: path.resolve(need("release")), ...tunnel(), ...policy(), ...order() };
   if (command === "rollback") return { command, ...opts, ...tunnel(), ...policy() };
   if (command === "status") return { command, ...opts };
   throw new Error("usage: deploy.ts deploy|rollback|status --state <dir> ... | bootstrap --private-path <dir> --deployer-gid <gid>");
