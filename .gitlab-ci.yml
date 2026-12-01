@@ -261,6 +261,28 @@ ci-tag-red:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
 
+# Independent acceptance of the running staging Server, seen from the runner: production deploys only after it passes. It reads, never deploys.
+"Staging Gate":
+  extends: .release-push
+  stage: deploy
+  before_script:
+    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
+  environment:
+    name: staging
+    action: verify
+  needs:
+    - job: "Build Release"
+      artifacts: true
+    - job: "Deploy Staging"
+      artifacts: false
+  script:
+    - node scripts/git-ci/staging-gate.ts --release release --service-url "http://$REACH_DEPLOY_HOST:8787" --admin-url "http://$REACH_DEPLOY_HOST:8788" --evidence gate-evidence/staging.json
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - gate-evidence/
+
 "Deploy Production":
   extends:
     - .deploy-release
@@ -270,6 +292,8 @@ ci-tag-red:
     - job: "Build Release"
       artifacts: true
     - job: "Publish GitHub"
+      artifacts: false
+    - job: "Staging Gate"
       artifacts: false
   rules:
     - if: '$CI_COMMIT_TAG'
@@ -281,6 +305,11 @@ ci-tag-red:
   extends:
     - .deploy-release
     - .production
+  needs:
+    - job: "Build Release"
+      artifacts: true
+    - job: "Staging Gate"
+      artifacts: false
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never

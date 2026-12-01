@@ -320,6 +320,9 @@ function apply(deps: Deps, opts: Options, d: DeploymentRecord) {
   });
 }
 
+/** The data-plane promotion contract (docs/production-deployment.md): exactly the unauthenticated Bearer challenge with an empty body. */
+export const isDataPlaneChallenge = (res: { status: number; body: string; challenge?: string | null }) => res.status === 401 && res.challenge === "Bearer" && res.body === "";
+
 /** Health, running identity and smoke for one deployment. Returns { ok, checks[] } with no secret material. */
 type Check = { name: string; ok: boolean; [k: string]: unknown };
 async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{ ok: boolean; checks: Check[] }> {
@@ -344,7 +347,7 @@ async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{
   const smoke = await deps.http(`http://127.0.0.1:${opts.port}/health`).catch(() => ({ status: 0, body: "", challenge: null }));
   const bearer_challenge = smoke.challenge === "Bearer";
   const empty_body = smoke.body === "";
-  checks.push({ name: "smoke-data-plane", ok: smoke.status === 401 && bearer_challenge && empty_body, data_plane_status: smoke.status, bearer_challenge, empty_body });
+  checks.push({ name: "smoke-data-plane", ok: isDataPlaneChallenge(smoke), data_plane_status: smoke.status, bearer_challenge, empty_body });
   return { ok: checks.every((c) => c.ok), checks };
 }
 
