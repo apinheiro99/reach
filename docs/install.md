@@ -18,7 +18,7 @@ npm run validate
 Canonical distribution:
 
 - prebuilt Server image;
-- `deploy/prod/compose.yaml`;
+- `deploy/prod/compose.yaml` and `deploy/prod/compose.tunnel.yaml`;
 - root `.env.example`;
 - local `.env` (ignored by Git);
 - one installation-specific persistent path, `REACH_PRIVATE_PATH`, mounted as `/reach-private`.
@@ -29,14 +29,14 @@ Normal install:
 git clone <repository-url>
 cd <repository>
 cp .env.example .env   # then set REACH_IMAGE, REACH_PRIVATE_PATH and the other values
-docker compose --env-file .env -f deploy/prod/compose.yaml up -d
+docker compose --env-file .env -f deploy/prod/compose.yaml -f deploy/prod/compose.tunnel.yaml up -d
 ```
 
 Update:
 
 ```sh
-docker compose --env-file .env -f deploy/prod/compose.yaml pull
-docker compose --env-file .env -f deploy/prod/compose.yaml up -d
+docker compose --env-file .env -f deploy/prod/compose.yaml -f deploy/prod/compose.tunnel.yaml pull
+docker compose --env-file .env -f deploy/prod/compose.yaml -f deploy/prod/compose.tunnel.yaml up -d
 ```
 
 Keep `REACH_PRIVATE_PATH` the same across updates: that path is what preserves the data. The persistent root must survive container recreation. REACH must fail clearly rather than silently fall back to ephemeral storage.
