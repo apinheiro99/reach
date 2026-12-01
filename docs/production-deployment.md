@@ -101,6 +101,25 @@ Everything else fails the smoke:
 
 No status range counts as success. The deployment controller (`deploy.ts`) enforces this contract in its `smoke-data-plane` check; a candidate that fails it is not promoted and the previous known-good deployment is restored.
 
+## Staging environment
+
+Staging is a second installation of this same contract on its own host: the same release artifact, `deploy.ts` and `compose.yaml`, with no staging-specific controller and no rebuild. Only deployment data differs.
+
+| Staging-owned host input | Content |
+|---|---|
+| `--state` | deployment records and evidence of this host |
+| `--private-path` | the Server persistent root (configuration, proposal, logs, Server identity) |
+| `--tunnel-dir` | `tunnel-client.yaml`, `api-key` and `mcp.auth` of a tunnel created for staging |
+| `--tunnel-binary` | the `tunnel-client` executable |
+| `--admin-bind`, `--admin-allow-from` | the staging Admin exposure |
+
+Rules:
+
+- The state, root and tunnel paths are directories or files of the staging host, outside the containers; recreating a container keeps the data.
+- Staging has its own MCP bearer, Server identity, Client enrolments and tunnel identity and key. Nothing writable, no credential and no identity is shared with or copied from production; a host cloned from production is not reused as is: its containers and runtime directories are left alone.
+- The private recovery repository is seed and backup material only. It is never mounted as the live runtime and a deployment does not need it.
+- A fresh host is prepared once with `bootstrap`; the first configuration (`config.json` with the hash of the staging bearer) is placed in the private root, otherwise the data-plane smoke correctly refuses promotion (setup mode, `503`).
+
 ## Acceptance
 
 Production is accepted when:
