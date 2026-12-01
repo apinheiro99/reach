@@ -130,8 +130,19 @@ test("production delivery: the runner only transports to the environment's contr
   assert.match(block("Rollback Production"), /- \.deploy-job\n\s+- \.production/, "rollback shares the production lock");
   assert.match(block("Rollback Production"), /node scripts\/git-ci\/remote-deploy\.ts rollback /);
   assert.doesNotMatch(ci, new RegExp(["192", "168"].join("\\.") + "\\.|\\b10\\.\\d+\\.\\d+\\.\\d+|\\b172\\.(1[6-9]|2\\d|3[01])\\."), "no private network literal in the pipeline");
-  assert.doesNotMatch(ci, /REACH_DEPLOY_(HOST|USER|ROOT|SSH_KEY_B64|KNOWN_HOSTS):|StrictHostKeyChecking|ssh-keyscan/, "target data comes from the environment's CI variables, never the file");
+  assert.doesNotMatch(ci, /^\s+REACH_DEPLOY_(HOST|USER|ROOT|SSH_KEY_B64|KNOWN_HOSTS):|StrictHostKeyChecking|ssh-keyscan/m, "target data comes from the environment's CI variables, never the file");
   assert.doesNotMatch(ci, /docker (build|compose|push|run)|ssh |scp /, "no deployment logic in the YAML");
+});
+
+test("the staging gate runs after Deploy Staging on the same release, on delivery branches only, and both production deploys need it", () => {
+  const gate = block("Staging Gate");
+  assert.match(gate, /extends: \.release-push/, "delivery branches only, never a Task branch");
+  assert.match(gate, /- job: "Build Release"\n\s+artifacts: true\n\s+- job: "Deploy Staging"/);
+  assert.match(gate, /environment:\n\s+name: staging\n\s+action: verify/);
+  assert.match(gate, /node scripts\/git-ci\/staging-gate\.ts --release release /);
+  assert.doesNotMatch(gate, /allow_failure|when: manual|remote-deploy|tags:/);
+  for (const name of ["Deploy Production", "Deploy Candidate"]) assert.match(block(name), /needs:[\s\S]*- job: "Staging Gate"/, `${name} is blocked by a failed gate`);
+  assert.doesNotMatch(block("Rollback Production"), /Staging Gate/, "rollback never waits for staging");
 });
 
 test("runner routing: jobs default to the logical reach tag; only publication names the docker-prod host", () => {

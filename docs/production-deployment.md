@@ -84,6 +84,8 @@ Deploy and rollback jobs run on the ordinary `reach` runner, which is only a tra
 
 The job's GitLab environment (`staging` or `production`) selects the environment-scoped variables `REACH_DEPLOY_HOST`, `REACH_DEPLOY_USER`, `REACH_DEPLOY_ROOT`, `REACH_DEPLOY_SSH_KEY_B64` (protected + masked, one distinct key per environment) and `REACH_DEPLOY_KNOWN_HOSTS` (file with the pinned host key), plus `REACH_PRIVATE_PATH`, `REACH_ADMIN_BIND` and `REACH_ADMIN_ALLOW_FROM`. Host keys are verified, never learned from the network. `<root>/state` holds the deployment state; production also reads `<root>/bin/tunnel-client` and `<root>/tunnel`. Task branches are unprotected and therefore cannot receive the protected deployment keys.
 
+Staging gate: after `Deploy Staging`, the job `Staging Gate` runs `scripts/git-ci/staging-gate.ts` on the runner and reads the running Server over the network: `/release/manifest` must report the build id and commit of this pipeline's release, `/health` must give the data-plane challenge below, and `GET /admin/api/clients` must answer 200 with the same build. Only readiness is polled, a bounded number of times. Both production deploy jobs need the gate; its evidence is kept as an artifact. The runner must be admitted by the staging Admin allowlist.
+
 Ordering: `reach-staging` and `reach-production` are independent GitLab resource groups, and rollback shares the production one. Because a lock does not order pipelines, the job passes `--order $CI_PIPELINE_IID` and the controller refuses, before changing anything, a deploy that is not newer than the highest order already promoted on that host. A rollback keeps that mark.
 
 Rollback remains explicit. The existing deployment controller remains the single deployment transaction owner.
