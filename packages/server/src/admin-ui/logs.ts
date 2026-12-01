@@ -17,11 +17,12 @@ const SOURCE_BADGE = { server: ["server", "Server"], client: ["users", "Client"]
 const SEVERITIES = [["all", "All Severities"], ["success", "Success"], ["info", "Info"], ["warning", "Warning"], ["error", "Error"]];
 
 async function renderLogs(view) {
-  const ui = { search: "", source: "all", severity: "all", events: null, truncated: false };
+  const ui = { search: "", source: "all", severity: "all", events: null, truncated: false, window: null };
+  const windowNote = UI.el("p", { className: "hint" });
   const stats = UI.el("div", {});
   const tableHost = UI.el("div", {});
   const refresh = UI.button("Refresh", { icon: "refresh", onClick: () => load() });
-  view.replaceChildren(stats, UI.toolbar(
+  view.replaceChildren(stats, windowNote, UI.toolbar(
     UI.search({ id: "log-search", placeholder: "Search logs by event, client, project or details…", onInput: (v) => { ui.search = v.trim().toLowerCase(); draw(); } }),
     UI.select(SOURCES, "all", (v) => { ui.source = v; draw(); }),
     UI.select(SEVERITIES, "all", (v) => { ui.severity = v; draw(); }),
@@ -46,12 +47,16 @@ async function renderLogs(view) {
     const all = ui.events;
     const n = (f) => all.filter(f).length;
     stats.replaceChildren(UI.stats([
-      UI.stat({ icon: "layers", value: all.length, label: "Total Events" }),
+      UI.stat({ icon: "layers", value: all.length, label: ui.truncated ? "Latest " + all.length + " Events" : "Total Events" }),
       UI.stat({ icon: "alert", value: n((e) => e.severity === "warning"), label: "Warnings", tone: "warn" }),
       UI.stat({ icon: "ban", value: n((e) => e.severity === "error"), label: "Errors", tone: "bad" }),
       UI.stat({ icon: "users", value: n((e) => e.source === "client"), label: "Client Events" }),
       UI.stat({ icon: "server", value: n((e) => e.source === "server"), label: "Server Events" }),
       UI.stat({ icon: "shield", value: n((e) => e.source === "audit"), label: "Audit Events" })]));
+    const span = ui.window && ui.window.oldest ? " from " + new Date(ui.window.oldest).toLocaleString([], { hour12: false }) + " to " + new Date(ui.window.newest).toLocaleString([], { hour12: false }) : "";
+    windowNote.textContent = ui.truncated
+      ? "Showing only the latest " + all.length + " events" + span + ". Every counter above describes this window, not the full log."
+      : all.length ? "All " + all.length + " retained events" + span + "." : "";
     const shown = all.filter(matches);
     UI.redraw(tableHost, UI.card({ variant: "table", children: [shown.length
       ? UI.table(["Time", "Source", "Severity", "Event", "Client", "Details"], shown.map(row))
@@ -63,6 +68,7 @@ async function renderLogs(view) {
     if (!r.ok) { say("error", "The Server did not answer"); return; }
     ui.events = r.json.events;
     ui.truncated = r.json.truncated;
+    ui.window = r.json.window;
     draw();
   }
 
