@@ -68,6 +68,14 @@ Canonical production flow:
 validation -> Build Release -> Deploy Production
 ```
 
+What a push runs depends on the branch:
+
+| Branch | Stages |
+|---|---|
+| Task (and any other non-delivery branch) | validate, tag |
+| Sprint (receives each completed Story) | validate, tag, release, deploy |
+| default (receives each completed Sprint) | validate, tag, release, publish, deploy |
+
 Rollback remains explicit. The existing deployment controller remains the single deployment transaction owner.
 
 ### GitHub publication
