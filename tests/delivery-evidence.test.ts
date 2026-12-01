@@ -12,7 +12,7 @@ const file = (name: string, value: unknown) => {
   writeFileSync(full, JSON.stringify(value));
   return full;
 };
-const SECRET = "ssh-key-b64-SECRET-0123456789";
+const PLANTED = "planted-marker-0123456789";
 const sha = "a".repeat(64);
 const candidate = { build_id: "v2026.12.000150", repository_commit: "b".repeat(40), image: "reach-server:v2026.12.000150", release_sha256: sha };
 
@@ -20,16 +20,16 @@ test("it links commit, release digest, gate, E2E and production result, and copi
   const summary = deliveryEvidence({
     commit: "c".repeat(40),
     pipeline: "150",
-    gate: file("gate.json", { result: "passed", expected: candidate, observed: { admin_server_build: "x" }, checks: [{ name: "build-id", ok: true, token: SECRET }] }),
-    e2e: file("e2e.json", { result: "passed", cases: [{ id: "linux-root-policy", result: "passed", error: SECRET, ms: 5 }], target: { admin_url: SECRET } }),
-    deploy: file("deploy.json", { command: "deploy", result: "promoted", candidate, previous_known_good: { build_id: "v2026.12.000140", repository_commit: "d".repeat(40), image: "reach-server:v2026.12.000140", release_sha256: "e".repeat(64) }, checks: [{ name: "smoke-tunnel-ready", ok: true, container: SECRET }], private_path: SECRET }),
+    gate: file("gate.json", { result: "passed", expected: candidate, observed: { admin_server_build: "x" }, checks: [{ name: "build-id", ok: true, token: PLANTED }] }),
+    e2e: file("e2e.json", { result: "passed", cases: [{ id: "linux-root-policy", result: "passed", error: PLANTED, ms: 5 }], target: { admin_url: PLANTED } }),
+    deploy: file("deploy.json", { command: "deploy", result: "promoted", candidate, previous_known_good: { build_id: "v2026.12.000140", repository_commit: "d".repeat(40), image: "reach-server:v2026.12.000140", release_sha256: "e".repeat(64) }, checks: [{ name: "smoke-tunnel-ready", ok: true, container: PLANTED }], private_path: PLANTED }),
   });
   assert.deepEqual(summary.release, { build_id: "v2026.12.000150", repository_commit: "b".repeat(40), release_sha256: sha });
   assert.deepEqual(summary.staging_gate, { result: "passed", checks: [{ name: "build-id", ok: true }] });
   assert.deepEqual(summary.staging_e2e, { result: "passed", cases: [{ id: "linux-root-policy", result: "passed" }] });
   assert.deepEqual((summary.production as { checks: unknown }).checks, [{ name: "smoke-tunnel-ready", ok: true }]);
   assert.equal((summary.production as { previous_known_good: { build_id: string } }).previous_known_good.build_id, "v2026.12.000140", "rollback target stays identifiable");
-  assert.ok(!JSON.stringify(summary).includes(SECRET), "no input value outside the copied fields reaches the summary");
+  assert.ok(!JSON.stringify(summary).includes(PLANTED), "no input value outside the copied fields reaches the summary");
 });
 
 test("a failed promotion is documented too, and a job that never ran is recorded as not-run", () => {
