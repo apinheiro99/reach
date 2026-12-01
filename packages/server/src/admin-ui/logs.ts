@@ -53,7 +53,7 @@ async function renderLogs(view) {
       UI.stat({ icon: "server", value: n((e) => e.source === "server"), label: "Server Events" }),
       UI.stat({ icon: "shield", value: n((e) => e.source === "audit"), label: "Audit Events" })]));
     const shown = all.filter(matches);
-    tableHost.replaceChildren(UI.card({ variant: "table", children: [shown.length
+    UI.redraw(tableHost, UI.card({ variant: "table", children: [shown.length
       ? UI.table(["Time", "Source", "Severity", "Event", "Client", "Details"], shown.map(row))
       : UI.el("div", { className: "lg-empty" }, UI.unavailable(all.length ? "No event matches these filters" : "No event has been logged yet"))] }));
   }
