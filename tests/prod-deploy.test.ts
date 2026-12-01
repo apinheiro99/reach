@@ -355,6 +355,25 @@ test("a server-only deployment needs no tunnel input, loads only the base Compos
   assert.throws(() => parseArgs([...flags, "--tunnel", "off", "--tunnel-dir", "/td"]), /takes no --tunnel-binary or --tunnel-dir/);
 });
 
+test("only a newer deployment order is deployed: stale or unordered candidates are refused before Docker, and rollback keeps the mark", async () => {
+  const w = world();
+  const state = stateDir();
+  await deploy(opts(w, make("b1").dir, state, { order: 10 }), w.deps);
+  await deploy(opts(w, make("b2").dir, state, { order: 12 }), w.deps);
+  w.log.length = 0;
+  for (const order of [11, 12, undefined]) await assert.rejects(deploy(opts(w, make("b3").dir, state, { order }), w.deps), /refusing a stale deployment/);
+  assert.equal(w.log.length, 0, "compose never ran");
+  assert.equal(status({ state }).current.build_id, "b2");
+  assert.equal((await rollback(opts(w, "", state), w.deps)).exit, 0);
+  assert.deepEqual([status({ state }).current.build_id, status({ state }).deployment_order], ["b1", 12]);
+  await assert.rejects(deploy(opts(w, make("b2").dir, state, { order: 12 }), w.deps), /refusing a stale deployment/);
+  assert.equal((await deploy(opts(w, make("b4").dir, state, { order: 13 }), w.deps)).exit, 0);
+  assert.equal(status({ state }).deployment_order, 13);
+  const flags = ["deploy", "--state", "/s", "--release", "/r", "--tunnel", "off", "--admin-bind", "127.0.0.1", "--admin-allow-from", "127.0.0.1", "--private-path", "/p"];
+  assert.equal(parseArgs([...flags, "--order", "7"]).order, 7);
+  assert.throws(() => parseArgs([...flags, "--order", "0"]), /positive integer/);
+});
+
 test("a missing or non-file tunnel input is refused before anything is built or started", async () => {
   const w = world();
   for (const extra of [{ tunnelBinary: path.join(base, "absent-tunnel") }, { tunnelDir: NOT_A_DIR }]) {
