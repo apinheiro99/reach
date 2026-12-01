@@ -42,7 +42,7 @@ const LINE_OVERHEAD = 640;
 const JSON_BYTES_PER_CHAR = 6;
 /** The most one read scans, newest first; far above the largest single transcript. */
 const READ_BYTES = 32 * 1024 * 1024;
-const FILE = /^exec-(\d{4}-\d{2}-\d{2})\.log(?:\.(\d+))?$/;
+export const EXEC_LOG_FILE = /^exec-(\d{4}-\d{2}-\d{2})\.log(?:\.(\d+))?$/;
 
 export type ExecTranscriptDeps = { dir: string; writer: Pick<RotatingTextWriter, "write">; settings: () => LogSettings; now?: () => Date };
 
@@ -93,7 +93,7 @@ export class ExecTranscriptStore implements ExecTranscripts {
     }
     return names
       .flatMap((name) => {
-        const match = FILE.exec(name);
+        const match = EXEC_LOG_FILE.exec(name);
         return match ? [{ name, day: match[1] as string, segment: Number(match[2] ?? 0) }] : [];
       })
       .sort((a, b) => b.day.localeCompare(a.day) || b.segment - a.segment)
