@@ -332,6 +332,29 @@ test("a valid two-record state is accepted and a missing state file is still a f
   assert.equal((await deploy(opts(w, make("b1").dir, fresh), w.deps)).exit, 0);
 });
 
+test("a server-only deployment needs no tunnel input, loads only the base Compose file and removes a leftover tunnel; the default keeps both files", async () => {
+  const calls: { args: string[]; env: Record<string, string> }[] = [];
+  const w = world();
+  const run = w.deps.run;
+  w.deps.run = (cmd, args, env) => {
+    calls.push({ args, env });
+    return run(cmd, args, env);
+  };
+  const files = (args: string[]) => args.filter((_, i) => args[i - 1] === "-f").map((file) => path.basename(file));
+  const serverOnly = await deploy(opts(w, make("b8").dir, stateDir(), { serverOnly: true, tunnelBinary: undefined, tunnelDir: undefined }), w.deps);
+  assert.equal(serverOnly.exit, 0);
+  assert.deepEqual(files(calls[0]!.args), ["compose.yaml"]);
+  assert.ok(calls[0]!.args.includes("--remove-orphans"));
+  assert.deepEqual(Object.keys(calls[0]!.env).filter((k) => k.startsWith("REACH_TUNNEL")), []);
+  await deploy(opts(w, make("b9").dir, stateDir()), w.deps);
+  assert.deepEqual(files(calls[1]!.args), ["compose.yaml", "compose.tunnel.yaml"]);
+  assert.ok(!calls[1]!.args.includes("--remove-orphans"));
+  const flags = ["deploy", "--state", "/s", "--release", "/r", "--admin-bind", "127.0.0.1", "--admin-allow-from", "127.0.0.1", "--private-path", "/p"];
+  assert.equal(parseArgs([...flags, "--tunnel", "off"]).serverOnly, true);
+  assert.throws(() => parseArgs([...flags, "--tunnel", "on"]), /only accepts off/);
+  assert.throws(() => parseArgs([...flags, "--tunnel", "off", "--tunnel-dir", "/td"]), /takes no --tunnel-binary or --tunnel-dir/);
+});
+
 test("a missing or non-file tunnel input is refused before anything is built or started", async () => {
   const w = world();
   for (const extra of [{ tunnelBinary: path.join(base, "absent-tunnel") }, { tunnelDir: NOT_A_DIR }]) {
