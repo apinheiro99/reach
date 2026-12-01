@@ -86,6 +86,8 @@ The job's GitLab environment (`staging` or `production`) selects the environment
 
 Staging gate: after `Deploy Staging`, the job `Staging Gate` runs `scripts/git-ci/staging-gate.ts` on the runner and reads the running Server over the network: `/release/manifest` must report the build id and commit of this pipeline's release, `/health` must give the data-plane challenge below, and `GET /admin/api/clients` must answer 200 with the same build. Only readiness is polled, a bounded number of times. Both production deploy jobs need the gate; its evidence is kept as an artifact. The runner must be admitted by the staging Admin allowlist.
 
+Staging E2E: after the gate, the job `Staging E2E` runs the blocking regression suite against the same running Server (real test Clients and the direct Admin API, no tunnel); both production deploy jobs need it too. See [staging-e2e.md](staging-e2e.md).
+
 Ordering: `reach-staging` and `reach-production` are independent GitLab resource groups, and rollback shares the production one. Because a lock does not order pipelines, the job passes `--order $CI_PIPELINE_IID` and the controller refuses, before changing anything, a deploy that is not newer than the highest order already promoted on that host. A rollback keeps that mark.
 
 Rollback remains explicit. The existing deployment controller remains the single deployment transaction owner.
