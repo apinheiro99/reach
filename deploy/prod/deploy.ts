@@ -12,6 +12,7 @@
 // --order <n> (the pipeline sequence) keeps `deployment_order`, the highest order ever promoted: a deploy that is not newer is refused before
 // anything changes. Rollback is explicit, takes no order and keeps the mark, so the pipeline it undid cannot come back by itself.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, chownSync, closeSync, constants, copyFileSync, existsSync, fchmodSync, fchownSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -33,6 +34,8 @@ export type Deps = {
   run: (cmd: string, args: string[], env: Record<string, string>) => unknown;
   /** One probe, redirects not followed; `challenge` is the WWW-Authenticate header. */
   http: (url: string) => Promise<{ status: number; body: string; challenge?: string | null }>;
+  /** Runs one command and says only whether it exited 0 (the output is never kept). */
+  probe: (cmd: string, args: string[]) => boolean;
   sleep: (ms: number) => Promise<unknown>;
   now: () => string;
   uid: () => number;
@@ -144,6 +147,14 @@ export const defaultDeps = (): Deps => ({
   http: async (url) => {
     const res = await globalThis.fetch(url, { redirect: "manual", signal: globalThis.AbortSignal.timeout(4000) });
     return { status: res.status, body: await res.text(), challenge: res.headers.get("www-authenticate") };
+  },
+  probe: (cmd, args) => {
+    try {
+      execFileSync(cmd, args, { stdio: "ignore", timeout: 10_000 });
+      return true;
+    } catch {
+      return false;
+    }
   },
   sleep: (ms) => sleepMs(ms),
   now: () => new Date().toISOString(),
@@ -323,6 +334,10 @@ function apply(deps: Deps, opts: Options, d: DeploymentRecord) {
 /** The data-plane promotion contract (docs/production-deployment.md): exactly the unauthenticated Bearer challenge with an empty body. */
 export const isDataPlaneChallenge = (res: { status: number; body: string; challenge?: string | null }) => res.status === 401 && res.challenge === "Bearer" && res.body === "";
 
+/** The Secure MCP Tunnel container of a tunnel installation and the readiness probe of its client (health.listen_addr 127.0.0.1:8082 in tunnel-client.yaml), run inside that container. */
+const TUNNEL_CONTAINER = "reach-tunnel";
+const TUNNEL_READY_SCRIPT = 'fetch("http://127.0.0.1:8082/readyz").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))';
+
 /** Health, running identity and smoke for one deployment. Returns { ok, checks[] } with no secret material. */
 type Check = { name: string; ok: boolean; [k: string]: unknown };
 async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{ ok: boolean; checks: Check[] }> {
@@ -348,6 +363,17 @@ async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{
   const bearer_challenge = smoke.challenge === "Bearer";
   const empty_body = smoke.body === "";
   checks.push({ name: "smoke-data-plane", ok: isDataPlaneChallenge(smoke), data_plane_status: smoke.status, bearer_challenge, empty_body });
+  if (!opts.serverOnly) {
+    // Production only: the /mcp route the tunnel forwards to answers the same unauthenticated challenge, and the tunnel client itself reports ready (connected to its control plane with this Server as target). Nothing is invoked and no credential is used.
+    const mcp = await deps.http(`http://127.0.0.1:${opts.port}/mcp`).catch(() => ({ status: 0, body: "", challenge: null }));
+    checks.push({ name: "smoke-mcp-route", ok: isDataPlaneChallenge(mcp), mcp_status: mcp.status });
+    let tunnelReady = false;
+    for (let i = 0; i < opts.retries && !tunnelReady; i++) {
+      tunnelReady = deps.probe(opts.docker, ["exec", TUNNEL_CONTAINER, "node", "-e", TUNNEL_READY_SCRIPT]);
+      if (!tunnelReady) await deps.sleep(opts.intervalMs);
+    }
+    checks.push({ name: "smoke-tunnel-ready", ok: tunnelReady, container: TUNNEL_CONTAINER });
+  }
   return { ok: checks.every((c) => c.ok), checks };
 }
 
@@ -381,7 +407,9 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     const previousGood = state.current;
     assertNewer(opts, state);
     prepareRoot(deps, opts, state);
-    const report = { command: "deploy", started_at, candidate: brief(candidate), previous_known_good: brief(previousGood) };
+    // The same release directory has the same manifest bytes in every environment: this digest in the STAGING and PRODUCTION evidence proves one artifact was promoted, never rebuilt.
+    const release_sha256 = createHash("sha256").update(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME))).digest("hex");
+    const report = { command: "deploy", started_at, candidate: brief(candidate), release_sha256, previous_known_good: brief(previousGood) };
     let outcome: { ok: boolean; checks: Check[] };
     try {
       if (!opts.serverOnly) assertInputFiles(opts);

@@ -158,6 +158,22 @@ test("the STAGING E2E suite is a blocking job after the gate, serialized with st
   assert.doesNotMatch(block("Rollback Production"), /Staging E2E/, "rollback never waits for staging");
 });
 
+test("promotion is the exact tested artifact: every deploy job consumes the pipeline's Build Release output through the one transport, and no deploy job builds or repackages", () => {
+  const template = block(".deploy-release");
+  assert.match(template, /- job: "Build Release"\n\s+artifacts: true/);
+  assert.match(template, /node scripts\/git-ci\/remote-deploy\.ts deploy --release release --evidence deploy-evidence\/evidence\.json/);
+  assert.doesNotMatch(template, /scripts\/release\.ts|npm run release|docker build|build-image/, "a deploy job never builds");
+  for (const name of ["Deploy Staging", "Deploy Production", "Deploy Candidate"]) {
+    const b = block(name);
+    assert.match(b, /\.deploy-release/, `${name} uses the one deployment path`);
+    assert.match(b, /- job: "Build Release"|extends:[\s\S]*\.deploy-release/, `${name} gets the same release`);
+    assert.doesNotMatch(b, /script:|scripts\/release\.ts|npm run release/, `${name} adds no script of its own`);
+  }
+  assert.doesNotMatch(block("Deploy Production") + block("Deploy Candidate"), /--tunnel off/, "production keeps the tunnel; only staging passes --tunnel off");
+  assert.match(block("Deploy Staging"), /REACH_DEPLOY_FLAGS: "--tunnel off"/);
+  assert.match(block("Deploy Production"), /resource_group|\.production/);
+});
+
 test("runner routing: jobs default to the logical reach tag; only publication names the docker-prod host", () => {
   assert.match(block("default"), /tags:\n\s+- reach\n/);
   assert.deepEqual([...ci.matchAll(/^ +tags:\n +- (\S+)$/gm)].map((m) => m[1]), ["reach", "docker-prod"]);
