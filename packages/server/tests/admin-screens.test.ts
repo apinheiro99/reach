@@ -73,7 +73,7 @@ test("API: the catalog lists only implemented routes; status comes from owner fa
 
 test("Logs: the endpoint returns the bounded normalized events of the existing files, and nothing when there are none", async () => {
   const rt = await start();
-  assert.deepEqual(await rt.get("/admin/api/logs"), { events: [], truncated: false });
+  assert.deepEqual(await rt.get("/admin/api/logs"), { events: [], truncated: false, window: { limit: 500, oldest: null, newest: null } });
   const { mkdirSync } = await import("node:fs");
   mkdirSync(rt.logs, { recursive: true });
   writeFileSync(path.join(rt.logs, "reach.log"), "2026-11-20T10:00:00Z INFO runtime server started build=x\n");
@@ -83,7 +83,27 @@ test("Logs: the endpoint returns the bounded normalized events of the existing f
   await rt.close();
 });
 
-const stat = (src: string) => [...src.matchAll(/UI\.stat\(\{ icon: "[a-z-]+", value: [^,]+, label: "([^"]+)"/g)].map((m) => m[1]);
+const stat = (src: string) => [...src.matchAll(/UI\.stat\(\{ icon: "[a-z-]+", value: [^,]+, label: (?:ui\.truncated \? .*? : )?"([^"]+)"/g)].map((m) => m[1]);
+
+test("Logs: the configured view limit applies to the next request without restart, and the window metadata describes exactly the returned events", async () => {
+  const rt = await start();
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(rt.logs, { recursive: true });
+  const line = (i: number) => `2026-11-20T10:${String(i).padStart(2, "0")}:00Z INFO runtime event-${i}\n`;
+  writeFileSync(path.join(rt.logs, "reach.log"), Array.from({ length: 60 }, (_, i) => line(i)).join(""));
+  const edit = (admin_log_view_events: number) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ mcp_bearer: BEARER, clients: [], runtime: { ...rt.config.runtimeSettings(), admin_log_view_events } }) });
+  assert.equal((await edit(50)).status, 200);
+  const cut = await rt.get("/admin/api/logs");
+  assert.equal(cut.events.length, 50);
+  assert.equal(cut.truncated, true);
+  assert.deepEqual(cut.window, { limit: 50, oldest: "2026-11-20T10:10:00Z", newest: "2026-11-20T10:59:00Z" }, "the span is that of the returned 50, not of the 60 retained");
+  assert.equal((await edit(100)).status, 200);
+  const whole = await rt.get("/admin/api/logs");
+  assert.equal(whole.events.length, 60);
+  assert.equal(whole.truncated, false);
+  assert.deepEqual(whole.window, { limit: 100, oldest: "2026-11-20T10:00:00Z", newest: "2026-11-20T10:59:00Z" });
+  await rt.close();
+});
 
 test("Logs: a forwarded Client line carries the current display name beside its id; an unknown id stays as it is", async () => {
   const rt = await start();
@@ -143,7 +163,7 @@ test("Logs view: each source counter equals what its Source filter shows; a clie
   let pickSource: (value: string) => void = () => {};
   const node = () => ({ replaceChildren: () => {} });
   const UI = {
-    el: node, icon: node, pill: node, button: node, search: node, toolbar: node, card: node, unavailable: node,
+    el: node, icon: node, pill: node, button: node, search: node, toolbar: node, card: node, unavailable: node, redraw: node,
     select: (options: string[][], ...rest: [string, (v: string) => void]) => { if (options[0]?.[0] === "all" && options[1]?.[0] === "server") pickSource = rest[1]; },
     stat: (s: { label: string; value: number }) => counts.set(s.label, s.value), stats: node,
     table: (_head: string[], shown: unknown[]) => { rows = shown; },
@@ -249,4 +269,38 @@ test("Admin serialization: no UI-local root syntax decides membership, so POSIX,
   assert.equal((await put({ clients: [{ client_id: "box", enabled: false, projects: [{ ...all[0], project_id: "" }, ...all.slice(1)] }] })).status, 422, "an existing project with a cleared id is refused, not dropped");
   assert.deepEqual(rt.config.snapshot().clients[0]?.projects.map((p) => p.project_id), roots.map(([id]) => id), "the persisted projects are untouched");
   await rt.close();
+});
+
+test("Logs view: a truncated window is labeled Latest N with its real span, a complete one reads Total, and every counter comes from the same events", async () => {
+  const { LOGS_JS } = await import("../src/admin-ui/logs.ts");
+  const event = (source: string, severity: string, time: string) => ({ time, source, severity, event: source, client: null, details: "" });
+  const events = [event("server", "warning", "2026-11-20T10:02:00Z"), event("client", "error", "2026-11-20T10:01:00Z"), event("audit", "success", "2026-11-20T10:00:00Z")];
+  const run = async (truncated: boolean) => {
+    const counts = new Map<string, number>();
+    const nodes: { textContent?: string }[] = [];
+    const node = () => ({ replaceChildren: () => {} });
+    const UI = {
+      el: (_tag: string, props: { className?: string }) => { const n = { ...props, replaceChildren: () => {} } as { textContent?: string }; nodes.push(n); return n; },
+      icon: node, pill: node, button: node, search: node, toolbar: node, card: node, unavailable: node, select: node, table: node, stats: node, redraw: node,
+      stat: (s: { label: string; value: number }) => counts.set(s.label, s.value),
+    };
+    const api = async () => ({ ok: true, json: { events, truncated, window: { limit: 3, oldest: events[2]?.time, newest: events[0]?.time } } });
+    await new Function("UI", "api", "say", "every", `${LOGS_JS}; return renderLogs;`)(UI, api, () => {}, () => {})(node());
+    return { counts, note: nodes.map((n) => n.textContent).find((t) => t) ?? "" };
+  };
+  const cut = await run(true);
+  assert.equal(cut.counts.get("Latest 3 Events"), 3);
+  assert.ok(!cut.counts.has("Total Events"));
+  assert.match(cut.note, /only the latest 3 events from .* to .*\. Every counter above describes this window/);
+  const whole = await run(false);
+  assert.equal(whole.counts.get("Total Events"), 3);
+  assert.match(whole.note, /^All 3 retained events from /);
+  for (const run of [cut, whole]) assert.deepEqual([run.counts.get("Warnings"), run.counts.get("Errors"), run.counts.get("Server Events"), run.counts.get("Client Events"), run.counts.get("Audit Events")], [1, 1, 1, 1, 1]);
+});
+
+test("System view: the Logs window limit sits under Server Logging from the runtime knob and is not repeated in the generic Runtime list", () => {
+  const src = ui("system.ts");
+  assert.ok(/knobField\(LOG_VIEW_KNOB\)/.test(src) && src.includes('const LOG_VIEW_KNOB = "admin_log_view_events"'));
+  assert.ok(/filter\(\(\[name\]\) => name !== LOG_VIEW_KNOB\)/.test(src), "excluded from the generic Runtime fields");
+  assert.ok(src.indexOf("knobField(LOG_VIEW_KNOB)") < src.indexOf('const clientLogging'), "on the Server Logging card, not the Client one");
 });

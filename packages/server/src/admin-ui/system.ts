@@ -23,6 +23,7 @@ const KNOB_FACTS = Object.fromEntries(Object.entries(RUNTIME_KNOBS).map(([name, 
 export const SYSTEM_JS = `
 const KNOBS = ${JSON.stringify(KNOB_FACTS)};
 const LOG_LEVELS = ${JSON.stringify(LOG_LEVELS)};
+const LOG_VIEW_KNOB = "admin_log_view_events";
 const formatBytes = (n) => { const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i > 1 ? 1 : 0) + " " + u[i]; };
 const formatUptime = (s) => { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return (d ? d + "d " : "") + (d || h ? h + "h " : "") + m + "m"; };
 
@@ -50,14 +51,15 @@ async function renderSettings(host) {
   st.logging = { ...r.json.logging };
   st.client_logging = { ...r.json.client_logging };
   st.runtime = { ...r.json.runtime };
-  const loggingCard = (target, title, subtitle) => UI.card({ icon: "file", title, subtitle, children: [UI.el("div", { className: "form-grid" },
+  const loggingCard = (target, title, subtitle, ...extra) => UI.card({ icon: "file", title, subtitle, children: [UI.el("div", { className: "form-grid" },
     UI.field("Log level", UI.select(LOG_LEVELS.map((l) => [l, l]), target.level, (v) => { target.level = v; edited(); })),
     numberField(target, "max_bytes", "Maximum file size (bytes)", "A file that would pass this size continues in the next numbered segment of the day."),
-    numberField(target, "retention_days", "Retention (days)", "Every segment of an older date is deleted together."))] });
-  const serverLogging = loggingCard(st.logging, "Server Logging", "Applies to the next line written, no restart. The audit trail ignores the log level.");
+    numberField(target, "retention_days", "Retention (days)", "Every segment of an older date is deleted together."), ...extra)] });
+  const knobField = (name) => numberField(st.runtime, name, "Logs view window (events)", KNOBS[name].applies + " · " + KNOBS[name].min + " to " + KNOBS[name].max + ". Only the screen window; file size and retention are above.");
+  const serverLogging = loggingCard(st.logging, "Server Logging", "Applies to the next line written, no restart. The audit trail ignores the log level.", knobField(LOG_VIEW_KNOB));
   const clientLogging = loggingCard(st.client_logging, "Client Logging", "One policy for every Client, applied to connected Clients without restart.");
   const runtime = UI.card({ icon: "cog", title: "Runtime", subtitle: "Timing knobs the Server and the Clients use; changes apply live.", children: [UI.el("div", { className: "form-grid" },
-    ...Object.entries(KNOBS).map(([name, k]) => numberField(st.runtime, name, name + " (" + k.unit + ")", k.applies + " · " + k.min + " to " + k.max)))] });
+    ...Object.entries(KNOBS).filter(([name]) => name !== LOG_VIEW_KNOB).map(([name, k]) => numberField(st.runtime, name, name + " (" + k.unit + ")", k.applies + " · " + k.min + " to " + k.max)))] });
   host.replaceChildren(serverLogging, clientLogging, runtime);
 }
 
