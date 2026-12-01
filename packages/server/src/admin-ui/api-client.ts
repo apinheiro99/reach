@@ -5,4 +5,9 @@ const api = async (method, path, body) => {
   const res = await fetch(path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { ok: res.ok, status: res.status, json: await res.json().catch(() => ({})) };
 };
+// A plain-text answer (a raw log file), kept as text and never parsed.
+const apiText = async (path) => {
+  const res = await fetch(path);
+  return { ok: res.ok, status: res.status, text: await res.text().catch(() => "") };
+};
 `;
