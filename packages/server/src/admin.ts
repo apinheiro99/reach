@@ -11,7 +11,8 @@ import { LOGO_PNG } from "./admin-ui/assets.ts";
 import { createDevReload, DEV_RELOAD_PATH } from "./admin-ui/dev-reload.ts";
 import { endpointCatalog } from "./endpoint-catalog.ts";
 import { buildHealth, type HealthDeps } from "./health.ts";
-import { readLogs } from "./log-reader.ts";
+import { DEFAULT_LOG_LIMITS, readLogs } from "./log-reader.ts";
+import { listRawLogs, RAW_LOG_MAX_BYTES, readRawLog } from "./raw-logs.ts";
 import { systemView } from "./system-info.ts";
 import type { ProposalStore } from "./proposals.ts";
 import type { SourcePolicy } from "./trusted-network.ts";
@@ -19,6 +20,7 @@ import type { SourcePolicy } from "./trusted-network.ts";
 const MAX_BODY_BYTES = 1_000_000;
 const DECISION_ROUTE = /^\/admin\/api\/proposal\/([^/]+)\/(?:items\/([^/]+)\/)?(approve|reject)$/;
 const CLIENT_ROUTE = /^\/admin\/api\/clients\/([^/]+)\/(enable|disable|retire|rotate-key|update)$/;
+const RAW_LOG_ROUTE = "/admin/api/logs/raw/";
 const DISPLAY_NAME_ROUTE = /^\/admin\/api\/clients\/([^/]+)\/display-name$/;
 const AUTO_UPDATE_ROUTE = /^\/admin\/api\/clients\/([^/]+)\/auto-update$/;
 const ROTATION_HTTP = { rotated: 200, offline: 409, busy: 409, timeout: 504, refused: 422 } as const;
@@ -107,11 +109,13 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     return { server_build: deps.serverBuild, clients, counts: { total: clients.length, enabled: count("enabled") - incompatible, pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
   };
 
-  /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. */
+  /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. `window` describes
+   *  exactly the returned set: the configured event limit and the time of its oldest and newest event (events come newest first). */
   const logsView = () => {
-    const { events, truncated } = deps.logsDir ? readLogs(deps.logsDir) : { events: [], truncated: false };
+    const limit = config.runtimeSettings().admin_log_view_events;
+    const { events, truncated } = deps.logsDir ? readLogs(deps.logsDir, { ...DEFAULT_LOG_LIMITS, events: limit }) : { events: [], truncated: false };
     const clients = config.isActive() ? config.clientSummaries() : [];
-    return { events: events.map((e) => { const name = clients.find((c) => c.client_id === e.client)?.display_name; return name ? { ...e, client_name: name } : e; }), truncated };
+    return { events: events.map((e) => { const name = clients.find((c) => c.client_id === e.client)?.display_name; return name ? { ...e, client_name: name } : e; }), truncated, window: { limit, oldest: events.at(-1)?.time ?? null, newest: events[0]?.time ?? null } };
   };
 
   return (req, res) => {
@@ -138,6 +142,19 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     if (pathname === "/admin/api/state") {
       if (method !== "GET") return send(res, 405);
       return send(res, 200, { setup_mode: !config.isActive(), health: buildHealth({ ...deps, uptimeSeconds }), runtime: { admin_autosave_debounce_ms: config.runtimeSettings().admin_autosave_debounce_ms } });
+    }
+    if (pathname === "/admin/api/logs/raw" || pathname.startsWith(RAW_LOG_ROUTE)) {
+      if (method !== "GET") return send(res, 405);
+      if (pathname === "/admin/api/logs/raw") return send(res, 200, { files: deps.logsDir ? listRawLogs(deps.logsDir) : [], max_bytes: RAW_LOG_MAX_BYTES });
+      let name: string;
+      try {
+        name = decodeURIComponent(pathname.slice(RAW_LOG_ROUTE.length));
+      } catch {
+        return send(res, 400);
+      }
+      const text = deps.logsDir ? readRawLog(deps.logsDir, name) : null;
+      if (text === null) return send(res, 404);
+      return void res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store" }).end(text);
     }
     if (pathname === "/admin/api/system" || pathname === "/admin/api/endpoints" || pathname === "/admin/api/logs") {
       if (method !== "GET") return send(res, 405);

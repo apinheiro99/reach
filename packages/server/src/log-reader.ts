@@ -3,14 +3,15 @@
 // follows a symlink and never opens any other path, then normalizes the lines the two writers already produce (logging.ts, audit.ts).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import path from "node:path";
+import { RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
 
 export type LogSource = "server" | "client" | "audit";
 export type LogSeverity = "info" | "success" | "warning" | "error";
 export type LogEvent = { time: string; source: LogSource; severity: LogSeverity; event: string; client: string | null; client_name?: string; project: string | null; details: string };
 export type LogLimits = { files: number; bytesPerFile: number; events: number };
-export const DEFAULT_LOG_LIMITS: LogLimits = { files: 6, bytesPerFile: 256 * 1024, events: 500 };
+export const DEFAULT_LOG_LIMITS: LogLimits = { files: 6, bytesPerFile: 256 * 1024, events: RUNTIME_DEFAULTS.admin_log_view_events };
 
-const CANONICAL = /^(reach|audit)(?:-\d{4}-\d{2}-\d{2}(?:-\d+\.log|\.log(?:\.\d+)?))$|^(reach|audit)\.log$/;
+export const CANONICAL = /^(reach|audit)(?:-\d{4}-\d{2}-\d{2}(?:-\d+\.log|\.log(?:\.\d+)?))$|^(reach|audit)\.log$/;
 const FIELD = 300;
 const OPERATIONAL = /^(\S+) (DEBUG|INFO|RUNNING|WARNING|ERROR|CRITICAL) (\S+)(?: request_id=(\S+))? ?(.*)$/;
 const SEVERITY: Record<string, LogSeverity> = { DEBUG: "info", INFO: "info", RUNNING: "info", WARNING: "warning", ERROR: "error", CRITICAL: "error" };

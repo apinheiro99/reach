@@ -341,8 +341,8 @@ test("a periodic refresh keeps the list position: the table scroll container's s
   assert.doesNotThrow(() => redraw(host, "empty state"), "no scroll container yet: nothing to restore");
 });
 
-test("Clients and Projects redraw their table through the shared helper, and the refresh interval is untouched", () => {
-  for (const file of ["clients.ts", "projects.ts"]) {
+test("Clients, Projects and Logs redraw their table through the shared helper, and the refresh interval is untouched", () => {
+  for (const file of ["clients.ts", "projects.ts", "logs.ts"]) {
     const text = readFileSync(path.join(import.meta.dirname, "..", "src", "admin-ui", file), "utf8");
     assert.match(text, /UI\.redraw\(tableHost, UI\.card\(\{ variant: "table"/, `${file} redraws the table through UI.redraw`);
     assert.doesNotMatch(text, /tableHost\.replaceChildren\(UI\.card/, `${file} no longer rebuilds the table container directly`);
