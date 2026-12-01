@@ -11,7 +11,7 @@ import { LOGO_PNG } from "./admin-ui/assets.ts";
 import { createDevReload, DEV_RELOAD_PATH } from "./admin-ui/dev-reload.ts";
 import { endpointCatalog } from "./endpoint-catalog.ts";
 import { buildHealth, type HealthDeps } from "./health.ts";
-import { readLogs } from "./log-reader.ts";
+import { DEFAULT_LOG_LIMITS, readLogs } from "./log-reader.ts";
 import { systemView } from "./system-info.ts";
 import type { ProposalStore } from "./proposals.ts";
 import type { SourcePolicy } from "./trusted-network.ts";
@@ -107,11 +107,13 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     return { server_build: deps.serverBuild, clients, counts: { total: clients.length, enabled: count("enabled") - incompatible, pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
   };
 
-  /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. */
+  /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. `window` describes
+   *  exactly the returned set: the configured event limit and the time of its oldest and newest event (events come newest first). */
   const logsView = () => {
-    const { events, truncated } = deps.logsDir ? readLogs(deps.logsDir) : { events: [], truncated: false };
+    const limit = config.runtimeSettings().admin_log_view_events;
+    const { events, truncated } = deps.logsDir ? readLogs(deps.logsDir, { ...DEFAULT_LOG_LIMITS, events: limit }) : { events: [], truncated: false };
     const clients = config.isActive() ? config.clientSummaries() : [];
-    return { events: events.map((e) => { const name = clients.find((c) => c.client_id === e.client)?.display_name; return name ? { ...e, client_name: name } : e; }), truncated };
+    return { events: events.map((e) => { const name = clients.find((c) => c.client_id === e.client)?.display_name; return name ? { ...e, client_name: name } : e; }), truncated, window: { limit, oldest: events.at(-1)?.time ?? null, newest: events[0]?.time ?? null } };
   };
 
   return (req, res) => {
