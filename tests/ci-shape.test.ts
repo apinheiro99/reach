@@ -174,6 +174,25 @@ test("promotion is the exact tested artifact: every deploy job consumes the pipe
   assert.match(block("Deploy Production"), /resource_group|\.production/);
 });
 
+test("rollback is manual, never builds or takes a release, and its record is the controller's own previous known-good", () => {
+  const b = block("Rollback Production");
+  assert.match(b, /needs: \[\]/, "no dependency on Build Release or any gate");
+  assert.doesNotMatch(b, /--release|Build Release|scripts\/release\.ts|docker build|Staging/, "rollback consumes no artifact and builds nothing");
+  assert.match(b, /node scripts\/git-ci\/remote-deploy\.ts rollback --evidence deploy-evidence\/evidence\.json/);
+  assert.match(b, /when: manual\n\s+allow_failure: true/);
+  assert.match(block(".deploy-job"), /- deploy-evidence\//, "the rollback evidence is kept");
+});
+
+test("the delivery record is built after the gates and the production deploy, runs whatever happened upstream, and only reads and writes files", () => {
+  const b = block("Delivery Evidence");
+  for (const job of ["Staging Gate", "Staging E2E", "Deploy Production", "Deploy Candidate"]) assert.match(b, new RegExp(`- job: "${job}"\\n\\s+artifacts: true\\n\\s+optional: true`), `${job} evidence is consumed when it exists`);
+  assert.match(b, /node scripts\/git-ci\/delivery-evidence\.ts --gate gate-evidence\/staging\.json --e2e e2e-evidence\/staging-e2e\.json --deploy deploy-evidence\/evidence\.json --out delivery-evidence\/summary\.json/);
+  assert.match(b, /when: always/);
+  assert.match(b, /- delivery-evidence\//);
+  assert.doesNotMatch(b, /remote-deploy|ssh |docker|tags:|resource_group|environment:/, "no deployment, no target access");
+  assert.doesNotMatch(b, /when: manual/, "never a click");
+});
+
 test("runner routing: jobs default to the logical reach tag; only publication names the docker-prod host", () => {
   assert.match(block("default"), /tags:\n\s+- reach\n/);
   assert.deepEqual([...ci.matchAll(/^ +tags:\n +- (\S+)$/gm)].map((m) => m[1]), ["reach", "docker-prod"]);
