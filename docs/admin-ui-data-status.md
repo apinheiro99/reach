@@ -21,6 +21,31 @@
 | API | Endpoint catalog/status, HTTP/WS counts, request completed/failed/timed-out/in-flight, connected sessions |
 | Logs | Existing operational/audit log events (Source: Server, forwarded Client with display name and id, Audit), filters and bounded reads |
 
+## Per-screen data-source inventory (audited from `packages/server/src/admin-ui/*.ts`)
+
+Classes: **Static** label/copy, **Live** value read from the named Server read model, **Action** control whose state is the Server's answer to a request, **MOCK** representative value inside `UI.mock`. UI presentation computed from a Server-returned fact (percentages, "ago", pill tone, donut arcs, window text) is Live, not a separate owner. The seven `UI.mock` call sites in `packages/server/src/admin-ui` (overview 3, system 2, api 2) map one-to-one to the backlog below; Clients, Projects and Logs contain none.
+
+| Screen | Element | Class | Owner (endpoint / read model) |
+| --- | --- | --- | --- |
+| Overview | Six counters Total, Enabled, Pending, Disabled, Online, Offline; Client Status donut and legend (Online / Incompatible / Offline) | Live | `GET /admin/api/clients` `counts` (Enabled leaves out live Incompatible Clients; Online + Incompatible + Offline = Total) |
+| Overview | Recent Client Activity | Live | `GET /admin/api/clients` (`last_seen`, `online`, `display_name`) |
+| Overview | Server Health (API, Configuration, Client connections, Requests) | Live | `GET /admin/api/state` `health` |
+| Overview | OpenAI Tunnel, Private Mount, Latest Actions | MOCK | UI-M01, UI-M02, UI-M03 |
+| Clients | Seven counters (Total, Enabled, Pending, Disabled, Online, Incompatible, Offline) | Live | `GET /admin/api/clients` `counts` |
+| Clients | Name, Machine UUID, Status pill, connected-since / last-seen, build, update state, policy refusal, fingerprint | Live | `GET /admin/api/clients` (`display_name`, `machine_uuid`, `online`, `compatible`, `connected_since`, `last_seen`, `client_build`, `current_update`, `last_update_result`, `policy_refusal`, `fingerprint`); `server_build` |
+| Clients | Access, Auto Update, display-name edit, Update Client, Rotate Key, Retire | Action | `POST .../enable\|disable\|update\|rotate-key\|retire`, `PUT .../auto-update`, `PUT .../display-name`; the canonical value is reloaded after each call |
+| Projects | Six counters (Projects, Mapped Clients, Roots, Read / Write, Active, Pending Review) | Live | `GET /admin/api/config` |
+| Projects | Project rows, drawer (root, capabilities, rules, canonical policy), autosave state, Access toggle | Live / Action | `GET`/`PUT /admin/api/config`, `POST .../enable\|disable` |
+| Projects | Proposals list and item decisions | Live / Action | `GET /admin/api/proposal`, `POST` decisions |
+| System | Version, Commit, Uptime, Configuration, Storage, Runtime (Services), Environment | Live | `GET /admin/api/system` |
+| System | Server Logging, Client Logging, Runtime knobs | Live / Action | `GET`/`PUT /admin/api/config` |
+| System | OpenAI Tunnel card, Automatic Update card | MOCK | UI-M04, UI-M05 |
+| API | HTTP Endpoints, WebSocket, Healthy, Errors, Connected Clients; Core Endpoints table; Requests completed / failed / timed out / in flight; WebSocket sessions | Live | `GET /admin/api/endpoints` (`counts`, `endpoints`, `requests`) |
+| API | Avg Latency, Request rate, p95 latency | MOCK | UI-M06, UI-M07 |
+| API | Integration Notes | Static | none |
+| Logs | Six counters, event table, window note, Raw Logs list and file | Live | `GET /admin/api/logs` (counters describe only the returned window), `GET /admin/api/logs/raw[/<name>]` |
+| Shell | Footer version | Live | `GET /admin/api/state` `health.server_build` |
+
 ## Mock backlog
 
 | ID | Screen | Final visual element | Temporary mock | Future owner/API |
