@@ -4,8 +4,8 @@
 # Tag contract: vYYYY.MM.NNNNNN[-fail].
 # GitLab requirement: allow CI_JOB_TOKEN to push to this same repository.
 # GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag using host-local private credentials (REACH_PRIVATE_PATH); a publication failure blocks Deploy Production.
-# Production delivery: the release is built only from a passing default-branch, Sprint-branch or Task-branch pipeline. The default branch deploys automatically after publication; Sprint and Task branches deploy by themselves
-# as Deploy Candidate, for the exact pipeline SHA (Story-completion delivery or live acceptance before merge); rollback stays manual; the logic lives in
+# Production delivery: the release is built only from a passing default-branch or Sprint-branch pipeline. The default branch deploys automatically after publication; Sprint branches deploy by themselves
+# as Deploy Candidate for the exact Story-completion SHA. Task branches stop after validation + result tag; rollback stays manual; the logic lives in
 # deploy/prod/deploy.ts, run locally by the Instance Runner tagged docker-prod on the PROD host (no SSH, no target variables).
 image: node:24-bookworm
 
@@ -172,7 +172,7 @@ ci-tag-red:
     - if: '$CI_COMMIT_TAG'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/(sprint|task)-/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
 
 "Build Release":
   extends: .release-push
@@ -256,13 +256,13 @@ ci-tag-red:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
-# Automatic delivery of a validated Sprint-branch SHA after Story completion, or a Task-branch SHA for live acceptance before merge (PO order: no button): runs by itself only once "Build Release" (which needs every validation job) has passed.
+# Automatic delivery of a validated Sprint-branch SHA after Story completion (PO order: no button): runs by itself only once "Build Release" (which needs every validation job) has passed.
 "Deploy Candidate":
   extends: .deploy-release
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/(sprint|task)-/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
 
 "Rollback Production":
   extends: .deploy-job

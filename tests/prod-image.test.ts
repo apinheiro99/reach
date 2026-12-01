@@ -80,7 +80,7 @@ test("the entrypoint takes build id and commit from the baked manifest and runs 
 });
 
 test("Compose runs a built image and mounts exactly ONE private directory at /reach-private, with exactly two published ports and a restart policy", () => {
-  const yaml = text("compose.yaml").replace(/^\s*#.*$/gm, "").split(/^\s{2}reach-tunnel:$/m)[0]!;
+  const yaml = text("compose.yaml").replace(/^\s*#.*$/gm, "");
   assert.doesNotMatch(yaml, /^\s*build:/m, "Compose never builds from source");
   assert.match(yaml, /image: \$\{REACH_IMAGE:\?/);
   assert.match(yaml, /restart: unless-stopped/);
@@ -97,9 +97,11 @@ test("Compose runs a built image and mounts exactly ONE private directory at /re
   assert.doesNotMatch(yaml, /8789|REACH_DATA/, "no third listener");
 });
 
-test("the Compose stack has exactly the Server and the Tunnel; the Tunnel is read-only mounted, unpublished and independent of the Server", () => {
-  const full = text("compose.yaml").replace(/^\s*#.*$/gm, "");
-  assert.deepEqual([...full.matchAll(/^\s{2}([a-z-]+):$/gm)].map((m) => m[1]!).filter((name) => name !== "services"), ["reach-server", "reach-tunnel"]);
+test("the base Compose file is the Server alone and the tunnel file adds exactly the Tunnel; the Tunnel is read-only mounted, unpublished and independent of the Server", () => {
+  const services = (file: string) => [...text(file).replace(/^\s*#.*$/gm, "").matchAll(/^\s{2}([a-z-]+):$/gm)].map((m) => m[1]!).filter((name) => name !== "services");
+  assert.deepEqual([services("compose.yaml"), services("compose.tunnel.yaml")], [["reach-server"], ["reach-tunnel"]]);
+  assert.doesNotMatch(text("compose.yaml").replace(/^\s*#.*$/gm, ""), /tunnel/i, "the base file needs no tunnel input");
+  const full = text("compose.tunnel.yaml").replace(/^\s*#.*$/gm, "");
   const tunnel = full.split(/^\s{2}reach-tunnel:$/m)[1]!;
   assert.match(tunnel, /container_name: \$\{REACH_TUNNEL_CONTAINER_NAME:-reach-tunnel\}/);
   assert.match(tunnel, /restart: unless-stopped/);
@@ -172,7 +174,7 @@ test("the CLI requires a release and a tag, and refuses a bad release with a non
 });
 
 test("the production assets carry no self-update, downloader or private topology", () => {
-  for (const name of ["Dockerfile", "entrypoint.ts", "healthcheck.ts", "compose.yaml", "build-image.ts"]) {
+  for (const name of ["Dockerfile", "entrypoint.ts", "healthcheck.ts", "compose.yaml", "compose.tunnel.yaml", "build-image.ts"]) {
     assert.doesNotMatch(text(name).replace(/^\s*(#|\/\/).*$/gm, ""), /curl|wget|auto-?update|watchtower|docker\.sock|(?<![/\w-])reach-private|\/reach\/reach-private|192\.168\.|\.lab\b/i, name);
   }
 });

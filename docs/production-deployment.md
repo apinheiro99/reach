@@ -4,7 +4,7 @@ This file defines only the production deployment contract. Architecture and secu
 
 ## Topology
 
-One REACH installation is one Compose project with exactly two services:
+One REACH production installation is one Compose project with exactly two services (`compose.yaml` plus `compose.tunnel.yaml`):
 
 ```text
 ChatGPT
@@ -68,6 +68,14 @@ Canonical production flow:
 validation -> Build Release -> Deploy Production
 ```
 
+What a push runs depends on the branch:
+
+| Branch | Stages |
+|---|---|
+| Task (and any other non-delivery branch) | validate, tag |
+| Sprint (receives each completed Story) | validate, tag, release, deploy |
+| default (receives each completed Sprint) | validate, tag, release, publish, deploy |
+
 Rollback remains explicit. The existing deployment controller remains the single deployment transaction owner.
 
 ### GitHub publication
@@ -100,6 +108,25 @@ Everything else fails the smoke:
 | any other status | not the contract |
 
 No status range counts as success. The deployment controller (`deploy.ts`) enforces this contract in its `smoke-data-plane` check; a candidate that fails it is not promoted and the previous known-good deployment is restored.
+
+## Staging environment
+
+Staging is a direct-access, **server-only** installation on its own host: the same release artifact, `deploy.ts` and `compose.yaml`, with no staging-specific controller and no rebuild. It runs no Secure MCP Tunnel and holds no tunnel credential; the Server, the Admin and the API are reached directly over the controlled network. The tunnel is a production-only concern.
+
+Deploy and rollback pass `--tunnel off`: only `compose.yaml` is loaded, no tunnel input is required and a tunnel left over in the Compose project is removed. Without the flag the tunnel inputs stay mandatory and `compose.tunnel.yaml` is added.
+
+| Staging-owned host input | Content |
+|---|---|
+| `--state` | deployment records and evidence of this host |
+| `--private-path` | the Server persistent root (configuration, proposal, logs, Server identity) |
+| `--admin-bind`, `--admin-allow-from` | the staging Admin exposure |
+
+Rules:
+
+- The state and root paths are directories of the staging host, outside the container; recreating it keeps the data.
+- Staging has its own MCP bearer, Server identity and Client enrolments. Nothing writable, no credential and no identity is shared with or copied from production; a host cloned from production is not reused as is: its containers and runtime directories are left alone.
+- The private recovery repository is seed and backup material only. It is never mounted as the live runtime and a deployment does not need it.
+- A fresh host is prepared once with `bootstrap`; the first configuration (`config.json` with the hash of the staging bearer) is placed in the private root, otherwise the data-plane smoke correctly refuses promotion (setup mode, `503`).
 
 ## Acceptance
 

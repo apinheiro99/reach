@@ -2,6 +2,7 @@
 // deployment host; the host, credentials and paths are operator inputs (flags / environment), never defaults of this repository.
 //   node deploy/prod/deploy.ts deploy   --release <dir> --state <dir> --private-path <dir> --admin-bind <addr> --admin-allow-from <addr-or-cidr,...> [options]
 //   node deploy/prod/deploy.ts rollback --state <dir> --private-path <dir> --admin-bind <addr> --admin-allow-from <list> ... (uses the recorded previous deployment)
+//   (deploy and rollback: --tunnel off instead of the two tunnel flags runs the Server alone, for a direct-access installation)
 //   node deploy/prod/deploy.ts status   --state <dir>
 //   node deploy/prod/deploy.ts bootstrap --private-path <dir> --deployer-gid <gid>     (once per fresh host, as root)
 // The Server's whole persistent state (configuration, proposal, logs) lives under ONE host directory, --private-path, mounted at /reach-private.
@@ -18,6 +19,8 @@ import { MANIFEST_NAME, SERVED_DIR, verifyRelease, type Untrusted } from "../../
 import { buildImage } from "./build-image.ts";
 
 const COMPOSE_FILE = path.join(import.meta.dirname, "compose.yaml");
+/** Added unless the installation is server-only (direct access, no tunnel). */
+const TUNNEL_COMPOSE_FILE = path.join(import.meta.dirname, "compose.tunnel.yaml");
 const STATE_FILE = "state.json";
 const LOCK_FILE = "deploy.lock";
 const STATE_SCHEMA = 2;
@@ -47,6 +50,8 @@ export type Options = {
   release?: string;
   tunnelBinary?: string;
   tunnelDir?: string;
+  /** Direct-access installation: only the Server runs and no tunnel input exists. */
+  serverOnly?: boolean;
   adminBind?: string;
   adminAllowFrom?: string;
   privatePath?: string;
@@ -293,13 +298,14 @@ export function bootstrapPrivateRoot(opts: Pick<Options, "privatePath" | "deploy
   }
 }
 
-/** Compose is the only runtime definition; the deployment only chooses the image and the external inputs. */
+/** Compose is the only runtime definition; the deployment only chooses the image and the external inputs. Server-only also removes a tunnel left over in the project. */
 function apply(deps: Deps, opts: Options, d: DeploymentRecord) {
-  deps.run(opts.docker, ["compose", "-p", opts.project, "-f", COMPOSE_FILE, "up", "-d"], {
+  const files = opts.serverOnly ? [COMPOSE_FILE] : [COMPOSE_FILE, TUNNEL_COMPOSE_FILE];
+  deps.run(opts.docker, ["compose", "-p", opts.project, ...files.flatMap((file) => ["-f", file]), "up", "-d", ...(opts.serverOnly ? ["--remove-orphans"] : [])], {
     REACH_IMAGE: d.image, REACH_PRIVATE_PATH: opts.privatePath as string,
     REACH_PORT: String(opts.port), REACH_ADMIN_PORT: String(opts.adminPort),
     REACH_ADMIN_BIND: opts.adminBind as string, REACH_ADMIN_ALLOW_FROM: opts.adminAllowFrom as string,
-    REACH_TUNNEL_BINARY: opts.tunnelBinary as string, REACH_TUNNEL_DIR: opts.tunnelDir as string,
+    ...(opts.serverOnly ? {} : { REACH_TUNNEL_BINARY: opts.tunnelBinary as string, REACH_TUNNEL_DIR: opts.tunnelDir as string }),
   });
 }
 
@@ -363,7 +369,7 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     const report = { command: "deploy", started_at, candidate: brief(candidate), previous_known_good: brief(previousGood) };
     let outcome: { ok: boolean; checks: Check[] };
     try {
-      assertInputFiles(opts);
+      if (!opts.serverOnly) assertInputFiles(opts);
       buildImage({ releaseDir: opts.release as string, tag: image, docker: opts.docker });
       apply(deps, opts, candidate);
       outcome = await verify(deps, opts, candidate);
@@ -420,7 +426,13 @@ export function parseArgs(argv: string[]): Options {
     port: Number(flags.port ?? 8787), adminPort: Number(flags["admin-port"] ?? 8788),
     retries: Number(flags.retries ?? 30), intervalMs: Number(flags["interval-ms"] ?? 2000), ...(flags.evidence === undefined ? {} : { evidence: path.resolve(flags.evidence) }),
   };
-  const tunnel = () => ({ tunnelBinary: path.resolve(need("tunnel-binary")), tunnelDir: path.resolve(need("tunnel-dir")) });
+  // The tunnel is required unless the installation says it has none; naming tunnel inputs together with that is a contradiction.
+  const tunnel = () => {
+    if (flags.tunnel === undefined) return { tunnelBinary: path.resolve(need("tunnel-binary")), tunnelDir: path.resolve(need("tunnel-dir")) };
+    if (flags.tunnel !== "off") throw new Error("--tunnel only accepts off");
+    if (flags["tunnel-binary"] !== undefined || flags["tunnel-dir"] !== undefined) throw new Error("--tunnel off takes no --tunnel-binary or --tunnel-dir");
+    return { serverOnly: true };
+  };
   // The Admin exposure and the private root are deployment policy: every command that applies Compose names them, an unset CI variable (empty value) is refused, and there is no default.
   const policy = () => {
     for (const name of ["admin-bind", "admin-allow-from", "private-path"]) if (need(name) === "") throw new Error(`--${name} must not be empty`);
