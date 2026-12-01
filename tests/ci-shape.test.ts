@@ -79,7 +79,7 @@ test("CI has no dependency on any external project", () => {
   assert.doesNotMatch(ci, /gitgate/i);
 });
 
-test("production delivery: the release job needs every validation job; the default branch deploys automatically and a Task branch through Deploy Candidate, also without a button", () => {
+test("production delivery: the release job needs every validation job; the default branch deploys automatically and Sprint/Task branches through Deploy Candidate, also without a button", () => {
   const release = block("Build Release");
   for (const job of validationJobs) assert.match(release, new RegExp(`- "${job}"`), `Build Release must need ${job}`);
   assert.match(release, /stage: release/);
@@ -89,7 +89,7 @@ test("production delivery: the release job needs every validation job; the defau
   const rules = block(".release-push");
   assert.match(rules, /\$CI_COMMIT_TAG'\n\s+when: never/, "no release for tag pipelines");
   assert.match(rules, /\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH'\n/);
-  assert.match(rules, /\$CI_COMMIT_BRANCH =~ \/\^feature\\\/task-\//, "Task branches get a release");
+  assert.match(rules, /\$CI_COMMIT_BRANCH =~ \/\^feature\\\/\(sprint\|task\)-\//, "Sprint and Task branches get a release");
   assert.doesNotMatch(ci, /task-37|task-\d+/, "no per-Task branch exception");
   const shared = block(".deploy-release");
   assert.match(shared, /- job: "Build Release"\n\s+artifacts: true/, "deploy consumes the release of the same pipeline");
@@ -102,7 +102,7 @@ test("production delivery: the release job needs every validation job; the defau
   const candidate = block("Deploy Candidate");
   assert.match(candidate, /extends: \.deploy-release/, "one deployment script, no copy");
   assert.match(candidate, /\$CI_COMMIT_TAG'\n\s+when: never/, "never for a tag pipeline");
-  assert.match(candidate, /\$CI_COMMIT_BRANCH =~ \/\^feature\\\/task-\/'\n/, "Task branches only");
+  assert.match(candidate, /\$CI_COMMIT_BRANCH =~ \/\^feature\\\/\(sprint\|task\)-\/'\n/, "Sprint and Task branches only");
   assert.doesNotMatch(candidate, /when: manual|allow_failure/, "PO order: no button, it runs after Build Release passes");
   assert.doesNotMatch(candidate, /\$CI_DEFAULT_BRANCH/, "never the default branch");
   assert.match(block("Rollback Production"), /\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH'\n\s+when: manual\n\s+allow_failure: true/);
