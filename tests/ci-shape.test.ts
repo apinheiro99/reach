@@ -145,6 +145,19 @@ test("the staging gate runs after Deploy Staging on the same release, on deliver
   assert.doesNotMatch(block("Rollback Production"), /Staging Gate/, "rollback never waits for staging");
 });
 
+test("the STAGING E2E suite is a blocking job after the gate, serialized with staging deploys, and both production deploys need it", () => {
+  const e2e = block("Staging E2E");
+  assert.match(e2e, /extends: \.release-push/, "delivery branches only, never a Task branch");
+  assert.match(e2e, /- job: "Staging Gate"/, "it runs only against a release the gate accepted");
+  assert.match(e2e, /resource_group: reach-staging/, "no staging deploy changes the Server while the suite runs");
+  assert.match(e2e, /environment:\n\s+name: staging\n\s+action: verify/);
+  assert.match(e2e, /node scripts\/git-ci\/staging-e2e\.ts --service-url "http:\/\/\$REACH_DEPLOY_HOST:8787" --admin-url "http:\/\/\$REACH_DEPLOY_HOST:8788" --evidence e2e-evidence\/staging-e2e\.json/);
+  assert.match(e2e, /when: always[\s\S]*- e2e-evidence\//, "the evidence is kept on failure too");
+  assert.doesNotMatch(e2e, /allow_failure|when: manual|retry|remote-deploy|tags:/, "a failing case blocks, and nothing retries it to green");
+  for (const name of ["Deploy Production", "Deploy Candidate"]) assert.match(block(name), /needs:[\s\S]*- job: "Staging E2E"/, `${name} is blocked by a failed regression case`);
+  assert.doesNotMatch(block("Rollback Production"), /Staging E2E/, "rollback never waits for staging");
+});
+
 test("runner routing: jobs default to the logical reach tag; only publication names the docker-prod host", () => {
   assert.match(block("default"), /tags:\n\s+- reach\n/);
   assert.deepEqual([...ci.matchAll(/^ +tags:\n +- (\S+)$/gm)].map((m) => m[1]), ["reach", "docker-prod"]);
