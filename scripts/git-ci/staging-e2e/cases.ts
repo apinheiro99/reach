@@ -228,6 +228,33 @@ export const cases: Case[] = [
     },
   },
   {
+    id: "incompatible-build-lifecycle",
+    regression: "Task #221: an incompatible Client is refused with INCOMPATIBLE_BUILD naming both exact builds when unknown, and a known enabled one stays live management-only; Admin reports the same two builds, never a browser inference",
+    async run(ctx) {
+      const oldBuild = `e2e-old-${ctx.runId}`;
+      const refused = await ctx.startClient({ name: "refused", build: oldBuild });
+      ctx.onCleanup(() => refused.retire(ctx.admin));
+      await ctx.until("the unknown incompatible Client terminally refused", async () => refused.refusal()?.code === "INCOMPATIBLE_BUILD");
+      assert.deepEqual(refused.refusal()?.details, { client_build: oldBuild, server_build: ctx.build }, "the refusal names the Client build and the Server build");
+      assert.equal(await clientRow(ctx, refused.id), undefined, "a refused unknown Client is never enrolled");
+
+      const client = await enrol(ctx, "lifecycle");
+      client.stop();
+      await ctx.until("the stopped Client Offline", async () => (await clientRow(ctx, client.id))?.online === false);
+      const old = await ctx.startClient({ name: "lifecycle", build: oldBuild, identity: client.identity });
+      ctx.onCleanup(async () => old.stop());
+      const view = await ctx.until("the enabled Client live and incompatible", async () => {
+        const row = await clientRow(ctx, client.id);
+        return row?.online === true && row.compatible === false ? await clientsView(ctx) : null;
+      });
+      const row = view.clients.find((c: Untrusted) => c.client_id === client.id);
+      assert.equal(row.client_build, oldBuild, "Admin reports the exact Client build");
+      assert.equal(view.server_build, ctx.build, "and the exact Server build");
+      assert.equal(row.status, "enabled", "Access stays ON: management-only, not disabled");
+      assert.equal(old.refusal(), null, "a known enabled incompatible Client is not terminally refused");
+    },
+  },
+  {
     id: "linux-root-policy",
     regression: "Task #258 (Linux): a project root outside the Client's REACH_ROOTS is applied, broad roots are accepted by the Server and gated in the UI, an invalid root is refused and the last-known-good root keeps serving",
     async run(ctx) {
