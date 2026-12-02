@@ -112,7 +112,58 @@ test("production delivery: the release job needs every validation job; the defau
   const manual = ci.match(/when: manual/g) ?? [];
   assert.equal(manual.length, ci.match(/when: manual\n\s+allow_failure: true/g)?.length, "every manual job is allow_failure: true, so no pipeline is left blocked in manual");
   assert.equal(manual.length, 1, "Rollback Production is the only manual job");
-  assert.ok(ci.indexOf("  - validate\n") < ci.indexOf("  - release\n") && ci.indexOf("  - release\n") < ci.indexOf("  - deploy\n"), "stage order: validate, release, deploy");
+});
+
+const stageList = (): string[] => [...ci.slice(ci.indexOf("\nstages:"), ci.indexOf("\ndefault:")).matchAll(/^ {2}- (\w+)$/gm)].map((m) => m[1]!);
+// The templates a job extends, in order.
+function parentsOf(job: string): string[] {
+  const m = /^ {2}extends:(?:[ ]*\n((?: {4}- .+\n?)+)|[ ]+(.+))/m.exec(block(job));
+  return (m?.[1] ?? m?.[2] ?? "").split("\n").map((l) => l.replace(/^\s*- /, "").trim()).filter(Boolean);
+}
+// A job's stage is its own `stage:` or the one of a template it extends.
+const stageOf = (job: string): string => /^ {2}stage: (\w+)$/m.exec(block(job))?.[1] ?? parentsOf(job).map(stageOf).find(Boolean) ?? "";
+// The job names in a job's own `needs:`, or in the one of a template it extends.
+function needsOf(job: string): string[] {
+  const own = /^ {2}needs:(?: \[\]|\n((?: {4}.+\n?)+))/m.exec(block(job));
+  if (own) return [...(own[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!);
+  return parentsOf(job).map(needsOf).find((n) => n.length > 0) ?? [];
+}
+
+test("the delivery order is exactly eight stages, and every job sits in the stage that names its step", () => {
+  assert.deepEqual(stageList(), ["validate", "tag", "release", "deploy_staging", "verify_staging", "e2e_staging", "deploy_production", "evidence"]);
+  const expected: Record<string, string> = {
+    "ci-tag-green": "tag",
+    "ci-tag-red": "tag",
+    "Build Release": "release",
+    "Publish GitHub": "release",
+    "Deploy Staging": "deploy_staging",
+    "Staging Gate": "verify_staging",
+    "Staging E2E": "e2e_staging",
+    "Deploy Production": "deploy_production",
+    "Deploy Candidate": "deploy_production",
+    "Rollback Production": "deploy_production",
+    "Delivery Evidence": "evidence",
+  };
+  for (const job of validationJobs) expected[job] = "validate";
+  for (const [job, stage] of Object.entries(expected)) assert.equal(stageOf(job), stage, `${job} belongs to ${stage}`);
+  assert.doesNotMatch(ci, /stage: (deploy|publish)$/m, "the retired deploy and publish stages are gone");
+});
+
+test("stage order is not bypassed: a needs edge never points to a later stage, and production waits for both staging verifications", () => {
+  const order = stageList();
+  for (const job of ["Build Release", "Publish GitHub", "Deploy Staging", "Staging Gate", "Staging E2E", "Deploy Production", "Deploy Candidate", "Delivery Evidence"]) {
+    const deps = needsOf(job);
+    assert.ok(deps.length > 0, `${job} lists its prerequisites`);
+    for (const dep of deps) assert.ok(order.indexOf(stageOf(dep)) <= order.indexOf(stageOf(job)), `${job} needs ${dep}, which must not be in a later stage`);
+  }
+  assert.ok(needsOf("Staging Gate").includes("Deploy Staging"), "the gate follows the staging deploy");
+  assert.ok(needsOf("Staging E2E").includes("Staging Gate"), "the regression suite follows the gate");
+  for (const name of ["Deploy Production", "Deploy Candidate"]) {
+    assert.ok(needsOf(name).includes("Staging Gate") && needsOf(name).includes("Staging E2E"), `${name} waits for both staging verifications`);
+    assert.ok(needsOf(name).includes("Build Release"), `${name} promotes the pipeline's Build Release`);
+  }
+  assert.ok(needsOf("Deploy Production").includes("Publish GitHub"), "a failed publication still blocks Deploy Production");
+  assert.deepEqual(needsOf("Rollback Production"), [], "rollback stays independent of the staging stages");
 });
 
 test("production delivery: the runner only transports to the environment's controller, serialized per environment, with evidence and no target literal", () => {
@@ -191,6 +242,9 @@ test("the delivery record is built after the gates and the production deploy, ru
   assert.match(b, /- delivery-evidence\//);
   assert.doesNotMatch(b, /remote-deploy|ssh |docker|tags:|resource_group|environment:/, "no deployment, no target access");
   assert.doesNotMatch(b, /when: manual/, "never a click");
+  assert.match(b, /stage: evidence/, "the last stage");
+  assert.doesNotMatch(b, /allow_failure/, "evidence is a collector, not an exception to the stage order");
+  assert.match(ci, /green Delivery Evidence means the record was written, NOT that validation or deployment succeeded/, "its role is explicit in the pipeline file");
 });
 
 test("runner routing: jobs default to the logical reach tag; only publication names the docker-prod host", () => {
@@ -201,11 +255,9 @@ test("runner routing: jobs default to the logical reach tag; only publication na
 const gitgateConfig = JSON.parse(readFileSync(new URL("../.gitgate.json", import.meta.url), "utf8")) as Record<string, unknown>;
 const publishScript = readFileSync(new URL("../scripts/git-ci/publish-github.ts", import.meta.url), "utf8");
 
-test("GitHub publication is CI-owned: a publish stage between release and deploy, default-branch push only", () => {
-  const stages = ci.slice(ci.indexOf("stages:"), ci.indexOf("default:"));
-  assert.deepEqual([...stages.matchAll(/^ {2}- (\w+)$/gm)].map((m) => m[1]), ["validate", "tag", "release", "publish", "deploy"]);
+test("GitHub publication is CI-owned: it runs in the release stage, before any deploy, default-branch push only", () => {
   const b = block("Publish GitHub");
-  assert.match(b, /stage: publish/);
+  assert.match(b, /stage: release/);
   assert.match(b, /\$CI_COMMIT_TAG'\n\s+when: never/, "never for a tag pipeline");
   assert.match(b, /\$CI_PIPELINE_SOURCE == "push" && \$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH'\n/);
   assert.doesNotMatch(b, /feature\/|when: manual|allow_failure/, "no Task branch, no button, always blocking");
