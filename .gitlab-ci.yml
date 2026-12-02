@@ -10,12 +10,19 @@
 # release over pinned SSH to the target of the job's GitLab environment, and deploy/prod/deploy.ts owns the transaction there.
 image: node:24-bookworm
 
+# The eight stages ARE the delivery order; each blocking stage must pass before the next one starts:
+# validate -> tag -> release (Build Release, Publish GitHub) -> deploy_staging -> verify_staging (Staging Gate) -> e2e_staging (Staging E2E)
+# -> deploy_production (Deploy Production / Deploy Candidate; Rollback Production is manual) -> evidence (Delivery Evidence).
+# `needs` is used only to carry the Build Release artifact and to name a job's explicit prerequisites, never to skip a stage.
 stages:
   - validate
   - tag
   - release
-  - publish
-  - deploy
+  - deploy_staging
+  - verify_staging
+  - e2e_staging
+  - deploy_production
+  - evidence
 
 default:
   # Logical project tag, never a host name: any further runner host joins by carrying it.
@@ -200,7 +207,7 @@ ci-tag-red:
 
 # Publication of the exact tested commit and its green tag: default-branch push only, never a tag pipeline or a Task branch. Credentials live only under the host-local private root.
 "Publish GitHub":
-  stage: publish
+  stage: release
   tags:
     - docker-prod
   variables:
@@ -220,7 +227,6 @@ ci-tag-red:
     - node scripts/git-ci/publish-github.ts
 
 .deploy-job:
-  stage: deploy
   before_script: []
   interruptible: false
   artifacts:
@@ -243,6 +249,7 @@ ci-tag-red:
 
 # One lock per environment: staging never waits for production, and every production change (deploy or rollback) shares one.
 .production:
+  stage: deploy_production
   environment:
     name: production
   resource_group: reach-production
@@ -250,6 +257,7 @@ ci-tag-red:
 # Direct-access staging: the Server alone, no tunnel.
 "Deploy Staging":
   extends: .deploy-release
+  stage: deploy_staging
   environment:
     name: staging
   resource_group: reach-staging
@@ -264,7 +272,7 @@ ci-tag-red:
 # Independent acceptance of the running staging Server, seen from the runner: production deploys only after it passes. It reads, never deploys.
 "Staging Gate":
   extends: .release-push
-  stage: deploy
+  stage: verify_staging
   before_script:
     - npm ci --cache .npm --prefer-offline --no-audit --no-fund
   environment:
@@ -287,7 +295,7 @@ ci-tag-red:
 # once (scripts/git-ci/staging-e2e/cases.ts). It shares the staging resource group, so no deploy changes the Server while it runs, and a failed case stops both production deploys.
 "Staging E2E":
   extends: .release-push
-  stage: deploy
+  stage: e2e_staging
   resource_group: reach-staging
   before_script:
     - npm ci --cache .npm --prefer-offline --no-audit --no-fund
@@ -343,8 +351,9 @@ ci-tag-red:
 
 # The one-page record of this pipeline (commit, release build id and manifest digest, STAGING gate and E2E results, PRODUCTION result and previous known-good), built from the evidence the jobs already keep.
 # It runs whatever happened upstream so a failed promotion is documented too; it reads and writes files only.
+# It is an evidence collector, never a gate: a green Delivery Evidence means the record was written, NOT that validation or deployment succeeded (read the record, or the upstream jobs).
 "Delivery Evidence":
-  stage: deploy
+  stage: evidence
   before_script: []
   interruptible: false
   needs:
