@@ -8,7 +8,6 @@ import { ConfigError, parseClientAutoUpdateUpdate, parseClientDisplayNameUpdate 
 import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 import { renderAdminPage } from "./admin-page.ts";
 import { LOGO_PNG } from "./admin-ui/assets.ts";
-import { createDevReload, DEV_RELOAD_PATH } from "./admin-ui/dev-reload.ts";
 import { endpointCatalog } from "./endpoint-catalog.ts";
 import { buildHealth, type HealthDeps } from "./health.ts";
 import { DEFAULT_LOG_LIMITS, readLogs } from "./log-reader.ts";
@@ -46,8 +45,6 @@ export type AdminDeps = Omit<HealthDeps, "uptimeSeconds"> & {
   artifactsDir?: string;
   /** Which installer scripts the release artifacts can serve; omitted means none. Only the endpoint catalog reads it. */
   installers?: { sh: boolean; ps1: boolean };
-  /** DEV only: serve the reload event stream and add its script to the page. */
-  devLiveReload?: boolean;
 };
 
 const send = (res: ServerResponse, status: number, body?: unknown): void => {
@@ -75,8 +72,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
   const uptimeSeconds = deps.uptimeSeconds ?? process.uptime;
   const logger = deps.logger ?? NO_LOGGER;
   const audit = deps.audit ?? NO_AUDIT;
-  const page = renderAdminPage({ devLiveReload: deps.devLiveReload === true, ...(deps.adminUser === undefined ? {} : { adminUser: deps.adminUser }) });
-  const devReload = deps.devLiveReload === true ? createDevReload() : undefined;
+  const page = renderAdminPage(deps.adminUser === undefined ? {} : { adminUser: deps.adminUser });
 
   /** Runs one config change; on success the Clients get the new policies exactly once, on a refusal nothing changed. Audited once either way. */
   const change = async (res: ServerResponse, action: string, target: string | undefined, apply: () => unknown): Promise<void> => {
@@ -142,7 +138,6 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       if (method !== "GET") return send(res, 405);
       return void res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=3600" }).end(LOGO_PNG);
     }
-    if (devReload && pathname === DEV_RELOAD_PATH) return method === "GET" ? devReload(res) : send(res, 405);
     if (pathname === "/admin/api/state") {
       if (method !== "GET") return send(res, 405);
       return send(res, 200, { setup_mode: !config.isActive(), health: buildHealth({ ...deps, uptimeSeconds }), runtime: { admin_autosave_debounce_ms: config.runtimeSettings().admin_autosave_debounce_ms } });

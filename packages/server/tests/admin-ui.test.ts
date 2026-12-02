@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +13,6 @@ import { renderAdminPage } from "../src/admin-page.ts";
 import { NAV_ITEMS } from "../src/admin-ui/nav.ts";
 import { COMPONENT_JS, REDRAW_JS } from "../src/admin-ui/components.ts";
 import { CLIENTS_JS } from "../src/admin-ui/clients.ts";
-import { watchSources } from "../src/admin-ui/dev-reload.ts";
 
 const SRC = path.join(import.meta.dirname, "..", "src");
 const UI_DIR = path.join(SRC, "admin-ui");
@@ -137,7 +136,7 @@ test("page: vanilla and self-contained, autosave states, no Save button, no fram
   assert.ok(!/<script[^>]*\ssrc=|<link[^>]*rel="stylesheet"|https?:\/\/(?!www\.w3\.org)/.test(page), "no remote or external resource");
   assert.ok(!/react|vue|svelte|angular|jquery|tailwind|vite/i.test(page));
   assert.ok(!/linked-?loop|link-?loop/i.test(page), "the rejected linked-loop mark is not referenced");
-  assert.ok(!page.includes("EventSource"), "no live reload outside DEV");
+  assert.ok(!page.includes("EventSource"), "no event stream in the page");
 });
 
 test("Clients screen: the approved reference as structure: six counters in order, one search, one status filter, the six columns, two unlabeled toggles and one Rotate Key per row, a highlighted Pending row, only canonical components", () => {
@@ -173,27 +172,12 @@ test("logo: served from the approved REACH mark, byte for byte, and referenced b
   await rt.close();
 });
 
-test("DEV live reload: off by default, and when on the stream carries one instance id that the page compares to reload once", async () => {
-  const off = await start();
-  assert.equal((await fetch(`${off.url}/admin/api/dev-reload`)).status, 404, "no reload route in the default process");
-  assert.ok(!(await (await fetch(`${off.url}/admin`)).text()).includes("EventSource"));
-  await off.close();
-  const read1 = async (url: string) => {
-    const ctl = new AbortController();
-    const res = await fetch(`${url}/admin/api/dev-reload`, { signal: ctl.signal });
-    assert.equal(res.headers.get("content-type"), "text/event-stream");
-    const chunk = new TextDecoder().decode((await res.body!.getReader().read()).value);
-    ctl.abort();
-    return chunk;
-  };
-  const a = await start({ devLiveReload: true });
-  const b = await start({ devLiveReload: true });
-  assert.match(await (await fetch(`${a.url}/admin`)).text(), /new EventSource\("\/admin\/api\/dev-reload"\)/);
-  const first = await read1(a.url);
-  assert.equal(await read1(a.url), first, "the same process always answers the same instance id");
-  assert.notEqual(await read1(b.url), first, "a restarted process answers a different instance id, which is what makes the page reload");
-  await a.close();
-  await b.close();
+test("no dev live reload: the route, script, flag and source are gone from the Admin server", async () => {
+  const rt = await start();
+  assert.equal((await fetch(`${rt.url}/admin/api/dev-reload`)).status, 404, "no reload route");
+  assert.ok(!(await (await fetch(`${rt.url}/admin`)).text()).includes("EventSource"), "no reload script in the page");
+  await rt.close();
+  assert.ok(!Object.keys(uiSource).includes("dev-reload.ts"), "the reload source is deleted");
 });
 
 test("admin peers: with a peer policy an outside address gets 403 on every admin route, an allowed one is served", async () => {
@@ -203,22 +187,6 @@ test("admin peers: with a peer policy an outside address gets 403 on every admin
   const open = await start({ allowFrom: (peer) => peer === "127.0.0.1" || peer === "::ffff:127.0.0.1" });
   assert.equal((await fetch(`${open.url}/admin`)).status, 200);
   await open.close();
-});
-
-test("DEV source watcher: one polling watcher fires once when a source file time changes, which is what a network share needs", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "reach-watch-"));
-  const file = path.join(dir, "a.ts");
-  writeFileSync(file, "x");
-  let fired = 0;
-  watchSources([dir], () => fired++);
-  await new Promise((r) => setTimeout(r, 300)); // the watcher takes its baseline stat asynchronously; change the file only after it
-  const later = new Date(Date.now() + 60_000);
-  utimesSync(file, later, later);
-  await new Promise((r) => setTimeout(r, 2500));
-  assert.equal(fired, 1, "one change, one restart request");
-  utimesSync(file, new Date(Date.now() + 120_000), new Date(Date.now() + 120_000));
-  await new Promise((r) => setTimeout(r, 2200));
-  assert.equal(fired, 1, "never a second request from the same process");
 });
 
 test("identity badge: one primitive renders either an icon or an image, and Client identities use the canonical REACH mark", () => {
