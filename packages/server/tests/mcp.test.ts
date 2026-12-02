@@ -65,6 +65,16 @@ test("fs_find with an exact filename routes unchanged with path and limit omitte
   await rt.close();
 });
 
+test("the public exec_run description advertises one tool for Linux and Windows, never a Linux-only contract", async () => {
+  const rt = await startRuntime();
+  const tool = (await listTools(rt)).find((t) => t.name === "exec_run") as Tool & { description?: string };
+  assert.match(tool.description ?? "", /Linux/);
+  assert.match(tool.description ?? "", /Windows/);
+  assert.doesNotMatch(tool.description ?? "", /Linux[- ]only/i);
+  assert.equal((await listTools(rt)).filter((t) => /^exec_run/.test(t.name)).length, 1, "one exec_run tool, no platform variant");
+  await rt.close();
+});
+
 test("discovery shows logical clients, projects, modes and online state, and nothing private", async () => {
   const rt = await startRuntime();
   const client = await rt.connectClient();
