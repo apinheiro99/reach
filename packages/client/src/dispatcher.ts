@@ -3,9 +3,8 @@
 // capabilities. Reads run at once; mutations of one project run one at a time in arrival order, and a mutation that
 // outlives its response deadline is reported indeterminate but keeps its place in the queue until it really settles. A
 // command is not queued: a project runs one at a time and refuses a second as BUSY. Nothing is ever replayed.
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { createGitCompat, type GitInspector } from "@reach-mcp/git-compat";
 import { FilesystemReader, FilesystemWriter, FsError, readPdf, type PdfReadResult } from "@reach-mcp/shared/filesystem";
 import {
   capabilityDenial,
@@ -17,6 +16,7 @@ import {
   PolicyRefusalReason,
   ResponseEnvelope,
   toWireError,
+  type GitRead,
   type Operation,
   type OperationResult,
   type PolicySync,
@@ -25,6 +25,7 @@ import {
 } from "@reach-mcp/shared/wire";
 import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
 import { runCommand, type CommandRunner } from "./command-runner.ts";
+import { GitInspector } from "./git-inspector.ts";
 import { acceptEffectivePolicy } from "./project-root.ts";
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 
@@ -59,7 +60,7 @@ export function buildRuntime(policy: EffectiveProjectPolicy): ProjectRuntime {
   const common = { root: policy.physical_root, limits: policy.limits, extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs };
   const reader = new FilesystemReader(common);
   const writer = policy.capabilities.write ? new FilesystemWriter({ ...common, allowGlobs: policy.writable_globs }) : null;
-  const git = existsSync(path.join(policy.physical_root, ".git")) ? createGitCompat({ enabled: true, root: policy.physical_root, extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs }) : null;
+  const git = existsSync(path.join(policy.physical_root, ".git")) ? new GitInspector({ root: realpathSync(policy.physical_root), extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs }) : null;
   return { reader, writer, git, pdf: (input, options) => readPdf(reader, input, options) };
 }
 
@@ -240,16 +241,8 @@ export class ClientDispatcher {
         const r = await writeable(writer).remove(op.path);
         return { op: op.op, path: r.path, moved_to: r.movedTo };
       }
-      case "git_status": {
-        const r = await inspector(git).status();
-        return { op: op.op, branch: r.branch, clean: r.clean, entries: r.entries, hidden_by_policy: r.hiddenByPolicy };
-      }
-      case "git_diff":
-        return { op: op.op, ...(await inspector(git).diff({ base: op.base, head: op.head, staged: op.staged, paths: op.paths, stat: op.stat })) };
-      case "git_log":
-        return { op: op.op, ...(await inspector(git).log({ rev: op.rev, count: op.count, paths: op.paths })) };
-      case "git_show":
-        return { op: op.op, ...(await inspector(git).show({ rev: op.rev, paths: op.paths, stat: op.stat })) };
+      case "git_read":
+        return { op: op.op, git: await readGit(inspector(git), op.git) };
     }
   }
 }
@@ -263,6 +256,22 @@ function authorize(policy: EffectiveProjectPolicy, op: Operation): void {
 function writeable(writer: ProjectRuntime["writer"]): NonNullable<ProjectRuntime["writer"]> {
   if (!writer) throw new FsError("DENIED", "project is read-only");
   return writer;
+}
+
+/** One allowlisted Git action on the project's inspector; the action picks a fixed method, never a command. */
+async function readGit(git: NonNullable<ProjectRuntime["git"]>, request: GitRead): Promise<Extract<OperationResult, { op: "git_read" }>["git"]> {
+  switch (request.action) {
+    case "status": {
+      const r = await git.status();
+      return { action: "status", branch: r.branch, clean: r.clean, entries: r.entries, hidden_by_policy: r.hiddenByPolicy };
+    }
+    case "diff":
+      return { action: "diff", ...(await git.diff({ base: request.base, head: request.head, staged: request.staged, paths: request.paths, stat: request.stat })) };
+    case "log":
+      return { action: "log", ...(await git.log({ rev: request.rev, count: request.count, paths: request.paths })) };
+    case "show":
+      return { action: "show", ...(await git.show({ rev: request.rev, paths: request.paths, stat: request.stat })) };
+  }
 }
 
 function inspector(git: ProjectRuntime["git"]): NonNullable<ProjectRuntime["git"]> {

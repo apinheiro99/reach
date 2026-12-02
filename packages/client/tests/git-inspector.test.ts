@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createGitCompat, DEFAULT_GIT_LIMITS, GitInspector, type GitLimits } from "../src/index.ts";
+import { DEFAULT_GIT_LIMITS, GitInspector, type GitLimits } from "../src/git-inspector.ts";
 import { FsError } from "@reach-mcp/shared/filesystem";
 
 const here = import.meta.dirname;
@@ -227,17 +227,15 @@ test("the module offers only read-only subcommands and no generic runner or shel
   assert.deepEqual(publicMethods.sort(), ["diff", "log", "show", "status"]);
 });
 
-test("disable and removal boundary: disabled gives no inspector and core never imports git-compat", () => {
-  assert.equal(createGitCompat({ enabled: false, root }), null);
-  assert.ok(createGitCompat({ enabled: true, root }) instanceof GitInspector);
-  const sharedSrc = path.join(here, "../../../shared/src");
+test("ownership boundary: Git inspection is Client-local and shared core never imports it or starts subprocesses", () => {
+  const sharedSrc = path.join(here, "../../shared/src");
   const walk = (dir: string): string[] => readdirSync(dir).flatMap((n) => (statSync(path.join(dir, n)).isDirectory() ? walk(path.join(dir, n)) : [path.join(dir, n)]));
   for (const file of walk(sharedSrc)) {
     const text = readFileSync(file, "utf8");
-    assert.ok(!/git-compat|packages\/legacy/.test(text), `${file} must not reference the legacy module`);
+    assert.ok(!/git-inspector|git-compat|packages\/legacy/.test(text), `${file} must not reference the Client Git inspector`);
     assert.ok(!/node:child_process/.test(text), `${file} must not start subprocesses`);
   }
-  // the legacy package only reaches into shared through its public filesystem entry, never through a relative path
+  // the inspector only reaches into shared through its public filesystem entry, never through a relative path
   const own = readFileSync(path.join(here, "../src/git-inspector.ts"), "utf8");
   assert.deepEqual([...own.matchAll(/from "(@reach-mcp\/[^"]+)"/g)].map((m) => m[1]), ["@reach-mcp/shared/filesystem"]);
   assert.deepEqual([...own.matchAll(/from "(\.\.[^"]*)"/g)].map((m) => m[1]), []);

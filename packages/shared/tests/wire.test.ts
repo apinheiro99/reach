@@ -62,7 +62,7 @@ test("handshake: a valid hello parses; empty identity or build, malformed key or
 test("there is no protocol field or version negotiation anywhere in the contract", () => {
   assert.equal(ClientHello.safeParse({ ...hello, protocol: 1 }).success, false);
   assert.equal(ClientHello.safeParse({ ...hello, protocol_version: "1.0.0" }).success, false);
-  assert.equal(RequestEnvelope.safeParse(request({ op: "git_status" }, { protocol: 1 })).success, false);
+  assert.equal(RequestEnvelope.safeParse(request({ op: "git_read", git: { action: "status" } }, { protocol: 1 })).success, false);
   const dir = path.join(import.meta.dirname, "../src/wire");
   for (const file of readdirSync(dir)) {
     const text = readFileSync(path.join(dir, file), "utf8");
@@ -185,21 +185,35 @@ test("every filesystem operation validates its arguments; mutations are distinct
   assert.deepEqual(ops.filter((op) => requiredCapability(op) === "write"), ["fs_write", "fs_edit", "fs_remove"]);
   assert.deepEqual(ops.filter((op) => requiredCapability(op) === "execute"), ["exec_run"]);
   assert.equal(isMutation("exec_run"), false, "a command never enters the filesystem mutation queue");
-  assert.equal(capabilityDenial({ read: false, write: true, execute: true }, "git_status")?.code, "DENIED", "capabilities never imply each other");
+  assert.equal(capabilityDenial({ read: false, write: true, execute: true }, "git_read")?.code, "DENIED", "capabilities never imply each other");
   assert.equal(capabilityDenial({ read: false, write: true, execute: false }, "fs_write"), null);
   assert.equal(isMutation("fs_write"), true);
   assert.equal(isMutation("fs_read"), false);
-  assert.equal(isMutation("git_diff"), false);
+  assert.equal(isMutation("git_read"), false);
 });
 
-test("git operations are read-only and typed", () => {
-  for (const op of [{ op: "git_status" }, { op: "git_diff", base: "HEAD~1", head: "HEAD", staged: false, paths: ["a"], stat: true }, { op: "git_log", rev: "main", count: 3 }, { op: "git_show", rev: "HEAD", stat: true }]) {
-    assert.ok(Operation.safeParse(op).success, op.op);
+test("git_read is the one Git operation: read-only, typed, needing Read and never Execute", () => {
+  for (const git of [{ action: "status" }, { action: "diff", base: "HEAD~1", head: "HEAD", staged: false, paths: ["a"], stat: true }, { action: "log", rev: "main", count: 3 }, { action: "show", rev: "HEAD", stat: true }]) {
+    assert.ok(Operation.safeParse({ op: "git_read", git }).success, git.action);
   }
-  assert.equal(Operation.safeParse({ op: "git_show" }).success, false, "show needs a rev");
-  assert.equal(Operation.safeParse({ op: "git_log", count: 0 }).success, false);
-  const names = Operation.options.map((o) => o.shape.op.value).filter((n) => n.startsWith("git_"));
-  assert.deepEqual(names, ["git_status", "git_diff", "git_log", "git_show"]);
+  assert.equal(Operation.safeParse({ op: "git_read", git: { action: "show" } }).success, false, "show needs a rev");
+  assert.equal(Operation.safeParse({ op: "git_read", git: { action: "log", count: 0 } }).success, false);
+  assert.deepEqual(Operation.options.map((o) => o.shape.op.value).filter((n) => n.startsWith("git")), ["git_read"]);
+  assert.equal(requiredCapability("git_read"), "read");
+  assert.equal(capabilityDenial({ read: true, write: false, execute: false }, "git_read"), null, "Read alone allows git_read");
+  assert.equal(capabilityDenial({ read: true, write: false, execute: false }, "exec_run")?.code, "DENIED", "the same project still refuses exec_run");
+});
+
+test("git_read cannot express a mutation, a raw command or extra arguments", () => {
+  for (const action of ["commit", "add", "reset", "checkout", "switch", "merge", "rebase", "push", "fetch", "pull", "config", "clean", "stash", "tag", "branch", "apply", "rm", "mv"]) {
+    assert.equal(Operation.safeParse({ op: "git_read", git: { action } }).success, false, action);
+  }
+  for (const extra of [{ args: ["--exec=x"] }, { command: "git status" }, { flags: ["-c"] }, { cwd: "." }]) {
+    assert.equal(Operation.safeParse({ op: "git_read", git: { action: "status", ...extra } }).success, false, JSON.stringify(extra));
+    assert.equal(Operation.safeParse({ op: "git_read", git: { action: "status" }, ...extra }).success, false, JSON.stringify(extra));
+  }
+  assert.equal(Operation.safeParse({ op: "git_read", git: "status" }).success, false, "no string form");
+  for (const op of ["git_status", "git_diff", "git_log", "git_show"]) assert.equal(Operation.safeParse({ op }).success, false, `${op} is gone`);
 });
 
 test("results: image bytes travel as base64 with metadata, never as a Buffer", () => {
@@ -224,9 +238,10 @@ test("results: pdf pagination, read, search, list, find and git shapes validate 
   assert.equal(OperationResult.safeParse({ op: "fs_list", path: ".", entries: [{ path: "a", type: "symlink" }], truncated: false }).success, false);
   assert.ok(OperationResult.safeParse({ op: "fs_find", path: ".", pattern: "a", matches: [], truncated: false, scanned: 4 }).success);
   assert.ok(OperationResult.safeParse({ op: "fs_search", path: ".", mode: "text", summary: [{ pattern: "a", matches: 2 }], matches: [{ pattern: "a", path: "a", line: 1, text: "a" }], truncated: false, files_scanned: 1, files_skipped: { too_large: 0, binary: 0, secret_content: 0 }, stopped_by: null }).success);
-  assert.ok(OperationResult.safeParse({ op: "git_status", branch: "main", clean: false, entries: [{ status: " M", path: "a" }], hidden_by_policy: 1 }).success);
-  assert.ok(OperationResult.safeParse({ op: "git_log", commits: [{ hash: "a".repeat(40), author: "T", date: "2026-01-01T00:00:00Z", subject: "s" }], truncated: false }).success);
-  assert.ok(OperationResult.safeParse({ op: "git_diff", output: "diff", truncated: false }).success);
+  assert.ok(OperationResult.safeParse({ op: "git_read", git: { action: "status", branch: "main", clean: false, entries: [{ status: " M", path: "a" }], hidden_by_policy: 1 } }).success);
+  assert.ok(OperationResult.safeParse({ op: "git_read", git: { action: "log", commits: [{ hash: "a".repeat(40), author: "T", date: "2026-01-01T00:00:00Z", subject: "s" }], truncated: false } }).success);
+  assert.ok(OperationResult.safeParse({ op: "git_read", git: { action: "diff", output: "diff", truncated: false } }).success);
+  assert.equal(OperationResult.safeParse({ op: "git_read", git: { action: "diff", commits: [], truncated: false } }).success, false, "each action keeps its own shape");
   assert.ok(OperationResult.safeParse({ op: "fs_remove", path: "a", moved_to: ".lixeira/2026-11-15/a" }).success);
   assert.ok(OperationResult.safeParse({ op: "fs_edit", path: "a", bytes: 3, replacements: 1 }).success);
   assert.equal(OperationResult.safeParse({ op: "anything" }).success, false);

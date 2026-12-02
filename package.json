@@ -28,7 +28,6 @@
   },
   "workspaces": [
     "packages/shared",
-    "packages/legacy/git-compat",
     "packages/client",
     "packages/server"
   ]

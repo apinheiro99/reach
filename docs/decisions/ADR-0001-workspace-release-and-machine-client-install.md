@@ -8,7 +8,7 @@ The design must keep one source of truth for shared security primitives, avoid S
 
 ## Decision
 
-1. **One source repository, native npm workspaces.** The repository contains explicit Server, Client, shared and isolated legacy Git-compat packages under one root lockfile/install. Package-local behavior/tests remain package-owned; root orchestration/tests cover cross-cutting concerns only.
+1. **One source repository, native npm workspaces.** The repository contains explicit Server, Client and shared packages under one root lockfile/install. Package-local behavior/tests remain package-owned; root orchestration/tests cover cross-cutting concerns only.
 
 2. **Filesystem remove remains single-owned.** `FilesystemWriter` remains the only remove-to-trash owner. Each physical writable root owns its own managed `.lixeira`; cross-filesystem moves use rename first and an EXDEV-only safe copy-then-remove fallback.
 

@@ -1,5 +1,5 @@
-// The typed operation surface (filesystem, command execution and the transitional read-only Git inspection), as plain JSON
-// data. Filesystem and Git arguments mirror the shared reader, writer and inspector; nothing here implements them.
+// The typed operation surface (filesystem, command execution and read-only Git inspection), as plain JSON data.
+// Filesystem and Git arguments mirror the reader, writer and Client Git inspector; nothing here implements them.
 // No generic "operation: string / payload: unknown" escape hatch exists: an unknown op is a validation error.
 import { z } from "zod";
 import { RUNTIME_KNOBS } from "../runtime-settings.ts";
@@ -16,6 +16,18 @@ const globs = z.array(z.string().max(512)).max(50);
 const ProjectRelativePath = WirePath.refine((p) => !/^([\\/]|[A-Za-z]:)/.test(p) && !p.split(/[\\/]/).includes(".."), { message: "must be relative to the project root" });
 
 // ---- requests -------------------------------------------------------------------------------------------------
+
+const gitPaths = z.array(WirePath).max(50);
+const gitRev = z.string().max(100);
+
+/** The only Git actions REACH can express. Anything that changes a repository has no form here. */
+export const GitRead = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("status") }),
+  z.strictObject({ action: z.literal("diff"), base: gitRev.optional(), head: gitRev.optional(), staged: z.boolean().optional(), paths: gitPaths.optional(), stat: z.boolean().optional() }),
+  z.strictObject({ action: z.literal("log"), rev: gitRev.optional(), count: posInt.optional(), paths: gitPaths.optional() }),
+  z.strictObject({ action: z.literal("show"), rev: gitRev.min(1), paths: gitPaths.optional(), stat: z.boolean().optional() }),
+]);
+export type GitRead = z.infer<typeof GitRead>;
 
 export const Operation = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("fs_list"), path: WirePath.optional(), depth: posInt.max(10).optional() }),
@@ -40,11 +52,8 @@ export const Operation = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("fs_remove"), path: WirePath }),
   // one non-interactive command; no stdin, environment, shell, user or elevation choice exists
   z.strictObject({ op: z.literal("exec_run"), command: z.string().min(1).max(WIRE_MAX_COMMAND), cwd: ProjectRelativePath.optional(), timeout_ms: posInt.max(RUNTIME_KNOBS.exec_default_timeout_ms.max).optional() }),
-  // transitional, read-only Git inspection
-  z.strictObject({ op: z.literal("git_status") }),
-  z.strictObject({ op: z.literal("git_diff"), base: z.string().max(100).optional(), head: z.string().max(100).optional(), staged: z.boolean().optional(), paths: z.array(WirePath).max(50).optional(), stat: z.boolean().optional() }),
-  z.strictObject({ op: z.literal("git_log"), rev: z.string().max(100).optional(), count: posInt.optional(), paths: z.array(WirePath).max(50).optional() }),
-  z.strictObject({ op: z.literal("git_show"), rev: z.string().min(1).max(100), paths: z.array(WirePath).max(50).optional(), stat: z.boolean().optional() }),
+  // read-only Git inspection: one allowlisted action with typed arguments, never a command, flag or argument list
+  z.strictObject({ op: z.literal("git_read"), git: GitRead }),
 ]);
 export type Operation = z.infer<typeof Operation>;
 
@@ -62,10 +71,7 @@ const REQUIRED_CAPABILITY = {
   fs_edit: "write",
   fs_remove: "write",
   exec_run: "execute",
-  git_status: "read",
-  git_diff: "read",
-  git_log: "read",
-  git_show: "read",
+  git_read: "read",
 } as const satisfies Record<Operation["op"], keyof ProjectCapabilities>;
 
 export const requiredCapability = (op: Operation["op"]) => REQUIRED_CAPABILITY[op];
@@ -83,6 +89,23 @@ export function capabilityDenial(capabilities: ProjectCapabilities, op: Operatio
 
 const Entry = z.strictObject({ path: WirePath, type: z.enum(["file", "dir"]), size: count.optional() });
 const TextOutput = z.strictObject({ output: text, truncated: z.boolean() });
+
+const GitReadResult = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("status"),
+    branch: z.string().nullable(),
+    clean: z.boolean(),
+    entries: z.array(z.strictObject({ status: z.string().length(2), path: WirePath })),
+    hidden_by_policy: count,
+  }),
+  z.strictObject({ action: z.literal("diff"), ...TextOutput.shape }),
+  z.strictObject({
+    action: z.literal("log"),
+    commits: z.array(z.strictObject({ hash: z.string(), author: z.string(), date: z.string(), subject: z.string() })),
+    truncated: z.boolean(),
+  }),
+  z.strictObject({ action: z.literal("show"), ...TextOutput.shape }),
+]);
 
 export const OperationResult = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("fs_list"), path: WirePath, entries: z.array(Entry), truncated: z.boolean() }),
@@ -144,19 +167,6 @@ export const OperationResult = z.discriminatedUnion("op", [
     stdout_truncated: z.boolean(),
     stderr_truncated: z.boolean(),
   }),
-  z.strictObject({
-    op: z.literal("git_status"),
-    branch: z.string().nullable(),
-    clean: z.boolean(),
-    entries: z.array(z.strictObject({ status: z.string().length(2), path: WirePath })),
-    hidden_by_policy: count,
-  }),
-  z.strictObject({ op: z.literal("git_diff"), ...TextOutput.shape }),
-  z.strictObject({
-    op: z.literal("git_log"),
-    commits: z.array(z.strictObject({ hash: z.string(), author: z.string(), date: z.string(), subject: z.string() })),
-    truncated: z.boolean(),
-  }),
-  z.strictObject({ op: z.literal("git_show"), ...TextOutput.shape }),
+  z.strictObject({ op: z.literal("git_read"), git: GitReadResult }),
 ]);
 export type OperationResult = z.infer<typeof OperationResult>;

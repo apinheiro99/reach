@@ -110,7 +110,7 @@ test("every archive is a self-contained runtime: REACH packages as plain dirs, p
       assert.ok(!list.some((f) => forbidden.test(f)), `${kind}: ${forbidden}`);
     }
   }
-  assert.ok(seen.linux.some((f) => f.includes("lib/git-compat/src/")) && !seen.server.some((f) => f.includes("lib/client/")), "the Client closure has git-compat; the Server has no Client code");
+  assert.ok(seen.linux.some((f) => f.includes("lib/client/src/git-inspector.ts")) && !seen.linux.some((f) => f.includes("git-compat")) && !seen.server.some((f) => f.includes("lib/client/")), "the Client carries its own Git inspector and no git-compat; the Server has no Client code");
   assert.ok(seen.windows.some((f) => f.includes("canvas-win32-x64-msvc")) && !seen.windows.some((f) => f.includes("canvas-linux-")), "the Windows archive carries only its own native binary");
   assert.ok(seen.linux.some((f) => f.includes("canvas-linux-x64-gnu")) && !seen.linux.some((f) => f.includes("canvas-win32-")), "the Linux archive carries only its own native binary");
   const logical = (list: string[]) => list.filter((f) => f.includes("/lib/")).sort();

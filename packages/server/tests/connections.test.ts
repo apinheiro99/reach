@@ -430,7 +430,7 @@ test("a missing capability answers DENIED before anything is sent; the current c
   next.clients[0]!.projects[0]!.capabilities = { read: false, write: true, execute: false };
   writeConfig(next);
   t.config.reload();
-  const revoked = await t.registry.route("laptop", "web", { op: "git_status" });
+  const revoked = await t.registry.route("laptop", "web", { op: "git_read", git: { action: "status" } });
   assert.ok(!revoked.ok && revoked.error.code === "DENIED");
   assert.equal(requests(c).length, 0, "nothing reached the socket");
   void t.registry.route("laptop", "web", { op: "fs_write", path: "a", content: "x" });
