@@ -37,6 +37,8 @@ export type ServerArgs = {
   artifacts?: string;
   /** Direct peers (comma separated addresses or CIDRs) allowed on the admin listener; required when it is not bound to loopback. */
   adminAllowFrom?: string;
+  /** The controller-written deployment status projection (read only, optional): absent or unreadable means the Admin screens show it as unavailable. */
+  deploymentStatus?: string;
   /** The operator label shown top right in the admin UI; the product default when omitted. */
   adminUser?: string;
   /** DEV only: reload an open admin page when the watched process restarts. Off unless this switch is given. */
@@ -49,7 +51,7 @@ const LOOPBACK = "127.0.0.1";
 const LOOPBACK_HOSTS = [LOOPBACK, "::1", "localhost"];
 
 export const SERVER_USAGE =
-  "usage: server --config <file> --proposal <file> --logs <dir> --port <n> --admin-port <n> --build <id> [--host <addr>] [--admin-host <addr>] [--repository-commit <id>] [--artifacts <dir>] [--admin-allow-from <addr-or-cidr,...>] [--admin-user <name>] [--dev-live-reload]";
+  "usage: server --config <file> --proposal <file> --logs <dir> --port <n> --admin-port <n> --build <id> [--host <addr>] [--admin-host <addr>] [--repository-commit <id>] [--artifacts <dir>] [--admin-allow-from <addr-or-cidr,...>] [--deployment-status <file>] [--admin-user <name>] [--dev-live-reload]";
 
 export function parseServerArgs(argv: readonly string[]): ServerArgs {
   const flags = parseFlags(argv, {
@@ -65,6 +67,7 @@ export function parseServerArgs(argv: readonly string[]): ServerArgs {
     artifacts: {},
     "admin-user": {},
     "admin-allow-from": {},
+    "deployment-status": {},
     "dev-live-reload": { boolean: true },
   });
   const text = (name: string) => flags[name] as string;
@@ -84,6 +87,7 @@ export function parseServerArgs(argv: readonly string[]): ServerArgs {
     ...(flags.artifacts === undefined ? {} : { artifacts: text("artifacts") }),
     ...(flags["admin-user"] === undefined ? {} : { adminUser: text("admin-user") }),
     ...(flags["admin-allow-from"] === undefined ? {} : { adminAllowFrom: text("admin-allow-from") }),
+    ...(flags["deployment-status"] === undefined ? {} : { deploymentStatus: text("deployment-status") }),
     devLiveReload: flags["dev-live-reload"] === true,
   };
 }
@@ -120,7 +124,7 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const proposals = new ProposalStore({ path: args.proposal, config, connections, logger, audit });
   const common = { config, connections, proposals, serverBuild: args.build, ...(args.repositoryCommit === undefined ? {} : { repositoryCommit: args.repositoryCommit }) };
   const artifacts = args.artifacts === undefined ? undefined : new DirectoryArtifactSource(args.artifacts);
-  const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), devLiveReload: args.devLiveReload, logsDir: args.logs, ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
+  const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), devLiveReload: args.devLiveReload, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
   const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
   const install = createInstallHandler({ audit, ...(artifacts === undefined ? {} : { artifacts }) });
   const server = createHttpServer({ ...common, transcripts, release, install });

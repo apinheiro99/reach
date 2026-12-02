@@ -716,3 +716,35 @@ test("rollback needs no release, rebuilds nothing, names the exact previous arti
   assert.deepEqual([after.current.build_id, after.previous.build_id, after.deployment_order], ["r1", "r2", 21], "the high-water mark is untouched");
   assert.ok(!JSON.stringify(back.evidence).includes(PRIVATE) && !JSON.stringify(back.evidence).includes(ADMIN_ALLOW), "evidence carries identities and results only, no private path or policy");
 });
+
+const readStatus = (state: string) => JSON.parse(readFileSync(path.join(state, "status", "server-status.json"), "utf8"));
+
+test("the controller alone writes a sanitized status projection for the Server: after a promotion and after a verified rollback, never after a failed candidate", async () => {
+  const w = world({ failImages: new Set(["reach-server:b21"]) });
+  const state = stateDir();
+  const one = make("b20"), two = make("b22"), bad = make("b21");
+  assert.equal((await deploy(opts(w, one.dir, state), w.deps)).exit, 0);
+  const first = readStatus(state);
+  assert.deepEqual([first.schema_version, first.tunnel, first.current.build_id, first.previous, first.verification.ok], [1, "secure-mcp-tunnel", "b20", null, true]);
+  assert.deepEqual(first.verification.checks.map((c: Untrusted) => c.name), ["health", "running-identity", "smoke-data-plane", "smoke-mcp-route", "smoke-tunnel-ready"]);
+  assert.deepEqual(Object.keys(first.current).sort(), ["build_id", "deployed_at", "image", "private_path", "release_sha256", "repository_commit"], "identity only");
+  assert.deepEqual(Object.keys(first.verification.checks[0]).sort(), ["name", "ok"], "check names and results only, no probe detail");
+  assert.doesNotMatch(JSON.stringify(first), /token|secret|key|password|credential|bearer/i, "no secret material in the projection");
+  assert.equal((await deploy(opts(w, bad.dir, state), w.deps)).exit, 1);
+  assert.equal(readStatus(state).current.build_id, "b20", "a failed candidate leaves the last promoted status untouched");
+  assert.equal((await deploy(opts(w, two.dir, state), w.deps)).exit, 0);
+  assert.deepEqual([readStatus(state).current.build_id, readStatus(state).previous.build_id], ["b22", "b20"]);
+  assert.equal((await rollback(opts(w, "", state), w.deps)).exit, 0);
+  const back = readStatus(state);
+  assert.deepEqual([back.current.build_id, back.previous.build_id, back.verification.ok], ["b20", "b22", true]);
+  assert.ok(!existsSync(path.join(state, "status", "server-status.json.tmp")), "written atomically: no temporary file is left");
+});
+
+test("a server-only (direct access) installation records tunnel off, and compose always gets the status directory to mount read-only", async () => {
+  const w = world();
+  const state = stateDir();
+  assert.equal((await deploy(opts(w, make("b23").dir, state, { serverOnly: true, tunnelBinary: undefined, tunnelDir: undefined }), w.deps)).exit, 0);
+  const status = readStatus(state);
+  assert.deepEqual([status.tunnel, status.verification.checks.map((c: Untrusted) => c.name).includes("smoke-tunnel-ready")], ["off", false]);
+  assert.ok(statSync(path.join(state, "status")).isDirectory(), "the directory exists before docker would bind-mount it");
+});

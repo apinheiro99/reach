@@ -13,10 +13,11 @@ export const LAYOUT = {
   config: "/reach-private/config.json",
   proposal: "/reach-private/proposal.json",
   logs: "/reach-private/logs",
+  deploymentStatus: "/reach-deployment/server-status.json",
 };
 
 /** The Server command line for one container start. `layout` is overridable only so tests can run it outside an image. */
-export function serverArgs(env: Record<string, string | undefined>, layout = LAYOUT) {
+export function serverArgs(env: Record<string, string | undefined>, layout: Omit<typeof LAYOUT, "deploymentStatus"> & { deploymentStatus?: string } = LAYOUT) {
   const { release } = JSON.parse(readFileSync(path.join(layout.artifacts, "manifest.json"), "utf8"));
   return [
     layout.server,
@@ -27,6 +28,7 @@ export function serverArgs(env: Record<string, string | undefined>, layout = LAY
     ...(env.REACH_ADMIN_ALLOW_FROM ? ["--admin-allow-from", env.REACH_ADMIN_ALLOW_FROM] : []),
     "--build", release.build_id, "--repository-commit", release.repository_commit,
     "--artifacts", layout.artifacts,
+    ...(layout.deploymentStatus === undefined ? [] : ["--deployment-status", layout.deploymentStatus]),
   ];
 }
 

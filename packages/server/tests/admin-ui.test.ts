@@ -96,7 +96,9 @@ test("layout: full viewport, Overview composition of six counters, three columns
   assert.match(page, /\.sidebar\{[^}]*position:sticky/);
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.stat\(/g)?.length, 6, "six counter cards");
-  for (const title of ["Client Status", "Recent Client Activity", "Server Health", "OpenAI Tunnel", "Private Mount", "Latest Actions"]) assert.ok(overview.includes(`title: "${title}"`), `${title} card`);
+  for (const title of ["Client Status", "Recent Client Activity", "Server Health"]) assert.ok(overview.includes(`title: "${title}"`), `${title} card`);
+  for (const title of ["OpenAI Tunnel", "Private Mount", "Latest Actions"]) assert.ok((uiSource["deployment.ts"] as string).includes(`title: "${title}"`), `${title} card`);
+  assert.ok(overview.includes("tunnelCard(dep") && overview.includes("privateMountCard(dep") && overview.includes("latestActionsCard(dep"), "the bottom row is the shared deployment cards");
 });
 
 test("background: one fixed network layer covers the whole viewport behind shell and content, and stops for reduced motion", () => {
@@ -118,16 +120,17 @@ test("background: the constellation covers the whole viewport height, not just t
   assert.ok(share(450, 601) >= 0.15, "lower quarter has nodes");
 });
 
-test("missing telemetry: exactly the seven ledger values are shared, muted, marked MOCK data; everything else stays Server-owned", () => {
+test("missing telemetry: exactly the remaining ledger values (API latency and rates) are shared, muted, marked MOCK data; everything else stays Server-owned", () => {
   const placements = Object.fromEntries(Object.entries(uiSource).map(([f, text]) => [f, text.match(/UI\.mock\(/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(placements, { "api.ts": 2, "overview.ts": 3, "system.ts": 2 });
+  assert.deepEqual(placements, { "api.ts": 2 });
   const owner = uiSource["components.ts"] as string;
   assert.equal(owner.match(/\n {2}mock\(/g)?.length, 1, "UI.mock is implemented once");
   assert.ok(/UI\.pill\("MOCK"\)/.test(owner) && /\n\.mock\{[^}]*color:var\(--c-muted\)/.test(owner), "marked and muted");
   for (const [file, text] of OTHER_THAN("components.ts")) assert.ok(!/"MOCK"|\n\.mock[\s{]/.test(text), `${file} has its own MOCK treatment`);
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 2, "failed state request and empty activity list stay unavailable states");
-  assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview) && /api\("GET", "\/admin\/api\/deployment"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.ok(!/fetch\(|UI\.mock\(/.test(uiSource["deployment.ts"] as string), "the deployment cards probe nothing from the browser and hold no mock");
   assert.ok(overview.includes('donut([{ tone: "ok", count: online }, { tone: "warn", count: incompatible }, { tone: "bad", count: offline }], total)'), "the Client Status donut is the Server's operational partition");
   for (const row of ['legendRow("ok", "Online", online)', 'legendRow("warn", "Incompatible", incompatible)', 'legendRow("bad", "Offline", offline)']) assert.ok(overview.includes(row), row);
   assert.ok(!/total - online|by access status/.test(overview), "no browser-derived offline count and no access-status partition");

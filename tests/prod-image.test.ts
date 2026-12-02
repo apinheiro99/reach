@@ -68,6 +68,7 @@ test("the entrypoint takes build id and commit from the baked manifest and runs 
   assert.deepEqual([flag("build"), flag("repository-commit")], [BUILD_ID, COMMIT]);
   assert.deepEqual([flag("config"), flag("proposal"), flag("logs"), flag("artifacts")], ["/reach-private/config.json", "/reach-private/proposal.json", "/reach-private/logs", layout.artifacts]);
   assert.deepEqual([flag("port"), flag("host"), flag("admin-port"), flag("admin-host")], ["8787", "0.0.0.0", "8788", "0.0.0.0"]);
+  assert.equal(flag("deployment-status"), "/reach-deployment/server-status.json", "the read-only controller projection");
   assert.ok(!args.includes("--data-port"), "two listeners only: service and admin");
   assert.ok(!args.includes("--admin-allow-from") && !args.some((a: string) => PRIVATE_LAN.test(a)), "no allowlist and no LAN value is invented by default; the Server then refuses the non-loopback Admin host");
   const allowed = serverArgs({ REACH_ADMIN_ALLOW_FROM: "203.0.113.0/24,127.0.0.1" }, layout);
@@ -86,8 +87,8 @@ test("Compose runs a built image and mounts exactly ONE private directory at /re
   assert.match(yaml, /restart: unless-stopped/);
   assert.match(yaml, /container_name: \$\{REACH_CONTAINER_NAME:-reach-server\}/, "the container has the clean name reach-server by default");
   const volumes = [...yaml.matchAll(/^\s+- (\$\{REACH_[A-Z_]+:\?[^}]*\}:[^\s]+)$/gm)].map((m) => m[1]!.replace(/\$\{(REACH_[A-Z_]+):\?[^}]*\}/, "$1"));
-  assert.deepEqual(volumes, ["REACH_PRIVATE_PATH:/reach-private"], "one Server persistence mount, no legacy config, proposal or log mounts");
-  assert.equal((yaml.match(/^\s+- \$\{REACH_[A-Z_]+:\?/gm) ?? []).length, 1, "no other mount");
+  assert.deepEqual(volumes, ["REACH_PRIVATE_PATH:/reach-private", "REACH_STATUS_PATH:/reach-deployment:ro"], "one Server persistence mount plus the controller status directory, read-only; no legacy config, proposal or log mounts");
+  assert.equal((yaml.match(/^\s+- \$\{REACH_[A-Z_]+:\?/gm) ?? []).length, 2, "no other mount");
   assert.doesNotMatch(yaml, /REACH_(CONFIG_FILE|PROPOSAL_FILE|LOG_DIR)|\/run\/reach|\/var\/log\/reach/, "no legacy Server storage path");
   assert.doesNotMatch(yaml, /docker\.sock|privileged|network_mode: host|volumes:\s*\n\s*\w+:|\s- \/:|\s- \/\w+:\/\w+/);
   const ports = [...yaml.matchAll(/^\s+- "([^"]+:8[0-9]{3})"$/gm)].map((m) => m[1]!);
@@ -182,7 +183,7 @@ test("the production assets carry no self-update, downloader or private topology
 test("the root .env contract: .env.example is tracked and names the private path and Admin policy with no value, and a local .env stays ignored", () => {
   const root = path.join(import.meta.dirname, "..");
   const example = readFileSync(path.join(root, ".env.example"), "utf8");
-  for (const name of ["REACH_PRIVATE_PATH", "REACH_IMAGE", "REACH_ADMIN_BIND", "REACH_ADMIN_ALLOW_FROM", "REACH_TUNNEL_BINARY", "REACH_TUNNEL_DIR"]) assert.match(example, new RegExp(`^${name}=$`, "m"), `${name} is declared empty`);
+  for (const name of ["REACH_PRIVATE_PATH", "REACH_STATUS_PATH", "REACH_IMAGE", "REACH_ADMIN_BIND", "REACH_ADMIN_ALLOW_FROM", "REACH_TUNNEL_BINARY", "REACH_TUNNEL_DIR"]) assert.match(example, new RegExp(`^${name}=$`, "m"), `${name} is declared empty`);
   assert.doesNotMatch(example, PRIVATE_LAN, "no private network value");
   const ignored = (file: string) => spawnSync("git", ["check-ignore", "-q", file], { cwd: root }).status === 0;
   assert.equal(ignored(".env"), true, "the local .env is ignored");

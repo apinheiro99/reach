@@ -13,7 +13,7 @@ import { endpointCatalog } from "./endpoint-catalog.ts";
 import { buildHealth, type HealthDeps } from "./health.ts";
 import { DEFAULT_LOG_LIMITS, readLogs } from "./log-reader.ts";
 import { listRawLogs, RAW_LOG_MAX_BYTES, readRawLog } from "./raw-logs.ts";
-import { systemView } from "./system-info.ts";
+import { deploymentView, systemView } from "./system-info.ts";
 import type { ProposalStore } from "./proposals.ts";
 import type { SourcePolicy } from "./trusted-network.ts";
 
@@ -38,6 +38,10 @@ export type AdminDeps = Omit<HealthDeps, "uptimeSeconds"> & {
   adminUser?: string;
   /** The log directory the Logs screen reads (read only) and whose space the System screen shows. */
   logsDir?: string;
+  /** The Server's private persistent directory, whose availability and writability the Overview shows. */
+  privateDir?: string;
+  /** The controller-written deployment status projection (read only); without it the deployment facts are unavailable. */
+  deploymentStatusFile?: string;
   /** The release artifact directory, when one is configured: its presence makes the release routes configured, and its space is shown. */
   artifactsDir?: string;
   /** Which installer scripts the release artifacts can serve; omitted means none. Only the endpoint catalog reads it. */
@@ -155,6 +159,10 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       const text = deps.logsDir ? readRawLog(deps.logsDir, name) : null;
       if (text === null) return send(res, 404);
       return void res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store" }).end(text);
+    }
+    if (pathname === "/admin/api/deployment") {
+      if (method !== "GET") return send(res, 405);
+      return send(res, 200, deploymentView({ serverBuild: deps.serverBuild, ...(deps.deploymentStatusFile === undefined ? {} : { statusFile: deps.deploymentStatusFile }), ...(deps.privateDir === undefined ? {} : { privateDir: deps.privateDir }), ...(deps.logsDir === undefined ? {} : { logsDir: deps.logsDir }) }));
     }
     if (pathname === "/admin/api/system" || pathname === "/admin/api/endpoints" || pathname === "/admin/api/logs") {
       if (method !== "GET") return send(res, 405);
