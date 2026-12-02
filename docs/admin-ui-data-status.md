@@ -1,13 +1,11 @@
 # Admin UI — real vs mocked data contract
 
-**Purpose:** keep the production Admin UI at the approved final visual shape from `docs/screens/01_overview.png` through `06_logs.png` while making it obvious which values are live and which are temporary mock data.
+**Purpose:** keep the production Admin UI at the approved final visual shape from `docs/screens/01_overview.png` through `06_logs.png` and records where every displayed value comes from.
 
 ## Rule
 
 - If the Server already owns the fact, the UI renders the **real value** from the existing Admin API.
-- If the approved screen contains a fact the Server does not expose yet, the UI renders the **final component/layout with representative mock data**, visually muted/gray and explicitly marked `MOCK`.
-- Mock values never drive actions, health decisions, policy, alerts or persistence.
-- Each mock below must disappear only when its owner API is implemented; wiring the API replaces the value without redesigning the screen.
+- If the approved screen contains a fact no owner exposes, the UI says it is unavailable; it never renders a representative value. (The earlier `MOCK` primitive is gone: every approved value now has an owner.)
 - `docs/screens/*` is the visual authority. There is no separate prototype design authority.
 
 ## Current real data
@@ -23,7 +21,7 @@
 
 ## Per-screen data-source inventory (audited from `packages/server/src/admin-ui/*.ts`)
 
-Classes: **Static** label/copy, **Live** value read from the named Server read model, **Action** control whose state is the Server's answer to a request, **MOCK** representative value inside `UI.mock`. UI presentation computed from a Server-returned fact (percentages, "ago", pill tone, donut arcs, window text) is Live, not a separate owner. Two `UI.mock` call sites remain in `packages/server/src/admin-ui` (api 2), mapping one-to-one to UI-M06 and UI-M07 below; UI-M01..UI-M05 were replaced by the deployment read model (Task #218), and Overview, System, Clients, Projects and Logs contain none.
+Classes: **Static** label/copy, **Live** value read from the named Server read model, **Action** control whose state is the Server's answer to a request, **MOCK** representative value inside `UI.mock`. UI presentation computed from a Server-returned fact (percentages, "ago", pill tone, donut arcs, window text) is Live, not a separate owner. No `UI.mock` call site and no `MOCK` marker remain: UI-M01..UI-M05 were replaced by the deployment read model (Task #218) and UI-M06/UI-M07 by the request metrics (Task #219); the `UI.mock` primitive was deleted with its last caller.
 
 | Screen | Element | Class | Owner (endpoint / read model) |
 | --- | --- | --- | --- |
@@ -41,20 +39,15 @@ Classes: **Static** label/copy, **Live** value read from the named Server read m
 | System | Server Logging, Client Logging, Runtime knobs | Live / Action | `GET`/`PUT /admin/api/config` |
 | System | OpenAI Tunnel card, Automatic Update card (current build, commit, deployed time, previous build, verification) | Live | `GET /admin/api/deployment` (same read model as Overview); unavailable or stale owner state is shown as such |
 | API | HTTP Endpoints, WebSocket, Healthy, Errors, Connected Clients; Core Endpoints table; Requests completed / failed / timed out / in flight; WebSocket sessions | Live | `GET /admin/api/endpoints` (`counts`, `endpoints`, `requests`) |
-| API | Avg Latency, Request rate, p95 latency | MOCK | UI-M06, UI-M07 |
+| API | Avg Latency, Request rate, p95 latency, and the window note | Live | `GET /admin/api/endpoints` `metrics`: the bounded, process-local sample owned by `ClientConnectionRegistry` (`request-metrics.ts`) |
 | API | Integration Notes | Static | none |
 | Logs | Six counters, event table, window note, Raw Logs list and file | Live | `GET /admin/api/logs` (counters describe only the returned window), `GET /admin/api/logs/raw[/<name>]` |
 | Shell | Footer version | Live | `GET /admin/api/state` `health.server_build` |
 
 ## Mock backlog
 
-| ID | Screen | Final visual element | Temporary mock | Future owner/API |
-| --- | --- | --- | --- | --- |
-| UI-M06 | API | Avg latency stat | Representative latency | Server request timing metrics |
-| UI-M07 | API | Request rate / p95 metrics | Representative rate and p95 | Server request timing/rate metrics |
+None. Every datum of the six screens is Static, Live or Action. Historical mapping: UI-M01..UI-M03 (Overview tunnel, private mount, latest actions) and UI-M04/UI-M05 (System tunnel, release) became the deployment read model (`GET /admin/api/deployment`, Task #218); UI-M06/UI-M07 (API latency, rate, p95) became the request metrics below.
 
-## Mock presentation contract
+## Request metrics window (Task #219)
 
-Mock content uses the same final cards, rows, icons, spacing and hierarchy as the approved screenshots, but its value text is muted and carries a small `MOCK` marker. Real and mock values must never be visually indistinguishable.
-
-When a mock owner API lands, remove its entry from this table in the same change that wires the real value.
+Average latency, p95 and request rate come from one bounded, process-local sample owned by `ClientConnectionRegistry`: the completion time and duration of the newest 500 requests that were actually sent and reached a terminal outcome (completed, failed or timed out; a request refused before sending is not recorded). Average is the mean of the retained durations, p95 is the nearest-rank 95th percentile, and rate is `(n - 1) / span` between the oldest and newest retained completion, so it is null (shown as "Not enough requests yet") below two samples or with a zero span. Nothing is persisted: the sample resets on every Server restart, and the API screen says so next to the values. These numbers describe that window, never long-term history.

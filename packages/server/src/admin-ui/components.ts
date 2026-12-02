@@ -90,10 +90,6 @@ button.pill:hover{border-color:var(--c-accent)}
 .meter[data-tone="warn"] span{background:var(--c-warn)}.meter[data-tone="bad"] span{background:var(--c-bad)}
 .unavailable{display:flex;align-items:center;gap:var(--sp-2);color:var(--c-muted);font-size:var(--fs-sm);padding:var(--sp-2) 0}
 .unavailable .icon{width:1rem;height:1rem}
-.mock{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp-2);color:var(--c-muted);min-width:0}
-.mock .row{align-self:stretch}
-.mock .meter span{background:var(--c-muted)}
-.stat-value .mock{flex-direction:row;align-items:center}
 .autosave{display:inline-flex;align-items:center;gap:var(--sp-2);padding:.4rem .9rem;border-radius:var(--radius-pill);border:1px solid var(--c-border-strong);background:var(--c-card);font-size:var(--fs-md);white-space:nowrap}
 .autosave .dot{width:.6rem;height:.6rem;border-radius:50%;background:var(--c-ok)}
 .autosave[data-state="editing"] .dot,.autosave[data-state="saving"] .dot{background:var(--c-warn)}
@@ -289,7 +285,6 @@ const UI = {
   },
   unavailable(text) { return UI.el("div", { className: "unavailable" }, UI.icon("info"), text || "Not exposed yet"); },
   // Representative data for a fact no owner API exposes yet (docs/admin-ui-data-status.md): muted and always marked. Display only.
-  mock(...kids) { return UI.el("div", { className: "mock" }, ...kids, UI.pill("MOCK")); },
   autosave() {
     const label = UI.el("span", { textContent: "Ready" });
     const n = UI.el("div", { className: "autosave", role: "status" }, UI.el("span", { className: "dot" }), label);
