@@ -36,6 +36,7 @@ import { NO_TRANSCRIPTS, type ExecTranscripts } from "./exec-transcripts.ts";
 import { clientRuntimeOf, type RuntimeSettings } from "@reach-mcp/shared/runtime-settings";
 import type { ClientAdmission, ServerConfigStore } from "./config.ts";
 import { LOG_LEVELS, NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
+import { MAX_METRIC_SAMPLES, summarizeRequests, type RequestMetrics } from "./request-metrics.ts";
 import { UpdateLifecycle, type UpdateStatus, type UpdateView } from "./update-lifecycle.ts";
 
 export type ConnectionOptions = {
@@ -118,6 +119,8 @@ export class ClientConnectionRegistry {
   #completed = 0;
   #failed = 0;
   #timedOut = 0;
+  /** The newest terminal requests (completion time and duration, nothing else), oldest first and capped at MAX_METRIC_SAMPLES; process-local, so a restart starts it empty. */
+  readonly #samples: { at: number; ms: number }[] = [];
 
   constructor(options: ConnectionOptions) {
     this.#options = options;
@@ -205,6 +208,11 @@ export class ClientConnectionRegistry {
   /** Small request totals for the health snapshot. */
   requestCounters(): { in_flight: number; completed: number; failed: number; timed_out: number } {
     return { in_flight: this.#pending.size, completed: this.#completed, failed: this.#failed, timed_out: this.#timedOut };
+  }
+
+  /** Latency and rate over the retained terminal-request sample (see requestMetrics in request-metrics.ts); null values mean not enough data, never zero. */
+  requestMetrics(): RequestMetrics {
+    return summarizeRequests(this.#samples, MAX_METRIC_SAMPLES);
   }
 
   /** When the Client was last heard: live while connected, remembered after it left; null if never connected since this process started. */
@@ -374,11 +382,15 @@ export class ClientConnectionRegistry {
     const commandMs = this.#commandMs(operation);
     // Durable before the Client can start anything.
     if (operation.op === "exec_run") this.#transcripts.start({ request_id: requestId, client_id: clientId, project_id: projectId, timeout_ms: commandMs, command: operation.command, cwd: operation.cwd ?? "." });
+    const sentAt = this.#now();
     return new Promise<ResponseEnvelope>((resolve) => {
       let timedOut = false;
       const settle = (response: ResponseEnvelope) => {
         if (!this.#pending.delete(requestId)) return;
         cancel();
+        const at = this.#now();
+        this.#samples.push({ at, ms: at - sentAt });
+        if (this.#samples.length > MAX_METRIC_SAMPLES) this.#samples.shift();
         if (timedOut) this.#timedOut++;
         else if (response.ok) this.#completed++;
         else this.#failed++;

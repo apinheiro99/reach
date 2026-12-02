@@ -16,7 +16,7 @@ const BUILD = "srv-e2e";
 
 async function boot() {
   const dir = mkdtempSync(path.join(tmpdir(), "reach-staging-e2e-"));
-  const server = await startServer({ config: path.join(dir, "config.json"), proposal: path.join(dir, "proposal.json"), logs: path.join(dir, "logs"), host: "127.0.0.1", port: 0, adminHost: "127.0.0.1", adminPort: 0, build: BUILD, devLiveReload: false });
+  const server = await startServer({ config: path.join(dir, "config.json"), proposal: path.join(dir, "proposal.json"), logs: path.join(dir, "logs"), host: "127.0.0.1", port: 0, adminHost: "127.0.0.1", adminPort: 0, build: BUILD });
   const adminUrl = `http://127.0.0.1:${server.adminPort}`;
   const serviceUrl = `http://127.0.0.1:${server.port}`;
   const admin = adminApi(adminUrl);

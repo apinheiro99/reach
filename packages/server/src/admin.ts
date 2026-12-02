@@ -8,12 +8,11 @@ import { ConfigError, parseClientAutoUpdateUpdate, parseClientDisplayNameUpdate 
 import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 import { renderAdminPage } from "./admin-page.ts";
 import { LOGO_PNG } from "./admin-ui/assets.ts";
-import { createDevReload, DEV_RELOAD_PATH } from "./admin-ui/dev-reload.ts";
 import { endpointCatalog } from "./endpoint-catalog.ts";
 import { buildHealth, type HealthDeps } from "./health.ts";
 import { DEFAULT_LOG_LIMITS, readLogs } from "./log-reader.ts";
 import { listRawLogs, RAW_LOG_MAX_BYTES, readRawLog } from "./raw-logs.ts";
-import { systemView } from "./system-info.ts";
+import { deploymentView, systemView } from "./system-info.ts";
 import type { ProposalStore } from "./proposals.ts";
 import type { SourcePolicy } from "./trusted-network.ts";
 
@@ -38,12 +37,14 @@ export type AdminDeps = Omit<HealthDeps, "uptimeSeconds"> & {
   adminUser?: string;
   /** The log directory the Logs screen reads (read only) and whose space the System screen shows. */
   logsDir?: string;
+  /** The Server's private persistent directory, whose availability and writability the Overview shows. */
+  privateDir?: string;
+  /** The controller-written deployment status projection (read only); without it the deployment facts are unavailable. */
+  deploymentStatusFile?: string;
   /** The release artifact directory, when one is configured: its presence makes the release routes configured, and its space is shown. */
   artifactsDir?: string;
   /** Which installer scripts the release artifacts can serve; omitted means none. Only the endpoint catalog reads it. */
   installers?: { sh: boolean; ps1: boolean };
-  /** DEV only: serve the reload event stream and add its script to the page. */
-  devLiveReload?: boolean;
 };
 
 const send = (res: ServerResponse, status: number, body?: unknown): void => {
@@ -71,8 +72,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
   const uptimeSeconds = deps.uptimeSeconds ?? process.uptime;
   const logger = deps.logger ?? NO_LOGGER;
   const audit = deps.audit ?? NO_AUDIT;
-  const page = renderAdminPage({ devLiveReload: deps.devLiveReload === true, ...(deps.adminUser === undefined ? {} : { adminUser: deps.adminUser }) });
-  const devReload = deps.devLiveReload === true ? createDevReload() : undefined;
+  const page = renderAdminPage(deps.adminUser === undefined ? {} : { adminUser: deps.adminUser });
 
   /** Runs one config change; on success the Clients get the new policies exactly once, on a refusal nothing changed. Audited once either way. */
   const change = async (res: ServerResponse, action: string, target: string | undefined, apply: () => unknown): Promise<void> => {
@@ -138,10 +138,9 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       if (method !== "GET") return send(res, 405);
       return void res.writeHead(200, { "content-type": "image/png", "cache-control": "public, max-age=3600" }).end(LOGO_PNG);
     }
-    if (devReload && pathname === DEV_RELOAD_PATH) return method === "GET" ? devReload(res) : send(res, 405);
     if (pathname === "/admin/api/state") {
       if (method !== "GET") return send(res, 405);
-      return send(res, 200, { setup_mode: !config.isActive(), health: buildHealth({ ...deps, uptimeSeconds }), runtime: { admin_autosave_debounce_ms: config.runtimeSettings().admin_autosave_debounce_ms } });
+      return send(res, 200, { setup_mode: !config.isActive(), health: buildHealth({ ...deps, uptimeSeconds }), runtime: { admin_autosave_debounce_ms: config.runtimeSettings().admin_autosave_debounce_ms, admin_refresh_interval_ms: config.runtimeSettings().admin_refresh_interval_ms } });
     }
     if (pathname === "/admin/api/logs/raw" || pathname.startsWith(RAW_LOG_ROUTE)) {
       if (method !== "GET") return send(res, 405);
@@ -156,6 +155,10 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       if (text === null) return send(res, 404);
       return void res.writeHead(200, { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "cache-control": "no-store" }).end(text);
     }
+    if (pathname === "/admin/api/deployment") {
+      if (method !== "GET") return send(res, 405);
+      return send(res, 200, deploymentView({ serverBuild: deps.serverBuild, ...(deps.deploymentStatusFile === undefined ? {} : { statusFile: deps.deploymentStatusFile }), ...(deps.privateDir === undefined ? {} : { privateDir: deps.privateDir }), ...(deps.logsDir === undefined ? {} : { logsDir: deps.logsDir }) }));
+    }
     if (pathname === "/admin/api/system" || pathname === "/admin/api/endpoints" || pathname === "/admin/api/logs") {
       if (method !== "GET") return send(res, 405);
       const health = buildHealth({ ...deps, uptimeSeconds });
@@ -163,7 +166,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       if (pathname === "/admin/api/logs") return send(res, 200, logsView());
       const endpoints = endpointCatalog({ configActive: health.config_active, artifactsConfigured: deps.artifactsDir !== undefined, installers: deps.installers ?? { sh: false, ps1: false } });
       const http = endpoints.filter((e) => e.method !== "WS").length;
-      return send(res, 200, { endpoints, counts: { http, websocket: endpoints.length - http, healthy: endpoints.filter((e) => e.status === "healthy").length, errors: endpoints.filter((e) => e.status === "unavailable").length, connected_clients: health.clients.connected }, requests: health.requests });
+      return send(res, 200, { endpoints, counts: { http, websocket: endpoints.length - http, healthy: endpoints.filter((e) => e.status === "healthy").length, errors: endpoints.filter((e) => e.status === "unavailable").length, connected_clients: health.clients.connected }, requests: health.requests, metrics: deps.connections.requestMetrics() });
     }
     if (pathname === "/admin/api/config") {
       if (method === "GET") return send(res, 200, config.editableView());

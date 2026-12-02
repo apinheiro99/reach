@@ -317,6 +317,11 @@ test("runtime knobs over the Admin API: the state serves the autosave debounce, 
   const view = (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { runtime: { admin_autosave_debounce_ms: number } };
   assert.equal(view.runtime.admin_autosave_debounce_ms, 900);
   assert.equal(readFileSync(rt.file, "utf8").includes('"admin_autosave_debounce_ms": 900'), true, "persisted in the one config file");
+  const cadence = async () => ((await (await fetch(`${rt.a}/admin/api/state`)).json()) as { runtime: { admin_refresh_interval_ms: number } }).runtime.admin_refresh_interval_ms;
+  assert.equal(await cadence(), RUNTIME_DEFAULTS.admin_refresh_interval_ms, "the refresh cadence defaults to the canonical 5 seconds");
+  assert.equal((await rt.put({ runtime: { ...RUNTIME_DEFAULTS, admin_autosave_debounce_ms: 900, admin_refresh_interval_ms: 15_000 }, clients })).status, 200);
+  assert.equal(await cadence(), 15_000, "a change reaches the state the shell polls, with no restart");
+  assert.equal((await rt.put({ runtime: { ...RUNTIME_DEFAULTS, admin_refresh_interval_ms: 500 }, clients })).status, 422, "below the minimum is refused");
   await rt.close();
 });
 

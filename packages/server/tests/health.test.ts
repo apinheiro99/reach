@@ -103,3 +103,51 @@ test("health holds no logger, metrics library, event bus, runtime Git or second 
   assert.ok(!/console\.|EventEmitter|prom-client|opentelemetry|child_process/.test(all));
   assert.ok(typeof buildHealth === "function");
 });
+
+const okResponse = (id: string) => JSON.stringify({ kind: "response", request_id: id, ok: true, result: { op: "fs_list", path: "", entries: [], truncated: false } });
+
+test("request metrics: each sent request that ends (ok, failed, timed out) is sampled exactly once; a refused one is not; a new registry starts empty", async () => {
+  const rt = await startRuntime({ requestTimeoutMs: 60 });
+  const client = await rt.connectClient();
+  await until(() => client.frames.length === 3, "admitted");
+  assert.equal(rt.connections.requestMetrics().sample_count, 0);
+  assert.deepEqual([rt.connections.requestMetrics().avg_ms, rt.connections.requestMetrics().p95_ms, rt.connections.requestMetrics().rate_per_second], [null, null, null]);
+  const ok = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "m-ok" });
+  await until(() => requestsOf(client).length === 1, "sent");
+  client.ws.send(okResponse("m-ok"));
+  await ok;
+  const bad = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "m-bad" });
+  await until(() => requestsOf(client).length === 2, "sent");
+  client.ws.send(JSON.stringify({ kind: "response", request_id: "m-bad", ok: false, error: { code: "DENIED", message: "no" } }));
+  await bad;
+  assert.equal(rt.connections.requestMetrics().sample_count, 2);
+  await rt.connections.route("laptop", "nope", { op: "fs_list" });
+  assert.equal(rt.connections.requestMetrics().sample_count, 2, "a request refused before sending is not timed");
+  await rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "m-slow" });
+  const m = rt.connections.requestMetrics();
+  assert.equal(m.sample_count, 3, "the timeout is one sample, not a timeout plus a response");
+  assert.ok(m.p95_ms !== null && m.p95_ms >= 60, "the timed-out request lasted at least its timeout");
+  assert.ok(m.avg_ms !== null && m.avg_ms > 0 && Number.isFinite(m.avg_ms));
+  assert.deepEqual(rt.connections.requestCounters(), { in_flight: 0, completed: 1, failed: 1, timed_out: 1 });
+  await rt.close();
+  const fresh = await startRuntime();
+  assert.equal(fresh.connections.requestMetrics().sample_count, 0, "a restart (a new registry) resets the sample");
+  await fresh.close();
+});
+
+test("request metrics: the sample is bounded and drops the oldest first", async () => {
+  const rt = await startRuntime();
+  const client = await rt.connectClient();
+  await until(() => client.frames.length === 3, "admitted");
+  const max = rt.connections.requestMetrics().max_samples;
+  for (let i = 0; i < max + 5; i++) {
+    const pending = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: `b-${i}` });
+    await until(() => requestsOf(client).length === i + 1, `sent ${i}`);
+    client.ws.send(okResponse(`b-${i}`));
+    await pending;
+  }
+  const m = rt.connections.requestMetrics();
+  assert.deepEqual([m.sample_count, m.max_samples], [max, max]);
+  assert.equal(rt.connections.requestCounters().completed, max + 5, "the counters keep counting; only the sample is bounded");
+  await rt.close();
+});

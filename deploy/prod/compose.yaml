@@ -16,6 +16,8 @@ services:
     restart: unless-stopped
     volumes:
       - ${REACH_PRIVATE_PATH:?absolute path of the Server private directory}:/reach-private
+      # The controller's sanitized status projection (deploy/prod/deploy.ts), read-only: the Server reads it for the Admin screens and can never write deployment state.
+      - ${REACH_STATUS_PATH:?absolute path of the controller status directory}:/reach-deployment:ro
     # The in-container Admin listener is non-loopback, so the Server needs its direct-peer allowlist: deployment data, never a default here.
     environment:
       REACH_ADMIN_ALLOW_FROM: ${REACH_ADMIN_ALLOW_FROM:?comma-separated addresses or CIDRs allowed to reach the Admin plane}

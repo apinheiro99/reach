@@ -14,15 +14,20 @@ import { ACCESS_RULES_JS } from "../src/admin-ui/projects.ts";
 const UI_DIR = path.join(import.meta.dirname, "..", "src", "admin-ui");
 const ui = (name: string) => readFileSync(path.join(UI_DIR, name), "utf8");
 const BEARER = "mcp-bearer-" + "Vt29Qw71";
+const statusFile = (dir: string, value: unknown) => {
+  const file = path.join(dir, "server-status.json");
+  writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
+  return file;
+};
 
-async function start(options: { artifacts?: boolean } = {}) {
+async function start(options: { artifacts?: boolean; deploymentStatus?: unknown } = {}) {
   const base = mkdtempSync(path.join(tmpdir(), "reach-screens-"));
   const logs = path.join(base, "logs");
   const file = path.join(base, "config.json");
   const config = new ServerConfigStore(file);
   const connections = new ClientConnectionRegistry({ config, serverBuild: "v2026.11.000042", isBuildCompatible: () => true });
   const proposals = new ProposalStore({ path: path.join(base, "proposal.json"), config, connections });
-  const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "v2026.11.000042", repositoryCommit: "abcdef1234567890", uptimeSeconds: () => 90, logsDir: logs, ...(options.artifacts ? { artifactsDir: base } : {}) }));
+  const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "v2026.11.000042", repositoryCommit: "abcdef1234567890", uptimeSeconds: () => 90, logsDir: logs, privateDir: base, ...(options.deploymentStatus === undefined ? {} : { deploymentStatusFile: statusFile(base, options.deploymentStatus) }), ...(options.artifacts ? { artifactsDir: base } : {}) }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the tests read untyped JSON answers
@@ -68,6 +73,7 @@ test("API: the catalog lists only implemented routes; status comes from owner fa
   const api = await rt.get("/admin/api/endpoints");
   assert.deepEqual(api.counts, { http: 7, websocket: 1, healthy: 1, errors: 3, connected_clients: 0 });
   assert.deepEqual(Object.keys(api.requests).sort(), ["completed", "failed", "in_flight", "timed_out"], "only the counters the Server really keeps");
+  assert.deepEqual(api.metrics, { sample_count: 0, max_samples: 500, avg_ms: null, p95_ms: null, rate_per_second: null, window_start: null, window_span_ms: null }, "the same endpoint carries the bounded request metrics; with no request yet every value is null, never invented");
   await rt.close();
 });
 
@@ -131,17 +137,22 @@ test("Projects view: six counters, one search, one Client filter, the six refere
   assert.equal(src.match(/every\(load\)/g)?.length, 1);
 });
 
-test("System view: the reference regions, live values from /admin/api/system and the rest marked as mock", () => {
+test("System view: the reference regions, live values from /admin/api/system and the deployment cards from /admin/api/deployment, none of it mock", () => {
   const src = ui("system.ts");
-  for (const title of ["REACH MCP Server", "Storage", "OpenAI Tunnel", "Runtime (Services)", "Automatic Update", "Environment"]) assert.ok(src.includes(title), title);
-  assert.ok(/api\("GET", "\/admin\/api\/system"\)/.test(src) && src.match(/every\(load\)/g)?.length === 1);
+  for (const title of ["REACH MCP Server", "Storage", "Runtime (Services)", "Environment"]) assert.ok(src.includes(title), title);
+  for (const title of ["OpenAI Tunnel", "Automatic Update"]) assert.ok(ui("deployment.ts").includes(`title: "${title}"`), title);
+  assert.ok(src.includes("tunnelCard(dep") && src.includes("releaseCard(dep"), "the System cards are the shared deployment cards");
+  assert.ok(/api\("GET", "\/admin\/api\/system"\)/.test(src) && /api\("GET", "\/admin\/api\/deployment"\)/.test(src) && src.match(/every\(load\)/g)?.length === 1);
+  assert.ok(!/UI\.mock\(/.test(src), "System has no mock value left");
 });
 
-test("API view: six counters, the endpoint table, runtime metrics and notes; latency and rates are marked as mock", () => {
+test("API view: six counters, the endpoint table, runtime metrics and notes; latency and rates are measured, with their window and reset stated", () => {
   const src = ui("api.ts");
   assert.deepEqual(stat(src), ["HTTP Endpoints", "WebSocket", "Healthy", "Errors", "Avg Latency", "Connected Clients"]);
   assert.ok(src.includes('"Method", "Path", "Purpose", "Status"') && /Integration Notes/.test(src) && /Runtime Metrics/.test(src));
   assert.ok(/api\("GET", "\/admin\/api\/endpoints"\)/.test(src) && !/fetch\(/.test(src), "no route is polled from the page");
+  assert.ok(/m\.avg_ms/.test(src) && /m\.p95_ms/.test(src) && /m\.rate_per_second/.test(src), "values come from the metrics the Server returned");
+  assert.ok(/resets when the Server restarts/.test(src) && /Not enough requests yet/.test(src), "window, reset and not-enough-data are stated");
 });
 
 test("Logs view: six counters, one search, source and severity filters, an explicit Refresh and one poller", () => {
@@ -188,10 +199,15 @@ test("all six screens are real: no placeholder remains, one poller owner, and th
   const page = readFileSync(path.join(UI_DIR, "..", "admin-page.ts"), "utf8");
   assert.ok(!/built in a later task/.test(page), "no placeholder screen is left");
   for (const view of ["overview", "clients", "projects", "system", "api", "logs"]) assert.ok(new RegExp(`VIEWS\\.${view} =`).test(page), view);
-  for (const f of readdirSync(UI_DIR).filter((n) => n.endsWith(".ts") && n !== "shell.ts" && n !== "dev-reload.ts")) assert.ok(!/setInterval/.test(ui(f)), `${f} declares its own interval`);
+  for (const f of readdirSync(UI_DIR).filter((n) => n.endsWith(".ts") && n !== "shell.ts")) assert.ok(!/setInterval/.test(ui(f)), `${f} declares its own interval`);
   assert.ok(!/setInterval/.test(page), "the page composition declares no timer; the footer version rides the shell's one poller");
-  assert.ok(/refreshVersion\(\); }, 5000\)/.test(ui("shell.ts")), "the footer version refreshes on the shell poller");
-  assert.match(ui("overview.ts").split("\n").slice(0, 3).join(" "), /\/admin\/api\/state and \/admin\/api\/clients/);
+  assert.ok(/refreshVersion\(\); }, refreshMs\)/.test(ui("shell.ts")) && !/\b5_?000\b/.test(ui("shell.ts")), "the footer version refreshes on the shell poller, at the Server-owned cadence, with no literal");
+  const shell = ui("shell.ts");
+  assert.equal(shell.match(/setInterval\(/g)?.length, 1, "exactly one timer in the whole Admin UI, owned by the shell");
+  assert.ok(/function arm\(\) \{\n {2}clearInterval\(poller\);\n {2}poller = pollFn && refreshMs !== undefined \? setInterval/.test(shell), "arming always clears the one existing timer first and never arms without a Server value");
+  assert.ok(/const every = \(fn\) => \{ pollFn = fn; arm\(\); \};/.test(shell) && /pollFn = null;\n {2}arm\(\);/.test(shell), "views only hand over a function; a route change disarms");
+  assert.ok(/runtime\.admin_refresh_interval_ms !== refreshMs\) \{ refreshMs = r\.json\.runtime\.admin_refresh_interval_ms; arm\(\); \}/.test(shell), "a changed Server value re-arms the same timer from the state the shell already reads");
+  assert.match(ui("overview.ts").split("\n").slice(0, 3).join(" "), /\/admin\/api\/state, \/admin\/api\/clients and \/admin\/api\/deployment/);
 });
 
 type Capabilities = { read: boolean; write: boolean; execute: boolean };
@@ -303,4 +319,21 @@ test("System view: the Logs window limit sits under Server Logging from the runt
   assert.ok(/knobField\(LOG_VIEW_KNOB\)/.test(src) && src.includes('const LOG_VIEW_KNOB = "admin_log_view_events"'));
   assert.ok(/filter\(\(\[name\]\) => name !== LOG_VIEW_KNOB\)/.test(src), "excluded from the generic Runtime fields");
   assert.ok(src.indexOf("knobField(LOG_VIEW_KNOB)") < src.indexOf('const clientLogging'), "on the Server Logging card, not the Client one");
+});
+
+test("Deployment: the one read-only endpoint answers the controller projection, the private directory and audit actions; unavailable owner state is explicit", async () => {
+  const projection = { schema_version: 1, tunnel: "off", current: { build_id: "v2026.11.000042", repository_commit: "a".repeat(40), image: "reach-server:v2026.11.000042", deployed_at: "2026-12-01T10:00:00.000Z", private_path: "/srv/reach-private" }, previous: null, verification: { at: "2026-12-01T10:00:00.000Z", ok: true, checks: [{ name: "health", ok: true }] } };
+  const rt = await start({ deploymentStatus: projection });
+  const view = await rt.get("/admin/api/deployment");
+  assert.deepEqual([view.status.available, view.status.tunnel, view.status.matches_running_build, view.status.current.private_path], [true, "off", true, "/srv/reach-private"]);
+  assert.deepEqual([view.private_mount.available, view.private_mount.writable], [true, true]);
+  assert.deepEqual(view.recent_actions, [], "no audit file yet: an empty list, nothing invented");
+  assert.equal((await fetch(`${rt.url}/admin/api/deployment`, { method: "POST" })).status, 405);
+  await rt.close();
+  const broken = await start({ deploymentStatus: "{not json" });
+  assert.deepEqual((await broken.get("/admin/api/deployment")).status, { available: false, reason: "invalid" });
+  await broken.close();
+  const none = await start();
+  assert.deepEqual((await none.get("/admin/api/deployment")).status, { available: false, reason: "not_configured" });
+  await none.close();
 });

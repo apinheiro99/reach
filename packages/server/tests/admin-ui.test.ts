@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +13,6 @@ import { renderAdminPage } from "../src/admin-page.ts";
 import { NAV_ITEMS } from "../src/admin-ui/nav.ts";
 import { COMPONENT_JS, REDRAW_JS } from "../src/admin-ui/components.ts";
 import { CLIENTS_JS } from "../src/admin-ui/clients.ts";
-import { watchSources } from "../src/admin-ui/dev-reload.ts";
 
 const SRC = path.join(import.meta.dirname, "..", "src");
 const UI_DIR = path.join(SRC, "admin-ui");
@@ -96,7 +95,9 @@ test("layout: full viewport, Overview composition of six counters, three columns
   assert.match(page, /\.sidebar\{[^}]*position:sticky/);
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.stat\(/g)?.length, 6, "six counter cards");
-  for (const title of ["Client Status", "Recent Client Activity", "Server Health", "OpenAI Tunnel", "Private Mount", "Latest Actions"]) assert.ok(overview.includes(`title: "${title}"`), `${title} card`);
+  for (const title of ["Client Status", "Recent Client Activity", "Server Health"]) assert.ok(overview.includes(`title: "${title}"`), `${title} card`);
+  for (const title of ["OpenAI Tunnel", "Private Mount", "Latest Actions"]) assert.ok((uiSource["deployment.ts"] as string).includes(`title: "${title}"`), `${title} card`);
+  assert.ok(overview.includes("tunnelCard(dep") && overview.includes("privateMountCard(dep") && overview.includes("latestActionsCard(dep"), "the bottom row is the shared deployment cards");
 });
 
 test("background: one fixed network layer covers the whole viewport behind shell and content, and stops for reduced motion", () => {
@@ -118,16 +119,12 @@ test("background: the constellation covers the whole viewport height, not just t
   assert.ok(share(450, 601) >= 0.15, "lower quarter has nodes");
 });
 
-test("missing telemetry: exactly the seven ledger values are shared, muted, marked MOCK data; everything else stays Server-owned", () => {
-  const placements = Object.fromEntries(Object.entries(uiSource).map(([f, text]) => [f, text.match(/UI\.mock\(/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(placements, { "api.ts": 2, "overview.ts": 3, "system.ts": 2 });
-  const owner = uiSource["components.ts"] as string;
-  assert.equal(owner.match(/\n {2}mock\(/g)?.length, 1, "UI.mock is implemented once");
-  assert.ok(/UI\.pill\("MOCK"\)/.test(owner) && /\n\.mock\{[^}]*color:var\(--c-muted\)/.test(owner), "marked and muted");
-  for (const [file, text] of OTHER_THAN("components.ts")) assert.ok(!/"MOCK"|\n\.mock[\s{]/.test(text), `${file} has its own MOCK treatment`);
+test("no mock state: no production Admin source carries a MOCK marker, value or primitive; everything is Server-owned", () => {
+  for (const [file, text] of Object.entries(uiSource)) assert.ok(!/UI\.mock\b|"MOCK"|\n\.mock[\s{]|\n {2}mock\(/.test(text), `${file} still has mock state`);
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 2, "failed state request and empty activity list stay unavailable states");
-  assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview) && /api\("GET", "\/admin\/api\/deployment"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.ok(!/fetch\(|UI\.mock\(/.test(uiSource["deployment.ts"] as string), "the deployment cards probe nothing from the browser and hold no mock");
   assert.ok(overview.includes('donut([{ tone: "ok", count: online }, { tone: "warn", count: incompatible }, { tone: "bad", count: offline }], total)'), "the Client Status donut is the Server's operational partition");
   for (const row of ['legendRow("ok", "Online", online)', 'legendRow("warn", "Incompatible", incompatible)', 'legendRow("bad", "Offline", offline)']) assert.ok(overview.includes(row), row);
   assert.ok(!/total - online|by access status/.test(overview), "no browser-derived offline count and no access-status partition");
@@ -139,7 +136,7 @@ test("page: vanilla and self-contained, autosave states, no Save button, no fram
   assert.ok(!/<script[^>]*\ssrc=|<link[^>]*rel="stylesheet"|https?:\/\/(?!www\.w3\.org)/.test(page), "no remote or external resource");
   assert.ok(!/react|vue|svelte|angular|jquery|tailwind|vite/i.test(page));
   assert.ok(!/linked-?loop|link-?loop/i.test(page), "the rejected linked-loop mark is not referenced");
-  assert.ok(!page.includes("EventSource"), "no live reload outside DEV");
+  assert.ok(!page.includes("EventSource"), "no event stream in the page");
 });
 
 test("Clients screen: the approved reference as structure: six counters in order, one search, one status filter, the six columns, two unlabeled toggles and one Rotate Key per row, a highlighted Pending row, only canonical components", () => {
@@ -175,27 +172,12 @@ test("logo: served from the approved REACH mark, byte for byte, and referenced b
   await rt.close();
 });
 
-test("DEV live reload: off by default, and when on the stream carries one instance id that the page compares to reload once", async () => {
-  const off = await start();
-  assert.equal((await fetch(`${off.url}/admin/api/dev-reload`)).status, 404, "no reload route in the default process");
-  assert.ok(!(await (await fetch(`${off.url}/admin`)).text()).includes("EventSource"));
-  await off.close();
-  const read1 = async (url: string) => {
-    const ctl = new AbortController();
-    const res = await fetch(`${url}/admin/api/dev-reload`, { signal: ctl.signal });
-    assert.equal(res.headers.get("content-type"), "text/event-stream");
-    const chunk = new TextDecoder().decode((await res.body!.getReader().read()).value);
-    ctl.abort();
-    return chunk;
-  };
-  const a = await start({ devLiveReload: true });
-  const b = await start({ devLiveReload: true });
-  assert.match(await (await fetch(`${a.url}/admin`)).text(), /new EventSource\("\/admin\/api\/dev-reload"\)/);
-  const first = await read1(a.url);
-  assert.equal(await read1(a.url), first, "the same process always answers the same instance id");
-  assert.notEqual(await read1(b.url), first, "a restarted process answers a different instance id, which is what makes the page reload");
-  await a.close();
-  await b.close();
+test("no dev live reload: the route, script, flag and source are gone from the Admin server", async () => {
+  const rt = await start();
+  assert.equal((await fetch(`${rt.url}/admin/api/dev-reload`)).status, 404, "no reload route");
+  assert.ok(!(await (await fetch(`${rt.url}/admin`)).text()).includes("EventSource"), "no reload script in the page");
+  await rt.close();
+  assert.ok(!Object.keys(uiSource).includes("dev-reload.ts"), "the reload source is deleted");
 });
 
 test("admin peers: with a peer policy an outside address gets 403 on every admin route, an allowed one is served", async () => {
@@ -205,22 +187,6 @@ test("admin peers: with a peer policy an outside address gets 403 on every admin
   const open = await start({ allowFrom: (peer) => peer === "127.0.0.1" || peer === "::ffff:127.0.0.1" });
   assert.equal((await fetch(`${open.url}/admin`)).status, 200);
   await open.close();
-});
-
-test("DEV source watcher: one polling watcher fires once when a source file time changes, which is what a network share needs", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "reach-watch-"));
-  const file = path.join(dir, "a.ts");
-  writeFileSync(file, "x");
-  let fired = 0;
-  watchSources([dir], () => fired++);
-  await new Promise((r) => setTimeout(r, 300)); // the watcher takes its baseline stat asynchronously; change the file only after it
-  const later = new Date(Date.now() + 60_000);
-  utimesSync(file, later, later);
-  await new Promise((r) => setTimeout(r, 2500));
-  assert.equal(fired, 1, "one change, one restart request");
-  utimesSync(file, new Date(Date.now() + 120_000), new Date(Date.now() + 120_000));
-  await new Promise((r) => setTimeout(r, 2200));
-  assert.equal(fired, 1, "never a second request from the same process");
 });
 
 test("identity badge: one primitive renders either an icon or an image, and Client identities use the canonical REACH mark", () => {
@@ -347,7 +313,7 @@ test("Clients, Projects and Logs redraw their table through the shared helper, a
     assert.match(text, /UI\.redraw\(tableHost, UI\.card\(\{ variant: "table"/, `${file} redraws the table through UI.redraw`);
     assert.doesNotMatch(text, /tableHost\.replaceChildren\(UI\.card/, `${file} no longer rebuilds the table container directly`);
   }
-  assert.match(readFileSync(path.join(import.meta.dirname, "..", "src", "admin-ui", "shell.ts"), "utf8"), /setInterval\(\(\) => \{ fn\(\); refreshVersion\(\); \}, 5000\)/);
+  assert.match(readFileSync(path.join(import.meta.dirname, "..", "src", "admin-ui", "shell.ts"), "utf8"), /setInterval\(\(\) => \{ pollFn\(\); refreshVersion\(\); \}, refreshMs\)/);
 });
 
 test("Clients rows: the name is the identity, the id stays searchable in a tooltip, Online counts the session from connected_since, Update is off when the Server says current", () => {
