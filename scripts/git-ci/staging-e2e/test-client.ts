@@ -8,6 +8,9 @@ import { ClientDispatcher } from "../../../packages/client/src/dispatcher.ts";
 import { createClientLog } from "../../../packages/client/src/runtime.ts";
 import { ClientTransport } from "../../../packages/client/src/transport.ts";
 import { generateIdentityKey } from "../../../packages/shared/src/identity.ts";
+import type { GitRead, OperationResult } from "../../../packages/shared/src/wire/operations.ts";
+
+type GitReadResult = Extract<OperationResult, { op: "git_read" }>["git"];
 import type { Admin } from "./harness.ts";
 
 export type TestClient = {
@@ -23,6 +26,8 @@ export type TestClient = {
   list(project: string): Promise<string[] | string>;
   /** Finds files through the Client's own dispatcher, like list: the matched paths, or the error code. */
   find(project: string, pattern: string): Promise<string[] | string>;
+  /** One git_read through the Client's own dispatcher: the Git result, or the error code and message. */
+  gitRead(project: string, git: GitRead, repo?: string): Promise<GitReadResult | { code: string; message: string }>;
   /** The Server's latest refusal as the Client transport kept it (the structured WireError the process boundary formats), or null. */
   refusal(): { code: string; message: string; details?: Record<string, string | number | boolean> } | null;
   stop(): void;
@@ -62,6 +67,11 @@ export function startTestClient(options: { serviceUrl: string; runId: string; na
       const reply = await dispatcher.handle({ kind: "request", request_id: `req-${options.runId}-${Date.now()}`, project_id: project, operation: { op: "fs_find", pattern } });
       if (!reply.ok) return reply.error.code;
       return reply.result.op === "fs_find" ? reply.result.matches.map((e) => e.path) : "UNEXPECTED_RESULT";
+    },
+    async gitRead(project, git, repo) {
+      const reply = await dispatcher.handle({ kind: "request", request_id: `req-${options.runId}-${Date.now()}`, project_id: project, operation: { op: "git_read", git, ...(repo === undefined ? {} : { repo }) } });
+      if (!reply.ok) return { code: reply.error.code, message: reply.error.message };
+      return reply.result.op === "git_read" ? reply.result.git : { code: "UNEXPECTED_RESULT", message: reply.result.op };
     },
     refusal: () => transport.snapshot().lastError,
     stop,

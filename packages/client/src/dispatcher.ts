@@ -3,7 +3,7 @@
 // capabilities. Reads run at once; mutations of one project run one at a time in arrival order, and a mutation that
 // outlives its response deadline is reported indeterminate but keeps its place in the queue until it really settles. A
 // command is not queued: a project runs one at a time and refuses a second as BUSY. Nothing is ever replayed.
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { FilesystemReader, FilesystemWriter, FsError, readPdf, type PdfReadResult } from "@reach-mcp/shared/filesystem";
 import {
@@ -35,7 +35,8 @@ type Async<T> = { [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (
 export type ProjectRuntime = {
   reader: Async<Pick<FilesystemReader, "resolve" | "list" | "find" | "read" | "search" | "readImage">>;
   writer: Async<Pick<FilesystemWriter, "write" | "edit" | "remove">> | null;
-  git: Async<Pick<GitInspector, "status" | "diff" | "log" | "show">> | null;
+  /** The inspector for one repository of the project: the root when `repo` is omitted, else that project-relative directory. */
+  git: (repo: string | undefined) => Async<Pick<GitInspector, "status" | "diff" | "log" | "show">>;
   pdf: (path: string, options: { startPage?: number; maxPages?: number }) => Promise<PdfReadResult>;
 };
 
@@ -60,7 +61,7 @@ export function buildRuntime(policy: EffectiveProjectPolicy): ProjectRuntime {
   const common = { root: policy.physical_root, limits: policy.limits, extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs };
   const reader = new FilesystemReader(common);
   const writer = policy.capabilities.write ? new FilesystemWriter({ ...common, allowGlobs: policy.writable_globs }) : null;
-  const git = existsSync(path.join(policy.physical_root, ".git")) ? new GitInspector({ root: realpathSync(policy.physical_root), extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs }) : null;
+  const git = (repo: string | undefined) => new GitInspector({ root: repositoryRoot(reader, repo), extraDenyGlobs: policy.deny_globs, extraAllowGlobs: policy.allow_globs });
   return { reader, writer, git, pdf: (input, options) => readPdf(reader, input, options) };
 }
 
@@ -242,7 +243,7 @@ export class ClientDispatcher {
         return { op: op.op, path: r.path, moved_to: r.movedTo };
       }
       case "git_read":
-        return { op: op.op, git: await readGit(inspector(git), op.git) };
+        return { op: op.op, git: await readGit(git(op.repo), op.git) };
     }
   }
 }
@@ -259,7 +260,7 @@ function writeable(writer: ProjectRuntime["writer"]): NonNullable<ProjectRuntime
 }
 
 /** One allowlisted Git action on the project's inspector; the action picks a fixed method, never a command. */
-async function readGit(git: NonNullable<ProjectRuntime["git"]>, request: GitRead): Promise<Extract<OperationResult, { op: "git_read" }>["git"]> {
+async function readGit(git: ReturnType<ProjectRuntime["git"]>, request: GitRead): Promise<Extract<OperationResult, { op: "git_read" }>["git"]> {
   switch (request.action) {
     case "status": {
       const r = await git.status();
@@ -274,7 +275,37 @@ async function readGit(git: NonNullable<ProjectRuntime["git"]>, request: GitRead
   }
 }
 
-function inspector(git: ProjectRuntime["git"]): NonNullable<ProjectRuntime["git"]> {
-  if (!git) throw new FsError("NOT_FOUND", "project is not a Git repository");
-  return git;
+const MAX_LISTED_REPOSITORIES = 20;
+
+/**
+ * The real directory of the repository a git_read targets, confined to the project root by the reader's resolve.
+ * Without `repo` only the root itself qualifies: a root holding nested repositories is refused with their names,
+ * never one picked for the caller.
+ */
+function repositoryRoot(reader: FilesystemReader, repo: string | undefined): string {
+  const { abs, rel } = reader.resolve(repo ?? "");
+  if (!statSync(abs).isDirectory()) throw new FsError("NOT_DIRECTORY", `not a directory: ${rel || "."}`);
+  if (existsSync(path.join(abs, ".git"))) return abs;
+  if (repo !== undefined) throw new FsError("NOT_FOUND", `not a Git repository: ${rel}`);
+  const nested = childRepositories(reader, abs);
+  if (nested.length === 0) throw new FsError("NOT_FOUND", "project is not a Git repository");
+  throw new FsError("INVALID_ARGUMENT", `project root is not a Git repository; choose one with repo: ${nested.join(", ")}`);
+}
+
+/** Immediate child directories that are repositories, sorted; symlinks and blocked names are never listed. */
+function childRepositories(reader: FilesystemReader, root: string): string[] {
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && existsSync(path.join(root, entry.name, ".git")) && visible(reader, entry.name))
+    .map((entry) => entry.name)
+    .sort()
+    .slice(0, MAX_LISTED_REPOSITORIES);
+}
+
+function visible(reader: FilesystemReader, rel: string): boolean {
+  try {
+    reader.resolve(rel);
+    return true;
+  } catch {
+    return false;
+  }
 }
