@@ -21,6 +21,8 @@ export type TestClient = {
   dispatcher: ClientDispatcher;
   /** Lists the project's root through the Client's own dispatcher: proof that the policy it holds right now is the one serving requests. */
   list(project: string): Promise<string[] | string>;
+  /** Finds files through the Client's own dispatcher, like list: the matched paths, or the error code. */
+  find(project: string, pattern: string): Promise<string[] | string>;
   /** The Server's latest refusal as the Client transport kept it (the structured WireError the process boundary formats), or null. */
   refusal(): { code: string; message: string; details?: Record<string, string | number | boolean> } | null;
   stop(): void;
@@ -55,6 +57,11 @@ export function startTestClient(options: { serviceUrl: string; runId: string; na
       const reply = await dispatcher.handle({ kind: "request", request_id: `req-${options.runId}-${Date.now()}`, project_id: project, operation: { op: "fs_list", path: "" } });
       if (!reply.ok) return reply.error.code;
       return reply.result.op === "fs_list" ? reply.result.entries.map((e) => e.path) : "UNEXPECTED_RESULT";
+    },
+    async find(project, pattern) {
+      const reply = await dispatcher.handle({ kind: "request", request_id: `req-${options.runId}-${Date.now()}`, project_id: project, operation: { op: "fs_find", pattern } });
+      if (!reply.ok) return reply.error.code;
+      return reply.result.op === "fs_find" ? reply.result.matches.map((e) => e.path) : "UNEXPECTED_RESULT";
     },
     refusal: () => transport.snapshot().lastError,
     stop,

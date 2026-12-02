@@ -326,4 +326,21 @@ export const cases: Case[] = [
       assert.deepEqual((await storedProject(ctx, client.id, "p")).capabilities, readOnly.capabilities, "the test policy is restored");
     },
   },
+  {
+    id: "exact-filename-find",
+    regression: "Task #222: find with an exact filename returns that file, an exact no-match is an empty result, and glob and substring lookups are unchanged; none answers INTERNAL",
+    async run(ctx) {
+      const client = await enrol(ctx, "find");
+      const root = path.join(client.anchor, "project");
+      mkdirSync(path.join(root, "docs"), { recursive: true });
+      writeFileSync(path.join(root, "README.md"), "# readme\n");
+      writeFileSync(path.join(root, "docs", "Guide.md"), "# guide\n");
+      await setProject(ctx, client.id, { project_id: "p", physical_root: root, capabilities: { read: true, write: false, execute: false } });
+      await ctx.until("the project applied", async () => (await clientRow(ctx, client.id))?.policy_refusal === null && Array.isArray(await client.list("p")));
+      assert.deepEqual(await client.find("p", "README.md"), ["README.md"], "an exact existing filename finds that file");
+      assert.deepEqual(await client.find("p", "NOT-HERE.md"), [], "an exact no-match is an empty result, not an error");
+      assert.deepEqual(await client.find("p", "*.md"), ["docs/Guide.md", "README.md"], "glob behavior is unchanged");
+      assert.deepEqual(await client.find("p", "guide"), ["docs/Guide.md"], "substring lookup stays case-insensitive");
+    },
+  },
 ];
