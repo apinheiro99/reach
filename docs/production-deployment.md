@@ -72,13 +72,28 @@ validation -> Build Release -> Deploy STAGING -> STAGING runtime gates -> promot
 
 STAGING gates use direct Server/Admin/API access. The Secure MCP Tunnel is a PROD-only validation path. No rebuild is allowed between the green STAGING release and PROD promotion.
 
+GitLab shows exactly eight stages, in the real delivery order. A stage starts only after every blocking job of the previous one has passed:
+
+| # | Stage | Jobs |
+|---|---|---|
+| 1 | `validate` | the nine validation jobs (parallel) |
+| 2 | `tag` | `ci-tag-green` / `ci-tag-red` |
+| 3 | `release` | `Build Release`, then `Publish GitHub` (default branch only) |
+| 4 | `deploy_staging` | `Deploy Staging` |
+| 5 | `verify_staging` | `Staging Gate` |
+| 6 | `e2e_staging` | `Staging E2E` |
+| 7 | `deploy_production` | `Deploy Production` (default branch), `Deploy Candidate` (Sprint branch), `Rollback Production` (manual) |
+| 8 | `evidence` | `Delivery Evidence` |
+
+`needs` only carries the `Build Release` artifact and names a job's explicit prerequisites; it never points to a later stage and never skips one.
+
 What a push runs depends on the branch:
 
 | Branch | Stages |
 |---|---|
 | Task (and any other non-delivery branch) | validate, tag |
-| Sprint (receives each completed Story) | validate, tag, release, deploy STAGING; later Story #242 tasks gate same-artifact PROD promotion |
-| default (receives each completed Sprint) | validate, tag, release, publish, deploy STAGING; later Story #242 tasks gate same-artifact PROD promotion |
+| Sprint (receives each completed Story) | validate, tag, release, deploy_staging, verify_staging, e2e_staging, deploy_production (`Deploy Candidate`), evidence |
+| default (receives each completed Sprint) | validate, tag, release (with `Publish GitHub`), deploy_staging, verify_staging, e2e_staging, deploy_production (`Deploy Production`), evidence |
 
 ### Orchestration
 
@@ -96,7 +111,7 @@ PRODUCTION post-deploy smoke (part of the same transaction, so a failure restore
 
 Manual rollback: the job `Rollback Production` (default branch pipeline, manual, never blocking, same `reach-production` group as deploys) runs `remote-deploy.ts rollback` on the production target. It takes no release and builds nothing: the controller restores its own recorded `previous` deployment (the image of that build, still present on the host), swaps `current` and `previous`, and leaves `deployment_order` untouched, so an older pipeline can still not promote afterwards. Its evidence (`deploy-evidence/evidence.json` of that job) names `from` and `to` by build id, commit, image and `release_sha256`. It does not wait for or depend on any staging gate.
 
-Delivery evidence: every delivery-branch pipeline keeps, as artifacts for 14 days, `gate-evidence/staging.json` (Staging Gate), `e2e-evidence/staging-e2e.json` (Staging E2E), `deploy-evidence/evidence.json` (the deploy that job ran, with the PRODUCTION smoke checks, `previous_known_good` and any automatic restore) and `delivery-evidence/summary.json`, the one-page link of them made by the `Delivery Evidence` job: pipeline, commit, release build id and manifest digest, gate and E2E results, PRODUCTION result and checks, and the previous known-good. It copies identities and results by name and never a whole record, and it runs even when a gate or the deploy failed ("not-run" for what never ran). No secret, key, host or private path is read into it.
+Delivery evidence (stage `evidence`, the last one): it is a collector, never a gate. A green `Delivery Evidence` means the record was written, NOT that validation or deployment succeeded; read the record (or the upstream jobs) for the outcome. Every delivery-branch pipeline keeps, as artifacts for 14 days, `gate-evidence/staging.json` (Staging Gate), `e2e-evidence/staging-e2e.json` (Staging E2E), `deploy-evidence/evidence.json` (the deploy that job ran, with the PRODUCTION smoke checks, `previous_known_good` and any automatic restore) and `delivery-evidence/summary.json`, the one-page link of them made by the `Delivery Evidence` job: pipeline, commit, release build id and manifest digest, gate and E2E results, PRODUCTION result and checks, and the previous known-good. It copies identities and results by name and never a whole record, and it runs even when a gate or the deploy failed ("not-run" for what never ran). No secret, key, host or private path is read into it.
 
 Ordering: `reach-staging` and `reach-production` are independent GitLab resource groups, and rollback shares the production one. Because a lock does not order pipelines, the job passes `--order $CI_PIPELINE_IID` and the controller refuses, before changing anything, a deploy that is not newer than the highest order already promoted on that host. A rollback keeps that mark.
 
@@ -104,7 +119,7 @@ Rollback remains explicit. The existing deployment controller remains the single
 
 ### GitHub publication
 
-`Publish GitHub` runs on the `docker-prod` runner for successful default-branch push pipelines only, after `ci-tag-green` and `Build Release`, and before `Deploy Production`, which needs it. The script is `scripts/git-ci/publish-github.ts`. Publication uses operator-owned host material exactly like the RAG deployment pattern: the job sets its publication root from `REACH_PUBLICATION_PATH`, falling back to `$HOME/reach-prod/reach-private`, then reads `credentials/github/reach-mcp` and `config/github.env` (`REACH_GITHUB_OWNER`, `REACH_GITHUB_REPO`, optional `REACH_GITHUB_REPOSITORY`). The private/public key pair is generated once on the PROD host; the public key is registered on the GitHub `reach-mcp` repository as a Deploy Key with write access, while the private key remains only on the runner host with mode `0600`. Nothing from those files is tracked, logged or stored as a GitHub token. SSH uses `IdentitiesOnly` and host verification stays on. The tag is the green tag of the pipeline (`vYYYY.MM.NNNNNN`), fetched from GitLab and checked against the tested commit; `-fail` tags are never published. `CI_JOB_TOKEN` remains a GitLab-internal credential and is not used for GitHub publication.
+`Publish GitHub` runs in the `release` stage on the `docker-prod` runner for successful default-branch push pipelines only, after `ci-tag-green` and `Build Release`, and before `Deploy Production`, which needs it. The script is `scripts/git-ci/publish-github.ts`. Publication uses operator-owned host material exactly like the RAG deployment pattern: the job sets its publication root from `REACH_PUBLICATION_PATH`, falling back to `$HOME/reach-prod/reach-private`, then reads `credentials/github/reach-mcp` and `config/github.env` (`REACH_GITHUB_OWNER`, `REACH_GITHUB_REPO`, optional `REACH_GITHUB_REPOSITORY`). The private/public key pair is generated once on the PROD host; the public key is registered on the GitHub `reach-mcp` repository as a Deploy Key with write access, while the private key remains only on the runner host with mode `0600`. Nothing from those files is tracked, logged or stored as a GitHub token. SSH uses `IdentitiesOnly` and host verification stays on. The tag is the green tag of the pipeline (`vYYYY.MM.NNNNNN`), fetched from GitLab and checked against the tested commit; `-fail` tags are never published. `CI_JOB_TOKEN` remains a GitLab-internal credential and is not used for GitHub publication.
 
 ## Data-plane promotion contract
 
