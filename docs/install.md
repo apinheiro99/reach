@@ -28,7 +28,7 @@ Normal install:
 ```sh
 git clone <repository-url>
 cd <repository>
-cp .env.example .env   # then set REACH_IMAGE, REACH_PRIVATE_PATH and the other values
+cp .env.example .env   # then set REACH_IMAGE, REACH_PRIVATE_PATH, REACH_STATUS_PATH (the controller status directory, mounted read-only; the deploy controller sets it itself) and the other values
 docker compose --env-file .env -f deploy/prod/compose.yaml -f deploy/prod/compose.tunnel.yaml up -d
 ```
 

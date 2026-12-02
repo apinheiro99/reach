@@ -1,6 +1,5 @@
 // The Overview view: six counters, three status cards and three platform cards, built only from UI.* components. Live facts come
-// from the Server (/admin/api/state and /admin/api/clients). What the API does not expose yet (the OpenAI tunnel, the private
-// mount, recent administrative actions) is representative data inside UI.mock, never read as a fact.
+// from the Server (/admin/api/state, /admin/api/clients and /admin/api/deployment); the deployment cards are built in deployment.ts.
 export const OVERVIEW_CSS = `
 .ov-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--gap)}
 .ov-mid{display:grid;grid-template-columns:435fr 450fr 435fr;gap:var(--gap);flex:1.15 1 0;min-height:17rem}
@@ -48,9 +47,10 @@ function donut(parts, total) {
 }
 
 async function renderOverview(view) {
-  const [state, list] = await Promise.all([api("GET", "/admin/api/state"), api("GET", "/admin/api/clients")]);
-  if (!state.ok || !list.ok) { view.replaceChildren(UI.card({ title: "Overview", icon: "info", children: [UI.unavailable("The Server did not answer the state request.")] })); return; }
+  const [state, list, deployment] = await Promise.all([api("GET", "/admin/api/state"), api("GET", "/admin/api/clients"), api("GET", "/admin/api/deployment")]);
+  if (!state.ok || !list.ok || !deployment.ok) { view.replaceChildren(UI.card({ title: "Overview", icon: "info", children: [UI.unavailable("The Server did not answer the state request.")] })); return; }
   const h = state.json.health;
+  const dep = deployment.json;
   const clients = list.json.clients;
   const { total, online, incompatible, offline, enabled, pending, disabled } = list.json.counts;
 
@@ -87,19 +87,6 @@ async function renderOverview(view) {
     healthRow("wifi", "Client connections", UI.pill(h.clients.connected + " connected", h.clients.connected ? "ok" : undefined)),
     healthRow("pulse", "Requests", UI.pill(h.requests.completed + " done" + (failed ? " · " + failed + " failed" : ""), failed ? "warn" : "ok"))] });
 
-  const tunnel = UI.card({ icon: "tunnel", title: "OpenAI Tunnel", subtitle: "Connection to OpenAI (ChatGPT / Assistants)", children: [UI.mock(
-    UI.row({ icon: "check-circle", title: "Status", aside: "Connected" }),
-    UI.row({ icon: "tunnel", title: "Transport", aside: "Secure MCP Tunnel" }),
-    UI.row({ icon: "clock", title: "Last heartbeat", aside: "18s ago" }))] });
-  const mount = UI.card({ icon: "folder", title: "Private Mount", subtitle: "Project storage (persistent)", children: [UI.mock(
-    UI.row({ icon: "database", title: "Mounted", aside: "Yes" }),
-    UI.row({ icon: "folder", title: "Path", aside: "/reach-private" }),
-    UI.row({ icon: "shield", title: "Mode", aside: "Read / Write" }))] });
-  const actions = UI.card({ icon: "bolt", title: "Latest Actions", subtitle: "Recent administrative actions on clients and platform", children: [UI.mock(
-    UI.row({ icon: "check-circle", title: "Enabled Argus", detail: "Client access enabled", aside: "42s ago" }),
-    UI.row({ icon: "clock", title: "Pending Tyga", detail: "Client awaiting approval", aside: "6m 27s ago" }),
-    UI.row({ icon: "refresh", title: "Rotated key for Prometheus", detail: "New public key generated and applied", aside: "14m ago" }))] });
-
-  view.replaceChildren(stats, UI.el("div", { className: "ov-mid" }, status, activity, health), UI.el("div", { className: "ov-bottom" }, tunnel, mount, actions));
+  view.replaceChildren(stats, UI.el("div", { className: "ov-mid" }, status, activity, health), UI.el("div", { className: "ov-bottom" }, tunnelCard(dep, state.json.health.server_build), privateMountCard(dep), latestActionsCard(dep)));
 }
 `;

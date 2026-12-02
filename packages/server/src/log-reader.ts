@@ -76,15 +76,15 @@ export function tail(file: string, bytes: number): string | null {
 /** Newest files first: the active file, then rotated ones by date and suffix, most recent first. */
 const newestFirst = (a: string, b: string): number => (a.includes("-") === b.includes("-") ? (a < b ? 1 : -1) : a.includes("-") ? 1 : -1);
 
-/** The newest events of both logs, newest first and bounded: files, bytes per file and events are all capped. */
-export function readLogs(dir: string, limits: LogLimits = DEFAULT_LOG_LIMITS): { events: LogEvent[]; truncated: boolean } {
+/** The newest events of the chosen logs (both by default), newest first and bounded: files, bytes per file and events are all capped. */
+export function readLogs(dir: string, limits: LogLimits = DEFAULT_LOG_LIMITS, bases: readonly ("reach" | "audit")[] = ["reach", "audit"]): { events: LogEvent[]; truncated: boolean } {
   let names: string[];
   try {
     names = readdirSync(dir).filter((n) => CANONICAL.test(n));
   } catch {
     return { events: [], truncated: false };
   }
-  const chosen = (["reach", "audit"] as const).flatMap((base) => names.filter((n) => n.startsWith(`${base}.`) || n.startsWith(`${base}-`)).sort(newestFirst).slice(0, limits.files));
+  const chosen = bases.flatMap((base) => names.filter((n) => n.startsWith(`${base}.`) || n.startsWith(`${base}-`)).sort(newestFirst).slice(0, limits.files));
   const events: LogEvent[] = [];
   for (const name of chosen) {
     const text = tail(path.join(dir, name), limits.bytesPerFile);

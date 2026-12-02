@@ -1,6 +1,5 @@
-// The System view: the Server identity card, storage, tunnel, runtime services, update and environment cards, built from /admin/api/system.
-// The tunnel and the update machinery belong to the deployment, so those cards hold representative data inside UI.mock until an owner API
-// exists; host inventory the Server cannot read is not drawn at all.
+// The System view: the Server identity card, storage, tunnel, runtime services, release and environment cards, built from /admin/api/system and
+// /admin/api/deployment (the tunnel and release cards are built in deployment.ts); host inventory the Server cannot read is not drawn at all.
 export const SYSTEM_CSS = `
 .sy-top{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--gap)}
 .sy-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:var(--gap)}
@@ -69,7 +68,7 @@ async function renderSystem(view) {
   view.replaceChildren(body, settings);
   renderSettings(settings);
 
-  function draw(d) {
+  function draw(d, dep) {
     const s = d.server;
     const facts = (rows) => UI.el("div", {}, ...rows.map(([icon, title, aside]) => UI.row({ icon, title, aside })));
     const identity = UI.card({ children: [UI.el("div", { className: "sy-top" },
@@ -80,29 +79,20 @@ async function renderSystem(view) {
       ? d.storage.map((x) => { const used = x.total_bytes - x.free_bytes, pct = x.total_bytes ? (used / x.total_bytes) * 100 : 0;
           return UI.el("div", { className: "stack" }, UI.row({ icon: "database", title: x.name, detail: x.path, aside: formatBytes(used) + " / " + formatBytes(x.total_bytes) + " (" + pct.toFixed(1) + "%)" }), UI.meter(pct, pct > 90 ? "bad" : pct > 75 ? "warn" : undefined)); })
       : [UI.unavailable("No storage directory is configured")] });
-    const tunnel = UI.card({ icon: "tunnel", title: "OpenAI Tunnel", subtitle: "Connection to OpenAI (ChatGPT / Assistants)", children: [UI.mock(
-      UI.row({ icon: "check-circle", title: "Status", aside: "Connected · Healthy" }),
-      UI.row({ icon: "tunnel", title: "Endpoint", aside: "api.openai.com" }),
-      UI.row({ icon: "pulse", title: "Latency", aside: "42 ms" }),
-      UI.row({ icon: "clock", title: "Last check", aside: "18s ago" }))] });
     const services = UI.card({ icon: "pulse", title: "Runtime (Services)", subtitle: "Health of the core server services", children: [
       UI.row({ icon: "code", tone: d.services.http ? "ok" : "warn", title: "API (HTTP)", aside: d.services.http ? UI.pill("Healthy", "ok", "check") : UI.pill("Degraded", "warn") }),
       UI.row({ icon: "wifi", tone: d.services.websocket ? "ok" : "warn", title: "WebSocket (Clients)", aside: d.services.websocket ? UI.pill(d.services.connected_clients + " connected", "ok", "check") : UI.pill("Not active", "warn") })] });
-    const update = UI.card({ icon: "refresh", title: "Automatic Update", subtitle: "Automatic server updates and version management", children: [UI.mock(
-      UI.row({ icon: "layers", title: "Channel", aside: "stable" }),
-      UI.row({ icon: "box", title: "Current version", aside: "v0.1.0" }),
-      UI.row({ icon: "check-circle", title: "Status", aside: "Server updated" }))] });
     const env = d.environment;
     const environment = UI.card({ icon: "info", title: "Environment", children: [UI.el("div", { className: "sy-env" },
       UI.row({ icon: "code", title: "Node.js", aside: env.node }), UI.row({ icon: "server", title: "Platform", aside: env.platform }),
       UI.row({ icon: "cog", title: "CPU", aside: env.cpus + " vCPU" }), UI.row({ icon: "database", title: "Memory", aside: formatBytes(env.memory_bytes) }))] });
-    body.replaceChildren(identity, UI.el("div", { className: "sy-grid" }, storage, tunnel, services, update), environment);
+    body.replaceChildren(identity, UI.el("div", { className: "sy-grid" }, storage, tunnelCard(dep, d.server.build), services, releaseCard(dep, d.server.build)), environment);
   }
 
   async function load() {
-    const r = await api("GET", "/admin/api/system");
-    if (!r.ok) { say("error", "The Server did not answer"); return; }
-    draw(r.json);
+    const [r, dep] = await Promise.all([api("GET", "/admin/api/system"), api("GET", "/admin/api/deployment")]);
+    if (!r.ok || !dep.ok) { say("error", "The Server did not answer"); return; }
+    draw(r.json, dep.json);
   }
 
   await load();

@@ -17,20 +17,20 @@
 | Overview | Client totals/status/online state, recent Client activity, Server/API/config/request health |
 | Clients | Client identity/display name, admission state, online/offline/incompatible state, build/update state, auto-update, lifecycle actions; the Enabled counter leaves out live Incompatible Clients (their row Access stays on; offline enabled Clients still count) |
 | Projects | Clients, projects, roots, filesystem policy, access rules, enable/disable, autosave/proposal state |
-| System | Server build/commit/uptime/config state, configured storage usage, HTTP/WebSocket health, connected Clients, Node/platform/CPU/memory, logging/runtime settings |
+| System | Server build/commit/uptime/config state, configured storage usage, HTTP/WebSocket health, connected Clients, Node/platform/CPU/memory, logging/runtime settings, tunnel mode and release identity from the deployment controller |
 | API | Endpoint catalog/status, HTTP/WS counts, request completed/failed/timed-out/in-flight, connected sessions |
 | Logs | Existing operational/audit log events (Source: Server, forwarded Client with display name and id, Audit), filters and bounded reads |
 
 ## Per-screen data-source inventory (audited from `packages/server/src/admin-ui/*.ts`)
 
-Classes: **Static** label/copy, **Live** value read from the named Server read model, **Action** control whose state is the Server's answer to a request, **MOCK** representative value inside `UI.mock`. UI presentation computed from a Server-returned fact (percentages, "ago", pill tone, donut arcs, window text) is Live, not a separate owner. The seven `UI.mock` call sites in `packages/server/src/admin-ui` (overview 3, system 2, api 2) map one-to-one to the backlog below; Clients, Projects and Logs contain none.
+Classes: **Static** label/copy, **Live** value read from the named Server read model, **Action** control whose state is the Server's answer to a request, **MOCK** representative value inside `UI.mock`. UI presentation computed from a Server-returned fact (percentages, "ago", pill tone, donut arcs, window text) is Live, not a separate owner. Two `UI.mock` call sites remain in `packages/server/src/admin-ui` (api 2), mapping one-to-one to UI-M06 and UI-M07 below; UI-M01..UI-M05 were replaced by the deployment read model (Task #218), and Overview, System, Clients, Projects and Logs contain none.
 
 | Screen | Element | Class | Owner (endpoint / read model) |
 | --- | --- | --- | --- |
 | Overview | Six counters Total, Enabled, Pending, Disabled, Online, Offline; Client Status donut and legend (Online / Incompatible / Offline) | Live | `GET /admin/api/clients` `counts` (Enabled leaves out live Incompatible Clients; Online + Incompatible + Offline = Total) |
 | Overview | Recent Client Activity | Live | `GET /admin/api/clients` (`last_seen`, `online`, `display_name`) |
 | Overview | Server Health (API, Configuration, Client connections, Requests) | Live | `GET /admin/api/state` `health` |
-| Overview | OpenAI Tunnel, Private Mount, Latest Actions | MOCK | UI-M01, UI-M02, UI-M03 |
+| Overview | OpenAI Tunnel (configured transport; "Ready at deployment" and "Last verified" are the controller's deployment-time verification, never a live heartbeat), Private Mount (container path and writability from the Server, host path from the controller), Latest Actions (the three newest audit events) | Live | `GET /admin/api/deployment` (`status`, `private_mount`, `recent_actions`): controller projection `status/server-status.json` mounted read-only, the Server's private directory, the existing audit files |
 | Clients | Seven counters (Total, Enabled, Pending, Disabled, Online, Incompatible, Offline) | Live | `GET /admin/api/clients` `counts` |
 | Clients | Name, Machine UUID, Status pill, connected-since / last-seen, build, update state, policy refusal, fingerprint | Live | `GET /admin/api/clients` (`display_name`, `machine_uuid`, `online`, `compatible`, `connected_since`, `last_seen`, `client_build`, `current_update`, `last_update_result`, `policy_refusal`, `fingerprint`); `server_build` |
 | Clients | Access, Auto Update, display-name edit, Update Client, Rotate Key, Retire | Action | `POST .../enable\|disable\|update\|rotate-key\|retire`, `PUT .../auto-update`, `PUT .../display-name`; the canonical value is reloaded after each call |
@@ -39,7 +39,7 @@ Classes: **Static** label/copy, **Live** value read from the named Server read m
 | Projects | Proposals list and item decisions | Live / Action | `GET /admin/api/proposal`, `POST` decisions |
 | System | Version, Commit, Uptime, Configuration, Storage, Runtime (Services), Environment | Live | `GET /admin/api/system` |
 | System | Server Logging, Client Logging, Runtime knobs | Live / Action | `GET`/`PUT /admin/api/config` |
-| System | OpenAI Tunnel card, Automatic Update card | MOCK | UI-M04, UI-M05 |
+| System | OpenAI Tunnel card, Automatic Update card (current build, commit, deployed time, previous build, verification) | Live | `GET /admin/api/deployment` (same read model as Overview); unavailable or stale owner state is shown as such |
 | API | HTTP Endpoints, WebSocket, Healthy, Errors, Connected Clients; Core Endpoints table; Requests completed / failed / timed out / in flight; WebSocket sessions | Live | `GET /admin/api/endpoints` (`counts`, `endpoints`, `requests`) |
 | API | Avg Latency, Request rate, p95 latency | MOCK | UI-M06, UI-M07 |
 | API | Integration Notes | Static | none |
@@ -50,11 +50,6 @@ Classes: **Static** label/copy, **Live** value read from the named Server read m
 
 | ID | Screen | Final visual element | Temporary mock | Future owner/API |
 | --- | --- | --- | --- | --- |
-| UI-M01 | Overview | OpenAI Tunnel card | Connected / transport / heartbeat | Deployment/tunnel status read model |
-| UI-M02 | Overview | Private Mount card | Mounted / path / mode | Deployment/private-root status read model |
-| UI-M03 | Overview | Latest Actions card | Representative recent admin actions | Server audit/action-history read model |
-| UI-M04 | System | OpenAI Tunnel card | Connected/healthy details | Deployment/tunnel status read model |
-| UI-M05 | System | Automatic Update card | Current/canonical release state | Deployment/release status read model |
 | UI-M06 | API | Avg latency stat | Representative latency | Server request timing metrics |
 | UI-M07 | API | Request rate / p95 metrics | Representative rate and p95 | Server request timing/rate metrics |
 

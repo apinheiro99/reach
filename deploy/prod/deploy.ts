@@ -25,6 +25,9 @@ const COMPOSE_FILE = path.join(import.meta.dirname, "compose.yaml");
 /** Added unless the installation is server-only (direct access, no tunnel). */
 const TUNNEL_COMPOSE_FILE = path.join(import.meta.dirname, "compose.tunnel.yaml");
 const STATE_FILE = "state.json";
+/** The controller's sanitized status projection for the Server: its own directory, so the Server container mounts only this, read-only, and never the state, lock or evidence. */
+const STATUS_DIR = "status";
+const STATUS_FILE = "server-status.json";
 const LOCK_FILE = "deploy.lock";
 const STATE_SCHEMA = 2;
 /** The node user of the production image: it writes the private root. */
@@ -121,6 +124,24 @@ const readState = (dir: string): State => {
   if (problems.length > 0) throw new Error(`deployment state ${file} is invalid: refusing to continue\n${problems.join("\n")}`);
   return state;
 };
+
+/** The one durable, non-secret projection the Server reads (read-only): deployment identity, tunnel mode and the verification that promoted it. Written only after a promotion or a verified rollback. */
+function writeStatusAtomic(opts: Options, state: { current: DeploymentRecord; previous: DeploymentRecord | null; deployment_order?: number }, verification: { at: string; checks: Check[] }) {
+  const dir = path.join(opts.state, STATUS_DIR);
+  mkdirSync(dir, { recursive: true });
+  const record = (d: DeploymentRecord) => ({ build_id: d.build_id, repository_commit: d.repository_commit, image: d.image, deployed_at: d.deployed_at, private_path: d.private_path, ...(d.release_sha256 === undefined ? {} : { release_sha256: d.release_sha256 }) });
+  const status = {
+    schema_version: 1,
+    tunnel: opts.serverOnly ? "off" : "secure-mcp-tunnel",
+    current: record(state.current),
+    previous: state.previous === null ? null : { build_id: state.previous.build_id, repository_commit: state.previous.repository_commit },
+    ...(state.deployment_order === undefined ? {} : { deployment_order: state.deployment_order }),
+    verification: { at: verification.at, ok: verification.checks.every((c) => c.ok), checks: verification.checks.map(({ name, ok }) => ({ name, ok })) },
+  };
+  const tmp = path.join(dir, `${STATUS_FILE}.tmp`);
+  writeFileSync(tmp, `${JSON.stringify(status, null, 2)}\n`);
+  renameSync(tmp, path.join(dir, STATUS_FILE));
+}
 
 function writeStateAtomic(dir: string, state: unknown) {
   const tmp = path.join(dir, `${STATE_FILE}.tmp`);
@@ -323,9 +344,12 @@ export function bootstrapPrivateRoot(opts: Pick<Options, "privatePath" | "deploy
 
 /** Compose is the only runtime definition; the deployment only chooses the image and the external inputs. Server-only also removes a tunnel left over in the project. */
 function apply(deps: Deps, opts: Options, d: DeploymentRecord) {
+  // Docker would create a missing bind-mount source as a root-owned directory: the status directory exists before the Server mounts it.
+  const statusPath = path.join(opts.state, STATUS_DIR);
+  mkdirSync(statusPath, { recursive: true });
   const files = opts.serverOnly ? [COMPOSE_FILE] : [COMPOSE_FILE, TUNNEL_COMPOSE_FILE];
   deps.run(opts.docker, ["compose", "-p", opts.project, ...files.flatMap((file) => ["-f", file]), "up", "-d", ...(opts.serverOnly ? ["--remove-orphans"] : [])], {
-    REACH_IMAGE: d.image, REACH_PRIVATE_PATH: opts.privatePath as string,
+    REACH_IMAGE: d.image, REACH_PRIVATE_PATH: opts.privatePath as string, REACH_STATUS_PATH: statusPath,
     REACH_PORT: String(opts.port), REACH_ADMIN_PORT: String(opts.adminPort),
     REACH_ADMIN_BIND: opts.adminBind as string, REACH_ADMIN_ALLOW_FROM: opts.adminAllowFrom as string,
     ...(opts.serverOnly ? {} : { REACH_TUNNEL_BINARY: opts.tunnelBinary as string, REACH_TUNNEL_DIR: opts.tunnelDir as string }),
@@ -380,12 +404,13 @@ async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{
 
 const brief = (d: DeploymentRecord | null) => (d === null ? null : { build_id: d.build_id, repository_commit: d.repository_commit, image: d.image, ...(d.release_sha256 === undefined ? {} : { release_sha256: d.release_sha256 }) });
 
-async function restore(deps: Deps, opts: Options, d: DeploymentRecord) {
+async function restore(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{ result: string; checks: Check[] }> {
   try {
     apply(deps, opts, d);
-    return (await verify(deps, opts, d)).ok ? "restored" : "restore-unhealthy";
+    const { ok, checks } = await verify(deps, opts, d);
+    return { result: ok ? "restored" : "restore-unhealthy", checks };
   } catch {
-    return "restore-failed";
+    return { result: "restore-failed", checks: [] };
   }
 }
 
@@ -422,10 +447,12 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     }
     if (outcome.ok) {
       candidate.deployed_at = deps.now();
-      writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: candidate, previous: previousGood, deployment_order: opts.order ?? state.deployment_order });
+      const deployment_order = opts.order ?? state.deployment_order;
+      writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: candidate, previous: previousGood, deployment_order });
+      writeStatusAtomic(opts, { current: candidate, previous: previousGood, ...(deployment_order === undefined ? {} : { deployment_order }) }, { at: candidate.deployed_at, checks: outcome.checks });
       return { exit: 0, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "promoted", checks: outcome.checks }) };
     }
-    const rollback = previousGood === null ? "no-previous-known-good" : await restore(deps, opts, previousGood);
+    const rollback = previousGood === null ? "no-previous-known-good" : (await restore(deps, opts, previousGood)).result;
     return { exit: 1, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "candidate-failed", checks: outcome.checks, rollback }) };
   });
 }
@@ -439,9 +466,11 @@ export async function rollback(opts: Options, deps: Deps = defaultDeps()) {
     const target = state.previous;
     prepareRoot(deps, opts, state);
     const report = { command: "rollback", started_at, from: brief(state.current), to: brief(target) };
-    const result = await restore(deps, opts, target);
+    const { result, checks } = await restore(deps, opts, target);
     if (result !== "restored") return { exit: 1, evidence: finish(opts.state, opts.evidence, deps, { ...report, result }) };
-    writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: { ...target, private_path: opts.privatePath, deployed_at: deps.now() }, previous: state.current, deployment_order: state.deployment_order });
+    const current = { ...target, private_path: opts.privatePath as string, deployed_at: deps.now() };
+    writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current, previous: state.current, deployment_order: state.deployment_order });
+    writeStatusAtomic(opts, { current, previous: state.current, ...(state.deployment_order === undefined ? {} : { deployment_order: state.deployment_order }) }, { at: current.deployed_at, checks });
     return { exit: 0, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "restored" }) };
   });
 }
