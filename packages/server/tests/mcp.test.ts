@@ -29,6 +29,8 @@ test("tools/list is exactly discovery, two config tools and the 14 shared operat
     assert.ok(tool.inputSchema.required?.includes("client_id") && tool.inputSchema.required.includes("project_id"));
     assert.ok(!("op" in tool.inputSchema.properties), "the op is the tool name, not an argument");
   }
+  const gitRead = tools.find((t) => t.name === "git_read");
+  assert.ok(gitRead && "repo" in gitRead.inputSchema.properties && !gitRead.inputSchema.required?.includes("repo"), "git_read takes an optional repo selector");
   await rt.close();
 });
 

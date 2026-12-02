@@ -58,7 +58,7 @@ This project's own workflow uses REACH, not Dev MCP, for every operation marked 
 | `exec_run` + transcript (`reach_exec_log_get`) | PASS | Existing Execute implementation coverage |
 | Git read visibility | FAIL | Owned by Task #269, which adds the blocking multi-repo STAGING regression |
 
-Git inspection is the only open item: the project root `/reach` holds the nested repositories `reach-mcp/` and `reach-private/`, and the deployed tool answers `NOT_FOUND: project is not a Git repository`. Until Task #269 is green, the migration of this workflow is not complete.
+Git inspection is the only open item: the project root `/reach` holds the nested repositories `reach-mcp/` and `reach-private/`, and the deployed tool answers `NOT_FOUND: project is not a Git repository`. Until Task #269 is green, the migration of this workflow is not complete. Task #269 adds the `git_read` `repo` selector ([architecture.md](architecture.md)) and the `multi-repo-git-read` STAGING case; the row stays FAIL until that case is green on the deployed build.
 
 ## Runtime paths
 

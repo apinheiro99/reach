@@ -53,7 +53,7 @@ export const Operation = z.discriminatedUnion("op", [
   // one non-interactive command; no stdin, environment, shell, user or elevation choice exists
   z.strictObject({ op: z.literal("exec_run"), command: z.string().min(1).max(WIRE_MAX_COMMAND), cwd: ProjectRelativePath.optional(), timeout_ms: posInt.max(RUNTIME_KNOBS.exec_default_timeout_ms.max).optional() }),
   // read-only Git inspection: one allowlisted action with typed arguments, never a command, flag or argument list
-  z.strictObject({ op: z.literal("git_read"), git: GitRead }),
+  z.strictObject({ op: z.literal("git_read"), repo: ProjectRelativePath.optional(), git: GitRead }),
 ]);
 export type Operation = z.infer<typeof Operation>;
 

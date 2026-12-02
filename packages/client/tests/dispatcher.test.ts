@@ -261,6 +261,39 @@ test("every operation maps to a wire-valid result with the request's id and op",
   assert.equal(fail(await d.handle(req("plain", { op: "git_read", git: { action: "status" } }))), "NOT_FOUND");
 });
 
+test("git_read targets a nested repository by repo and never picks one for the caller", async () => {
+  const root = dir("multi");
+  for (const name of ["beta", "alpha"]) {
+    const repo = path.join(root, name);
+    mkdirSync(repo);
+    writeFileSync(path.join(repo, "f.txt"), `${name}\n`);
+    const g = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.com", ...args]);
+    g("init", "-q", "-b", "main");
+    g("add", "-A");
+    g("commit", "-q", "-m", `in ${name}`);
+  }
+  mkdirSync(path.join(root, "plain"));
+  writeFileSync(path.join(root, "file.txt"), "x");
+  symlinkSync(path.join(root, "alpha"), path.join(root, "linked"));
+  const d = new ClientDispatcher();
+  d.applyPolicy(snapshot(pol("multi", root)));
+  for (const name of ["alpha", "beta"]) {
+    const log = await d.handle(req("multi", { op: "git_read", repo: name, git: { action: "log" } }));
+    assert.ok(log.ok && log.result.op === "git_read" && log.result.git.action === "log" && log.result.git.commits[0]?.subject === `in ${name}`, name);
+    for (const git of [{ action: "status" }, { action: "diff" }, { action: "show", rev: "HEAD" }] as const) assert.ok((await d.handle(req("multi", { op: "git_read", repo: name, git }))).ok, `${name} ${git.action}`);
+  }
+  const ambiguous = await d.handle(req("multi", { op: "git_read", git: { action: "status" } }));
+  assert.ok(!ambiguous.ok && ambiguous.error.code === "INVALID_ARGUMENT");
+  assert.match(ambiguous.error.message, /choose one with repo: alpha, beta$/);
+  assert.ok(!ambiguous.error.message.includes(root), "the physical root never leaves the host");
+  const refusals: [string, string][] = [["missing", "NOT_FOUND"], ["file.txt", "NOT_DIRECTORY"], ["plain", "NOT_FOUND"], ["linked", "SYMLINK_REFUSED"]];
+  for (const [repo, code] of refusals) assert.equal(fail(await d.handle(req("multi", { op: "git_read", repo, git: { action: "status" } }))), code, repo);
+  const single = dir("single-nested");
+  mkdirSync(path.join(single, "only", ".git"), { recursive: true });
+  d.applyPolicy(snapshot(pol("single", single)));
+  assert.equal(fail(await d.handle(req("single", { op: "git_read", git: { action: "status" } }))), "INVALID_ARGUMENT", "one nested repository is still not chosen implicitly");
+});
+
 /** A runtime whose reads and writes wait on gates and record what ran. */
 function gated() {
   const log: string[] = [];
@@ -290,7 +323,7 @@ function gated() {
       edit: async () => { throw new Error("unused"); },
       remove: async () => { throw new Error("unused"); },
     },
-    git: null,
+    git: () => { throw new Error("unused"); },
     pdf: async () => { throw new Error("unused"); },
   });
   return { log, open, runtime };
