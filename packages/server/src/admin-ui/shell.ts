@@ -87,18 +87,26 @@ function buildHeader(item) {
 }
 function currentItem() { const id = location.hash.replace("#/", ""); return NAV.find((n) => n.id === id) || NAV[0]; }
 let autosaveDebounceMs;
+let refreshMs;
+let pollFn = null;
+let poller = null;
+function arm() {
+  clearInterval(poller);
+  poller = pollFn && refreshMs !== undefined ? setInterval(() => { pollFn(); refreshVersion(); }, refreshMs) : null;
+}
 async function refreshVersion() {
   const r = await api("GET", "/admin/api/state");
   if (!r.ok) return;
   autosaveDebounceMs = r.json.runtime.admin_autosave_debounce_ms;
+  if (r.json.runtime.admin_refresh_interval_ms !== refreshMs) { refreshMs = r.json.runtime.admin_refresh_interval_ms; arm(); }
   const h = r.json.health;
   document.getElementById("version-text").textContent = h.server_build;
   document.getElementById("version").dataset.state = h.status === "ok" ? "ok" : "";
 }
-let poller = null;
-const every = (fn) => { clearInterval(poller); poller = setInterval(() => { fn(); refreshVersion(); }, 5000); };
+const every = (fn) => { pollFn = fn; arm(); };
 async function route() {
-  clearInterval(poller);
+  pollFn = null;
+  arm();
   const item = currentItem();
   for (const a of document.querySelectorAll("#nav a")) { if (a.id === "nav-" + item.id) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); }
   buildHeader(item);

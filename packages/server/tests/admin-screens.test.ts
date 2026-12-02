@@ -201,7 +201,12 @@ test("all six screens are real: no placeholder remains, one poller owner, and th
   for (const view of ["overview", "clients", "projects", "system", "api", "logs"]) assert.ok(new RegExp(`VIEWS\\.${view} =`).test(page), view);
   for (const f of readdirSync(UI_DIR).filter((n) => n.endsWith(".ts") && n !== "shell.ts")) assert.ok(!/setInterval/.test(ui(f)), `${f} declares its own interval`);
   assert.ok(!/setInterval/.test(page), "the page composition declares no timer; the footer version rides the shell's one poller");
-  assert.ok(/refreshVersion\(\); }, 5000\)/.test(ui("shell.ts")), "the footer version refreshes on the shell poller");
+  assert.ok(/refreshVersion\(\); }, refreshMs\)/.test(ui("shell.ts")) && !/\b5_?000\b/.test(ui("shell.ts")), "the footer version refreshes on the shell poller, at the Server-owned cadence, with no literal");
+  const shell = ui("shell.ts");
+  assert.equal(shell.match(/setInterval\(/g)?.length, 1, "exactly one timer in the whole Admin UI, owned by the shell");
+  assert.ok(/function arm\(\) \{\n {2}clearInterval\(poller\);\n {2}poller = pollFn && refreshMs !== undefined \? setInterval/.test(shell), "arming always clears the one existing timer first and never arms without a Server value");
+  assert.ok(/const every = \(fn\) => \{ pollFn = fn; arm\(\); \};/.test(shell) && /pollFn = null;\n {2}arm\(\);/.test(shell), "views only hand over a function; a route change disarms");
+  assert.ok(/runtime\.admin_refresh_interval_ms !== refreshMs\) \{ refreshMs = r\.json\.runtime\.admin_refresh_interval_ms; arm\(\); \}/.test(shell), "a changed Server value re-arms the same timer from the state the shell already reads");
   assert.match(ui("overview.ts").split("\n").slice(0, 3).join(" "), /\/admin\/api\/state, \/admin\/api\/clients and \/admin\/api\/deployment/);
 });
 

@@ -140,7 +140,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     }
     if (pathname === "/admin/api/state") {
       if (method !== "GET") return send(res, 405);
-      return send(res, 200, { setup_mode: !config.isActive(), health: buildHealth({ ...deps, uptimeSeconds }), runtime: { admin_autosave_debounce_ms: config.runtimeSettings().admin_autosave_debounce_ms } });
+      return send(res, 200, { setup_mode: !config.isActive(), health: buildHealth({ ...deps, uptimeSeconds }), runtime: { admin_autosave_debounce_ms: config.runtimeSettings().admin_autosave_debounce_ms, admin_refresh_interval_ms: config.runtimeSettings().admin_refresh_interval_ms } });
     }
     if (pathname === "/admin/api/logs/raw" || pathname.startsWith(RAW_LOG_ROUTE)) {
       if (method !== "GET") return send(res, 405);
