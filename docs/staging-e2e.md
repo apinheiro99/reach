@@ -26,6 +26,7 @@ Exit 0 only if every case passed and the run left nothing behind. The evidence f
 | `logs-window-and-raw-logs` | Story #263: bounded window labels, live window-limit change, Raw Logs canonical-only and refusals, no polling and scroll preservation (UI source) |
 | `auto-update-preserved-and-default` | Issue #252: Projects/System saves keep auto_update; a new Client defaults to true |
 | `incompatible-build-lifecycle` | Task #221: a real incompatible Client is refused with both exact builds (unknown) or stays live management-only (known enabled); Admin shows the same builds. The process stderr text itself is proven by the Client process test, not the harness |
+| `exact-filename-find` | Task #222: find with an exact filename returns that file, an exact no-match is empty, glob and substring unchanged, never INTERNAL |
 | `clients-summary-partition` | Task #261: Enabled/Incompatible/Online/Offline partition with a live build-incompatible Client |
 | `linux-root-policy` | Task #258 (Linux): root outside REACH_ROOTS applied, `/` accepted by the Server, invalid roots refused with the last-known-good root still serving; broad-root confirmation gate (UI source) |
 | `narrow-allow-write-rule` | PO 2026-12-01: one Allow-write rule opens only its path and never changes the capability toggles |
