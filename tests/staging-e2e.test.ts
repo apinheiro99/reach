@@ -22,8 +22,8 @@ async function boot() {
   const admin = adminApi(adminUrl);
   assert.equal((await admin.put("/admin/api/config", { mcp_bearer: "e2e-bearer-0123456789abcdef", clients: [] })).status, 200, "setup mode accepts the first config");
   const startClient: Ctx["startClient"] = async (o) => startTestClient({ serviceUrl, runId: "t1", name: o.name, build: o.build ?? BUILD, ...(o.identity ? { identity: o.identity } : {}) });
-  const suite = (list: Case[], over: Admin = admin, evidence?: string) => runSuite(list, { admin: over, adminUrl, serviceUrl, build: BUILD, runId: "t1", startClient, ...(evidence ? { evidence } : {}) });
-  return { admin, adminUrl, serviceUrl, suite, stop: () => server.stop(), dir };
+  const suite = (list: Case[], over: Admin = admin, evidence?: string, start: Ctx["startClient"] = startClient) => runSuite(list, { admin: over, adminUrl, serviceUrl, build: BUILD, runId: "t1", startClient: start, ...(evidence ? { evidence } : {}) });
+  return { admin, adminUrl, serviceUrl, suite, startClient, stop: () => server.stop(), dir };
 }
 
 /** The Admin API with one route's answer rewritten, to prove a case fails when that behavior regresses. */
@@ -62,6 +62,11 @@ test("each guarded behavior, regressed, fails its own case", { timeout: 110_000 
     assert.equal((await failing("clients-summary-partition", recompute)).result, "failed", "Incompatible counted as Enabled fails the summary case");
     const noBuilds = regressed(rt.admin, /^\/admin\/api\/clients$/, (r) => ({ ...r, json: { ...r.json, clients: r.json.clients.map((c: object) => ({ ...c, client_build: null })) } }));
     assert.equal((await failing("incompatible-build-lifecycle", noBuilds)).result, "failed", "Admin losing the exact Client build fails the incompatibility lifecycle case");
+    const internalOnExact: Ctx["startClient"] = async (o) => {
+      const client = await rt.startClient(o);
+      return { ...client, find: async (project, pattern) => (/[*?]/.test(pattern) ? client.find(project, pattern) : "INTERNAL") };
+    };
+    assert.match((await rt.suite(only("exact-filename-find"), rt.admin, undefined, internalOnExact)).cases[0]!.error ?? "", /exact existing filename/, "an exact filename answered INTERNAL fails the exact-filename case");
     const leaky = regressed(rt.admin, /^\/admin\/api\/logs\/raw\//, (r) => ({ ...r, status: 200, text: "secret" }));
     assert.match((await failing("logs-window-and-raw-logs", leaky)).error ?? "", /Raw Logs refuses/, "a traversal answered 200 fails the raw logs case");
     const autoOff = regressed(rt.admin, /^\/admin\/api\/clients$/, (r) => ({ ...r, json: { ...r.json, clients: r.json.clients.map((c: object) => ({ ...c, auto_update: false })) } }));

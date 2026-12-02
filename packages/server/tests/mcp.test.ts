@@ -45,6 +45,26 @@ test("annotations are truthful: reads are read-only, writes are not, only remova
   await rt.close();
 });
 
+test("fs_find with an exact filename routes unchanged with path and limit omitted, and a null path or limit is refused as invalid input, never INTERNAL", async () => {
+  const rt = await startRuntime();
+  const client = await rt.connectClient();
+  await until(() => client.frames.length === 3, "admitted");
+  const pending = call(rt, "fs_find", { client_id: "laptop", project_id: "web", pattern: "README.md" });
+  await until(() => requestsOf(client).length === 1, "request reached the Client");
+  const request = requestsOf(client)[0]!;
+  assert.deepEqual(request.operation, { op: "fs_find", pattern: "README.md" });
+  answer(client, request, { op: "fs_find", path: ".", pattern: "README.md", matches: [{ path: "README.md", type: "file", size: 9 }], truncated: false, scanned: 1 });
+  const found = (await pending).body.result;
+  assert.ok(!found.isError, JSON.stringify(found));
+  assert.deepEqual(found.structuredContent.matches.map((m: { path: string }) => m.path), ["README.md"]);
+  for (const bad of [{ path: null }, { limit: null }]) {
+    const refused = (await call(rt, "fs_find", { client_id: "laptop", project_id: "web", pattern: "README.md", ...bad })).body;
+    assert.ok(!JSON.stringify(refused).includes("INTERNAL"), JSON.stringify(refused));
+  }
+  assert.equal(requestsOf(client).length, 1, "a refused call reaches no Client");
+  await rt.close();
+});
+
 test("discovery shows logical clients, projects, modes and online state, and nothing private", async () => {
   const rt = await startRuntime();
   const client = await rt.connectClient();
