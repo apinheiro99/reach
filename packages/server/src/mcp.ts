@@ -24,10 +24,7 @@ const DESCRIPTIONS: Record<Op, string> = {
   fs_edit: "Replace text inside an existing file.",
   fs_remove: "Move a file to the project's trash folder.",
   exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Linux (/bin/sh) and Windows (cmd.exe); one command per project at a time (BUSY).",
-  git_status: "Read-only Git status of the project.",
-  git_diff: "Read-only Git diff of the project.",
-  git_log: "Read-only Git history of the project.",
-  git_show: "Read-only Git show of a revision.",
+  git_read: "Read-only Git inspection of a project that grants Read (Execute not needed): git.action is status, diff, log or show, with typed arguments only; nothing can change the repository.",
 };
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -38,10 +35,7 @@ const ANNOTATIONS: Record<Op, typeof READ | { readOnlyHint: false; destructiveHi
   fs_search: READ,
   fs_read_image: READ,
   fs_read_pdf: READ,
-  git_status: READ,
-  git_diff: READ,
-  git_log: READ,
-  git_show: READ,
+  git_read: READ,
   fs_write: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   fs_edit: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   fs_remove: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },

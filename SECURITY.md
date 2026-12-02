@@ -15,6 +15,7 @@ File content requested through REACH may be transmitted to ChatGPT and OpenAI as
 - Access is limited to explicitly configured project roots; paths outside them are refused.
 - Clients are outbound-only: they open the connection to the Server and accept no inbound REACH connections.
 - Secret-bearing files are not exposed through ordinary reads.
+- Read-only Git inspection (`git_read`: status, diff, log, show) needs only Read: typed actions, no command string or arguments, no repository change, and the same path and secret rules as reads.
 - Commands run only where a project explicitly grants Execute, which is disabled by default, and only on a Linux Client: one bounded command at a time per project, as the Client's own account ([ADR-0006](docs/decisions/ADR-0006-read-write-execute-client-local-execution.md)). The project root and path rules do not confine what a command can reach. The Server keeps each command and its output in rotating transcript files with best-effort redaction, readable through MCP by anyone holding the MCP bearer for an Execute-enabled project; the audit trail never holds them.
 - No real secret is stored in this repository, and logs and CI output must not echo secrets.
 

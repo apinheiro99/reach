@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { hashCredential } from "../src/index.ts";
 import { PHYSICAL_ROOT, requestsOf, startRuntime, until, CLIENT_MARKER, MCP_MARKER } from "./runtime-fixture.ts";
 
-const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "exec_run", "git_status", "git_diff", "git_log", "git_show"];
+const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "exec_run", "git_read"];
 const initialize = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
 
 type Tool = { name: string; annotations?: Record<string, unknown>; inputSchema: { properties: Record<string, unknown>; required?: string[] } };
@@ -36,7 +36,7 @@ test("annotations are truthful: reads are read-only, writes are not, only remova
   const rt = await startRuntime();
   const byName = Object.fromEntries((await listTools(rt)).map((t) => [t.name, t.annotations]));
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-  for (const name of ["reach_discover", "fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "git_status", "git_diff", "git_log", "git_show"]) {
+  for (const name of ["reach_discover", "fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "git_read"]) {
     assert.deepEqual({ ...byName[name], title: undefined }, { ...read, title: undefined }, name);
   }
   assert.deepEqual(byName.fs_write, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

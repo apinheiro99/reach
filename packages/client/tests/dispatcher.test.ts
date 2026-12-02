@@ -129,9 +129,12 @@ test("read=false denies every read and Git without touching a primitive, and wri
   const root = dir("no-read");
   const d = new ClientDispatcher({ createRuntime: () => runtime });
   d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: false, write: true, execute: false } })));
-  for (const op of [{ op: "fs_list" }, { op: "fs_read", path: "a" }, { op: "fs_read_pdf", path: "a.pdf" }, { op: "git_status" }] as const) assert.equal(fail(await d.handle(req("p", op))), "DENIED", op.op);
+  for (const op of [{ op: "fs_list" }, { op: "fs_read", path: "a" }, { op: "fs_read_pdf", path: "a.pdf" }, { op: "git_read", git: { action: "status" } }] as const) assert.equal(fail(await d.handle(req("p", op))), "DENIED", op.op);
   d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: false, write: false, execute: false } })));
   assert.equal(fail(await d.handle(req("p", { op: "fs_write", path: "a", content: "x" }))), "DENIED");
+  assert.deepEqual(touched, []);
+  d.applyPolicy(snapshot(pol("p", root, { capabilities: { read: true, write: false, execute: false } })));
+  assert.equal(fail(await d.handle(req("p", { op: "exec_run", command: "git status" }))), "DENIED", "read without execute never runs a command");
   assert.deepEqual(touched, []);
 });
 
@@ -234,10 +237,10 @@ test("every operation maps to a wire-valid result with the request's id and op",
     { op: "fs_search", patterns: ["needle"], context_lines: 1 },
     { op: "fs_read_image", path: "pic.png" },
     { op: "fs_read_pdf", path: "doc.pdf" },
-    { op: "git_status" },
-    { op: "git_diff" },
-    { op: "git_log" },
-    { op: "git_show", rev: "HEAD" },
+    { op: "git_read", git: { action: "status" } },
+    { op: "git_read", git: { action: "diff" } },
+    { op: "git_read", git: { action: "log" } },
+    { op: "git_read", git: { action: "show", rev: "HEAD" } },
     { op: "fs_write", path: "new.txt", content: "hello" },
     { op: "fs_edit", path: "new.txt", old_text: "hello", new_text: "bye" },
     { op: "fs_remove", path: "new.txt" },
@@ -251,9 +254,11 @@ test("every operation maps to a wire-valid result with the request's id and op",
   }
   const image = await d.handle(req("ops", { op: "fs_read_image", path: "pic.png" }));
   assert.ok(image.ok && image.result.op === "fs_read_image" && Buffer.from(image.result.data_base64, "base64").equals(PNG) && image.result.mime_type === "image/png");
+  const log = await d.handle(req("ops", { op: "git_read", git: { action: "log" } }));
+  assert.ok(log.ok && log.result.op === "git_read" && log.result.git.action === "log" && log.result.git.commits[0]?.subject === "first", "the action picks its own result shape");
   const notRepo = dir("not-a-repo");
   d.applyPolicy(snapshot(pol("plain", notRepo)));
-  assert.equal(fail(await d.handle(req("plain", { op: "git_status" }))), "NOT_FOUND");
+  assert.equal(fail(await d.handle(req("plain", { op: "git_read", git: { action: "status" } }))), "NOT_FOUND");
 });
 
 /** A runtime whose reads and writes wait on gates and record what ran. */
