@@ -54,11 +54,11 @@ test("server args: required flags, loopback defaults for both listeners, valid p
   }
 });
 
-test("admin exposure: loopback and no live reload by default; leaving loopback needs a named peer list; live reload is an explicit DEV switch", () => {
+test("admin exposure: loopback by default; leaving loopback needs a named peer list; the removed live-reload flag is refused", () => {
   const d = dirs();
   const defaults = parseServerArgs(argv(d));
-  assert.deepEqual([defaults.adminHost, defaults.devLiveReload, defaults.adminAllowFrom], ["127.0.0.1", false, undefined]);
-  assert.equal(parseServerArgs(argv(d, ["--dev-live-reload"])).devLiveReload, true);
+  assert.deepEqual([defaults.adminHost, defaults.adminAllowFrom], ["127.0.0.1", undefined]);
+  assert.throws(() => parseServerArgs(argv(d, ["--dev-live-reload"])), CliError, "the removed flag is an unknown flag");
   assert.throws(() => parseServerArgs(argv(d, ["--admin-host", "0.0.0.0"])), CliError, "a non-loopback admin listener without a peer list is refused");
   const lan = parseServerArgs(argv(d, ["--admin-host", "0.0.0.0", "--admin-allow-from", "203.0.113.5"]));
   assert.deepEqual([lan.adminHost, lan.adminAllowFrom], ["0.0.0.0", "203.0.113.5"]);
