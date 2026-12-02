@@ -13,12 +13,18 @@ const log = createClientLog(clientLogDir(argv));
 process.on("uncaughtExceptionMonitor", (error) => log.log("CRITICAL", "main", `unexpected fatal error: ${error.name}: ${error.message}`));
 log.log("RUNNING", "main", `client starting pid=${process.pid} platform=${process.platform}`);
 
+// The one operator-facing refusal text: the code, the Server's message and its bounded non-secret details (an incompatible build names both builds).
+function refusalText(error: { code: string; message: string; details?: Record<string, string | number | boolean> }): string {
+  const details = Object.entries(error.details ?? {}).map(([key, value]) => `${key}=${value}`).join(" ");
+  return `${error.code}: ${error.message}${details ? ` (${details})` : ""}`;
+}
+
 let client: RunningClient;
 try {
   // A terminal admission rejection (bad key, duplicate Client, incompatible build) can never heal by retrying: say why and fail, so systemd and the operator see it.
   client = startClient(parseClientArgs(argv), (error) => {
-    log.log("ERROR", "main", `stopping, the Server refused this Client: ${error.code}`);
-    process.stderr.write(`reach-client: the Server refused this Client: ${error.code}: ${error.message}\n`);
+    log.log("ERROR", "main", `stopping, the Server refused this Client: ${refusalText(error)}`);
+    process.stderr.write(`reach-client: the Server refused this Client: ${refusalText(error)}\n`);
     client.stop();
     process.exit(REFUSED_EXIT_CODE);
   }, log);

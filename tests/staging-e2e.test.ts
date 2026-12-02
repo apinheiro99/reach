@@ -60,6 +60,8 @@ test("each guarded behavior, regressed, fails its own case", { timeout: 110_000 
     assert.match((await failing("logs-client-source-reconciliation", asClient)).error ?? "", /Client-source event/, "a Server event that mentions a client_id counted as Client-source fails the Logs case");
     const recompute = regressed(rt.admin, /^\/admin\/api\/clients$/, (r) => ({ ...r, json: { ...r.json, counts: { ...r.json.counts, enabled: r.json.counts.enabled + r.json.counts.incompatible } } }));
     assert.equal((await failing("clients-summary-partition", recompute)).result, "failed", "Incompatible counted as Enabled fails the summary case");
+    const noBuilds = regressed(rt.admin, /^\/admin\/api\/clients$/, (r) => ({ ...r, json: { ...r.json, clients: r.json.clients.map((c: object) => ({ ...c, client_build: null })) } }));
+    assert.equal((await failing("incompatible-build-lifecycle", noBuilds)).result, "failed", "Admin losing the exact Client build fails the incompatibility lifecycle case");
     const leaky = regressed(rt.admin, /^\/admin\/api\/logs\/raw\//, (r) => ({ ...r, status: 200, text: "secret" }));
     assert.match((await failing("logs-window-and-raw-logs", leaky)).error ?? "", /Raw Logs refuses/, "a traversal answered 200 fails the raw logs case");
     const autoOff = regressed(rt.admin, /^\/admin\/api\/clients$/, (r) => ({ ...r, json: { ...r.json, clients: r.json.clients.map((c: object) => ({ ...c, auto_update: false })) } }));
