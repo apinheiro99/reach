@@ -131,7 +131,7 @@ Effective semantics are intentionally small:
 - `write: true` with `writable_globs`: filesystem mutation is allowed only for matching project-relative files/directories;
 - `deny_globs` are additive restrictions and take precedence over writable allowlists;
 - delete of an allowed target is trash semantics, not immediate unlink;
-- `execute` is independent from filesystem write authority, defaults to disabled and, in Sprint 192, is Linux-only; enabling Write must never implicitly enable Execute.
+- `execute` is independent from filesystem write authority, defaults to disabled and runs on Linux and Windows Clients through the same `exec_run` tool; enabling Write must never implicitly enable Execute.
 
 A stored configuration, edit or proposal that still carries the legacy `mode` is read as capabilities (`read_only` gives Read; `read_write` gives Read and Write; Execute is always `false`) with every rule and limit unchanged; the next write persists only `capabilities`. A record carrying both forms, or incomplete capabilities, is refused and the active configuration is kept. Server and Clients must run the same build: the wire accepts only `capabilities`.
 

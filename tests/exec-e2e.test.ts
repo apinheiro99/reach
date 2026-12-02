@@ -9,7 +9,15 @@ import { ClientDispatcher } from "../packages/client/src/index.ts";
 import { ExecTranscriptStore, RotatingTextWriter } from "../packages/server/src/index.ts";
 import { MCP_MARKER, startRuntime, until } from "../packages/server/tests/runtime-fixture.ts";
 
-test("success, cwd, nonzero exit, Client timeout, truncation, BUSY and escape refusal, each recoverable by request_id", { skip: process.platform !== "linux" }, async () => {
+// One contract on both platforms: the same cases, with each platform's own command syntax and the result details that differ by platform
+// (a Windows command has no signals, so a timeout carries neither exit code nor signal; cmd.exe ends lines with CRLF).
+const WINDOWS = process.platform === "win32";
+const SYNTAX = WINDOWS
+  ? { pwd: "cd", failure: "echo no>&2 & exit 4", sleep: (s: number) => `ping -n ${s + 1} 127.0.0.1 >nul`, flood: `powershell -NoProfile -Command "'o' * 100000"`, ok: "echo ok", timeoutSignal: null as string | null }
+  : { pwd: "pwd", failure: "echo no >&2; exit 4", sleep: (s: number) => `sleep ${s}`, flood: "head -c 100000 /dev/zero | tr '\\0' o", ok: "true", timeoutSignal: "SIGKILL" as string | null };
+const same = (a: string, b: string) => (WINDOWS ? a.trim().toLowerCase() === b.toLowerCase() : a === `${b}\n`);
+
+test("success, cwd, nonzero exit, Client timeout, truncation, BUSY and escape refusal, each recoverable by request_id", { skip: process.platform !== "linux" && !WINDOWS }, async () => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), "reach-e2e-")));
   mkdirSync(path.join(root, "sub"));
   const settings = () => ({ max_bytes: 1_000_000, retention_days: 5 });
@@ -37,20 +45,23 @@ test("success, cwd, nonzero exit, Client timeout, truncation, BUSY and escape re
     return { answer, log };
   };
 
-  const ok = await run({ command: "pwd", cwd: "sub" });
-  assert.deepEqual([ok.answer.structuredContent.stdout, ok.log.stdout, ok.log.status, ok.log.cwd], [`${root}/sub\n`, `${root}/sub\n`, "ok", "sub"]);
-  const failed = await run({ command: "echo no >&2; exit 4" });
-  assert.deepEqual([failed.log.exit_code, failed.log.stderr, failed.log.status], [4, "no\n", "ok"]);
-  const slow = await run({ command: "sleep 30", timeout_ms: 200 });
-  assert.deepEqual([slow.log.timed_out, slow.log.signal], [true, "SIGKILL"]);
-  const big = await run({ command: "head -c 100000 /dev/zero | tr '\\0' o" });
+  const sub = path.join(root, "sub");
+  const ok = await run({ command: SYNTAX.pwd, cwd: "sub" });
+  assert.ok(same(ok.answer.structuredContent.stdout, sub) && same(ok.log.stdout, sub), `cwd printed ${ok.log.stdout}`);
+  assert.deepEqual([ok.log.status, ok.log.cwd], ["ok", "sub"]);
+  const failed = await run({ command: SYNTAX.failure });
+  assert.deepEqual([failed.log.exit_code, failed.log.stderr.trim(), failed.log.status], [4, "no", "ok"]);
+  const slow = await run({ command: SYNTAX.sleep(30), timeout_ms: 200 });
+  assert.deepEqual([slow.log.timed_out, slow.log.signal], [true, SYNTAX.timeoutSignal]);
+  if (WINDOWS) assert.equal(slow.log.exit_code, null, "a Windows timeout has no exit code");
+  const big = await run({ command: SYNTAX.flood });
   assert.deepEqual([big.log.stdout.length, big.log.stdout_truncated], [4_096, true]);
-  const escaped = await run({ command: "true", cwd: "missing" });
+  const escaped = await run({ command: SYNTAX.ok, cwd: "missing" });
   assert.deepEqual([escaped.answer.isError, escaped.log.status], [true, "NOT_FOUND"]);
 
-  const first = run({ command: "sleep 1" });
-  await until(() => transcripts.read("laptop", "web")?.command === "sleep 1", "first running");
-  const second = await run({ command: "true" });
+  const first = run({ command: SYNTAX.sleep(1) });
+  await until(() => transcripts.read("laptop", "web")?.command === SYNTAX.sleep(1), "first running");
+  const second = await run({ command: SYNTAX.ok });
   assert.equal(second.log.status, "BUSY");
   assert.equal((await first).log.status, "ok");
   await rt.close();
