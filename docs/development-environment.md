@@ -39,6 +39,27 @@ The DEV unit starts the canonical Server with `Restart=always`; after a source c
 
 DEV may use an explicit insecure-WS switch because the V1 transport itself is WS. Manual DEV bootstrap compatibility may remain temporarily while migration work is incomplete, but it is not the canonical production installation path.
 
+## REACH-first dogfooding
+
+This project's own workflow uses REACH, not Dev MCP, for every operation marked PASS below. Dev MCP stays active and unchanged for other projects; this is not a Dev MCP retirement. The matrix records the live dogfood of 2026-12-02 against Client `reach-mcp-dev`, project `reach`. Dev MCP was not used as proof.
+
+| Operation | Result | E2E coverage |
+|---|---|---|
+| discover / project routing | PASS | Existing enrollment/policy STAGING cases exercise routing |
+| `fs_list` | PASS | Existing STAGING cases use a real Client list |
+| `fs_find` | PASS | Existing `exact-filename-find` STAGING case |
+| `fs_read` | PASS | No dedicated case; no regression found, live dogfood evidence only |
+| `fs_search` | PASS | No dedicated case; no regression found, live dogfood evidence only |
+| `fs_read_image` | PASS | No dedicated case; no regression found, live dogfood evidence only |
+| `fs_read_pdf` | PASS | No dedicated case; no regression found, live dogfood evidence only |
+| `fs_write` | PASS | Existing STAGING write-policy cases |
+| `fs_edit` | PASS | No dedicated case; no regression found, live dogfood evidence only |
+| `fs_remove` (trash) | PASS | No dedicated case; no regression found, live dogfood evidence only |
+| `exec_run` + transcript (`reach_exec_log_get`) | PASS | Existing Execute implementation coverage |
+| Git read visibility | FAIL | Owned by Task #269, which adds the blocking multi-repo STAGING regression |
+
+Git inspection is the only open item: the project root `/reach` holds the nested repositories `reach-mcp/` and `reach-private/`, and the deployed tool answers `NOT_FOUND: project is not a Git repository`. Until Task #269 is green, the migration of this workflow is not complete.
+
 ## Runtime paths
 
 Reference private runtime state belongs under `/reach/reach-private/runtime/`. Source logs remain under the repository log path during development.
