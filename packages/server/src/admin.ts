@@ -171,7 +171,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       if (pathname === "/admin/api/logs") return send(res, 200, logsView());
       const endpoints = endpointCatalog({ configActive: health.config_active, artifactsConfigured: deps.artifactsDir !== undefined, installers: deps.installers ?? { sh: false, ps1: false } });
       const http = endpoints.filter((e) => e.method !== "WS").length;
-      return send(res, 200, { endpoints, counts: { http, websocket: endpoints.length - http, healthy: endpoints.filter((e) => e.status === "healthy").length, errors: endpoints.filter((e) => e.status === "unavailable").length, connected_clients: health.clients.connected }, requests: health.requests });
+      return send(res, 200, { endpoints, counts: { http, websocket: endpoints.length - http, healthy: endpoints.filter((e) => e.status === "healthy").length, errors: endpoints.filter((e) => e.status === "unavailable").length, connected_clients: health.clients.connected }, requests: health.requests, metrics: deps.connections.requestMetrics() });
     }
     if (pathname === "/admin/api/config") {
       if (method === "GET") return send(res, 200, config.editableView());

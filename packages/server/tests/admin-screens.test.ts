@@ -73,6 +73,7 @@ test("API: the catalog lists only implemented routes; status comes from owner fa
   const api = await rt.get("/admin/api/endpoints");
   assert.deepEqual(api.counts, { http: 7, websocket: 1, healthy: 1, errors: 3, connected_clients: 0 });
   assert.deepEqual(Object.keys(api.requests).sort(), ["completed", "failed", "in_flight", "timed_out"], "only the counters the Server really keeps");
+  assert.deepEqual(api.metrics, { sample_count: 0, max_samples: 500, avg_ms: null, p95_ms: null, rate_per_second: null, window_start: null, window_span_ms: null }, "the same endpoint carries the bounded request metrics; with no request yet every value is null, never invented");
   await rt.close();
 });
 
@@ -145,11 +146,13 @@ test("System view: the reference regions, live values from /admin/api/system and
   assert.ok(!/UI\.mock\(/.test(src), "System has no mock value left");
 });
 
-test("API view: six counters, the endpoint table, runtime metrics and notes; latency and rates are marked as mock", () => {
+test("API view: six counters, the endpoint table, runtime metrics and notes; latency and rates are measured, with their window and reset stated", () => {
   const src = ui("api.ts");
   assert.deepEqual(stat(src), ["HTTP Endpoints", "WebSocket", "Healthy", "Errors", "Avg Latency", "Connected Clients"]);
   assert.ok(src.includes('"Method", "Path", "Purpose", "Status"') && /Integration Notes/.test(src) && /Runtime Metrics/.test(src));
   assert.ok(/api\("GET", "\/admin\/api\/endpoints"\)/.test(src) && !/fetch\(/.test(src), "no route is polled from the page");
+  assert.ok(/m\.avg_ms/.test(src) && /m\.p95_ms/.test(src) && /m\.rate_per_second/.test(src), "values come from the metrics the Server returned");
+  assert.ok(/resets when the Server restarts/.test(src) && /Not enough requests yet/.test(src), "window, reset and not-enough-data are stated");
 });
 
 test("Logs view: six counters, one search, source and severity filters, an explicit Refresh and one poller", () => {

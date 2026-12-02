@@ -120,13 +120,8 @@ test("background: the constellation covers the whole viewport height, not just t
   assert.ok(share(450, 601) >= 0.15, "lower quarter has nodes");
 });
 
-test("missing telemetry: exactly the remaining ledger values (API latency and rates) are shared, muted, marked MOCK data; everything else stays Server-owned", () => {
-  const placements = Object.fromEntries(Object.entries(uiSource).map(([f, text]) => [f, text.match(/UI\.mock\(/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(placements, { "api.ts": 2 });
-  const owner = uiSource["components.ts"] as string;
-  assert.equal(owner.match(/\n {2}mock\(/g)?.length, 1, "UI.mock is implemented once");
-  assert.ok(/UI\.pill\("MOCK"\)/.test(owner) && /\n\.mock\{[^}]*color:var\(--c-muted\)/.test(owner), "marked and muted");
-  for (const [file, text] of OTHER_THAN("components.ts")) assert.ok(!/"MOCK"|\n\.mock[\s{]/.test(text), `${file} has its own MOCK treatment`);
+test("no mock state: no production Admin source carries a MOCK marker, value or primitive; everything is Server-owned", () => {
+  for (const [file, text] of Object.entries(uiSource)) assert.ok(!/UI\.mock\b|"MOCK"|\n\.mock[\s{]|\n {2}mock\(/.test(text), `${file} still has mock state`);
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 2, "failed state request and empty activity list stay unavailable states");
   assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview) && /api\("GET", "\/admin\/api\/deployment"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
