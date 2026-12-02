@@ -73,6 +73,42 @@ export async function startRuntime(extra: Partial<ConnectionOptions> = {}) {
   return { port, config, connections, proposals, file, connectClient, rpc, close };
 }
 
+/** Runs `body` on a fresh runtime and always closes it, so a failed assertion or setup never leaves handles open. */
+export async function withRuntime<T>(extra: Partial<ConnectionOptions>, body: (rt: Awaited<ReturnType<typeof startRuntime>>) => Promise<T>): Promise<T> {
+  const rt = await startRuntime(extra);
+  try {
+    return await body(rt);
+  } finally {
+    await rt.close();
+  }
+}
+
+/** A controllable clock for the registry's `now`/`schedule` seams; `advance` moves time and fires due timers in order. */
+export function fakeClock() {
+  let now = 1000;
+  let next = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  return {
+    now: () => now,
+    schedule: (fn: () => void, ms: number) => {
+      const id = next++;
+      timers.set(id, { at: now + ms, fn });
+      return () => void timers.delete(id);
+    },
+    advance(ms: number) {
+      const target = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = target;
+    },
+  };
+}
+
 export const until = async (cond: () => boolean, what: string) => {
   for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
   if (!cond()) throw new Error(`timed out: ${what}`);
