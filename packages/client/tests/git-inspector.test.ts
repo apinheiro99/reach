@@ -235,9 +235,9 @@ test("ownership boundary: Git inspection is Client-local and shared core never i
     assert.ok(!/git-inspector|git-compat|packages\/legacy/.test(text), `${file} must not reference the Client Git inspector`);
     assert.ok(!/node:child_process/.test(text), `${file} must not start subprocesses`);
   }
-  // the inspector only reaches into shared through its public filesystem entry, never through a relative path
+  // the inspector only reaches into shared through its public shared entries (filesystem, runtime-settings), never through a relative path
   const own = readFileSync(path.join(here, "../src/git-inspector.ts"), "utf8");
-  assert.deepEqual([...own.matchAll(/from "(@reach-mcp\/[^"]+)"/g)].map((m) => m[1]), ["@reach-mcp/shared/filesystem"]);
+  assert.deepEqual([...own.matchAll(/from "(@reach-mcp\/[^"]+)"/g)].map((m) => m[1]), ["@reach-mcp/shared/filesystem", "@reach-mcp/shared/runtime-settings"]);
   assert.deepEqual([...own.matchAll(/from "(\.\.[^"]*)"/g)].map((m) => m[1]), []);
 });
 

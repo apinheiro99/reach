@@ -204,6 +204,15 @@ test("git_read is the one Git operation: read-only, typed, needing Read and neve
   assert.equal(capabilityDenial({ read: true, write: false, execute: false }, "exec_run")?.code, "DENIED", "the same project still refuses exec_run");
 });
 
+test("git_read takes one optional project-relative repo selector", () => {
+  assert.ok(Operation.safeParse({ op: "git_read", repo: "reach-mcp", git: { action: "status" } }).success);
+  assert.ok(Operation.safeParse({ op: "git_read", repo: "nested/repo", git: { action: "log" } }).success);
+  for (const repo of ["/abs", "C:/x", "..", "a/../b", "\\server"]) {
+    assert.equal(Operation.safeParse({ op: "git_read", repo, git: { action: "status" } }).success, false, repo);
+  }
+  assert.equal(Operation.safeParse({ op: "git_read", git: { action: "status", repo: "a" } }).success, false, "the selector is not part of the action");
+});
+
 test("git_read cannot express a mutation, a raw command or extra arguments", () => {
   for (const action of ["commit", "add", "reset", "checkout", "switch", "merge", "rebase", "push", "fetch", "pull", "config", "clean", "stash", "tag", "branch", "apply", "rm", "mv"]) {
     assert.equal(Operation.safeParse({ op: "git_read", git: { action } }).success, false, action);

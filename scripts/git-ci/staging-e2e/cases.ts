@@ -3,6 +3,7 @@
 // browser, the case asserts the served Admin bundle ("deployed UI source"), which proves what the release ships, never how a browser renders it; the case names say which.
 // Add a regression: append one {id, regression, run} to `cases`, create state only through `enrol`/`editConfig`, and let the suite's cleanup remove it.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Untrusted } from "../../release/manifest.ts";
@@ -13,6 +14,16 @@ type Project = { project_id: string; physical_root: string; capabilities: { read
 
 const clientRow = async (ctx: Ctx, id: string): Promise<Untrusted> => ((await ctx.admin.get("/admin/api/clients")).json.clients as Untrusted[]).find((c) => c.client_id === id);
 const clientsView = async (ctx: Ctx): Promise<Untrusted> => (await ctx.admin.get("/admin/api/clients")).json;
+
+/** A one-commit Git repository at `dir`, its commit subject naming it. */
+function commitRepo(dir: string, subject: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "f.txt"), `${subject}\n`);
+  const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=E2E", "-c", "user.email=e2e@example.invalid", ...args]);
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-q", "-m", subject);
+}
 
 /** Starts a real test Client, waits until the Server lists it as Pending, enables it through the Admin API and waits until it is Online. Retired by the cleanup. */
 async function enrol(ctx: Ctx, name: string): Promise<TestClient> {
@@ -341,6 +352,31 @@ export const cases: Case[] = [
       assert.deepEqual(await client.find("p", "NOT-HERE.md"), [], "an exact no-match is an empty result, not an error");
       assert.deepEqual(await client.find("p", "*.md"), ["docs/Guide.md", "README.md"], "glob behavior is unchanged");
       assert.deepEqual(await client.find("p", "guide"), ["docs/Guide.md"], "substring lookup stays case-insensitive");
+    },
+  },
+  {
+    id: "multi-repo-git-read",
+    regression: "Task #269: a project root holding two nested repositories answered git_read with NOT_FOUND; repo now targets each one, an omitted repo names the targets and picks none, and a root repository needs no repo",
+    async run(ctx) {
+      const client = await enrol(ctx, "gitrepos");
+      const multi = path.join(client.anchor, "multi");
+      commitRepo(path.join(multi, "repo-b"), "in repo-b");
+      commitRepo(path.join(multi, "repo-a"), "in repo-a");
+      const single = path.join(client.anchor, "single");
+      commitRepo(single, "in root");
+      const read = { read: true, write: false, execute: false };
+      await setProject(ctx, client.id, { project_id: "multi", physical_root: multi, capabilities: read });
+      await setProject(ctx, client.id, { project_id: "single", physical_root: single, capabilities: read });
+      await ctx.until("both projects applied", async () => (await clientRow(ctx, client.id))?.policy_refusal === null && Array.isArray(await client.list("multi")) && Array.isArray(await client.list("single")));
+      const subject = (r: Untrusted): unknown => (r.action === "log" ? r.commits[0]?.subject : r);
+      for (const repo of ["repo-a", "repo-b"]) {
+        assert.equal(subject(await client.gitRead("multi", { action: "log" }, repo)), `in ${repo}`, `repo selects ${repo}`);
+        for (const git of [{ action: "status" }, { action: "diff" }, { action: "show", rev: "HEAD" }] as const) assert.equal(((await client.gitRead("multi", git, repo)) as Untrusted).action, git.action, `${repo} ${git.action}`);
+      }
+      const ambiguous = await client.gitRead("multi", { action: "status" });
+      assert.equal((ambiguous as { code?: string }).code, "INVALID_ARGUMENT", "an omitted repo on a multi-repository root picks none");
+      assert.match((ambiguous as { message: string }).message, /choose one with repo: repo-a, repo-b$/, "the refusal names the targets, sorted");
+      assert.equal(subject(await client.gitRead("single", { action: "log" })), "in root", "a root repository needs no repo");
     },
   },
 ];

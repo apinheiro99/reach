@@ -92,7 +92,7 @@ REACH is Node/TypeScript. **All first-party source, tooling and tests are TypeSc
 - focused security, confinement, portability, write and execution tests;
 - MCP tool annotations/hints where useful.
 
-Read-only Git inspection is one MCP tool, `git_read`, authorized by Read (never Execute). Its `git.action` is `status`, `diff`, `log` or `show` with typed arguments only: no command string, flag or argument list, so nothing can change a repository. The Client owns the only implementation (`packages/client/src/git-inspector.ts`): `execFile` without a shell, fixed subcommands, sanitized config and environment (hooks, pager, external diff and textconv off, no prompts, no optional locks), path policy, redaction, revision/path validation and timeout/output/count bounds. Git workflow governance is not a REACH responsibility, and REACH has no runtime dependency on GitGate.
+Read-only Git inspection is one MCP tool, `git_read`, authorized by Read (never Execute). Its `git.action` is `status`, `diff`, `log` or `show` with typed arguments only: no command string, flag or argument list, so nothing can change a repository. The Client owns the only implementation (`packages/client/src/git-inspector.ts`): `execFile` without a shell, fixed subcommands, sanitized config and environment (hooks, pager, external diff and textconv off, no prompts, no optional locks), path policy, redaction, revision/path validation and timeout/output/count bounds. An optional `repo` selects a project-relative nested repository when a project root holds several (`/reach` with `reach-mcp/` and `reach-private/`); it is confined like any path (no absolute, `..` or symlink). Without `repo` the root itself must be a repository; a root that is not one is refused with the sorted immediate-child repositories it holds, and none is chosen for the caller. Git workflow governance is not a REACH responsibility, and REACH has no runtime dependency on GitGate.
 
 ---
 
@@ -1142,9 +1142,9 @@ Rollback should restore a known-good artifact/configuration where deployment aut
 
 ## 21. Migration from Dev MCP
 
-The SCOPE cutover to REACH was completed in Sprint 191. Dev MCP remains available until its separate retirement decision (Issue #48). The principles below governed the cutover and still govern that retirement.
+This project's own engineering workflow is REACH-first: REACH is the default path for its supported operations, and the live boundary (what is proven, what awaits deployment) is kept in [development-environment.md](development-environment.md#reach-first-dogfooding). Dev MCP is a separate system that stays active and unchanged for other projects; REACH does not depend on it, and moving this workflow to REACH implies no Dev MCP retirement.
 
-Migration principles:
+Historical migration principles (they guided the move to REACH-first; they are not current obligations):
 
 1. do not break the current working ChatGPT access path;
 2. selectively port proven primitives/tests rather than importing old history blindly;

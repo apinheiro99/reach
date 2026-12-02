@@ -24,7 +24,7 @@ const DESCRIPTIONS: Record<Op, string> = {
   fs_edit: "Replace text inside an existing file.",
   fs_remove: "Move a file to the project's trash folder.",
   exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Linux (/bin/sh) and Windows (cmd.exe); one command per project at a time (BUSY).",
-  git_read: "Read-only Git inspection of a project that grants Read (Execute not needed): git.action is status, diff, log or show, with typed arguments only; nothing can change the repository.",
+  git_read: "Read-only Git inspection of a project that grants Read (Execute not needed): git.action is status, diff, log or show, with typed arguments only; nothing can change the repository. Optional repo selects a project-relative nested repository when the project root holds several; omitted, the root itself must be a repository.",
 };
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };

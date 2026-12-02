@@ -6,6 +6,7 @@
 // are the shared owners' (path-policy, secret-policy); nothing is duplicated here.
 import { execFile } from "node:child_process";
 import { buildPathPolicy, FsError, HOST_PLATFORM, normalizeRelativePath, redactText, type PathPlatform, type PathPolicy } from "@reach-mcp/shared/filesystem";
+import { RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
 
 const REV_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._/~^@{}:-]{0,99}$/;
 /** maxBuffer is a multiple of the returned ceiling, so overflow can be told apart from routine output. */
@@ -19,7 +20,7 @@ export type GitLimits = {
   maxGitLogCount: number;
 };
 
-export const DEFAULT_GIT_LIMITS: GitLimits = { gitTimeoutMs: 10_000, maxGitOutputBytes: 200_000, maxGitLogCount: 50 };
+export const DEFAULT_GIT_LIMITS: GitLimits = { gitTimeoutMs: 10_000, maxGitOutputBytes: RUNTIME_DEFAULTS.exec_output_bytes, maxGitLogCount: 50 };
 
 export type GitInspectorOptions = {
   /** Absolute repository root; every git call runs with `-C <root>`. */
