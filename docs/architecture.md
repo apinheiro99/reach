@@ -1142,9 +1142,9 @@ Rollback should restore a known-good artifact/configuration where deployment aut
 
 ## 21. Migration from Dev MCP
 
-The SCOPE cutover to REACH was completed in Sprint 191. Dev MCP remains available until its separate retirement decision (Issue #48). The principles below governed the cutover and still govern that retirement.
+This project's own engineering workflow is REACH-first: REACH is the default path for its supported operations, and the live boundary (what is proven, what awaits deployment) is kept in [development-environment.md](development-environment.md#reach-first-dogfooding). Dev MCP is a separate system that stays active and unchanged for other projects; REACH does not depend on it, and moving this workflow to REACH implies no Dev MCP retirement.
 
-Migration principles:
+Historical migration principles (they guided the move to REACH-first; they are not current obligations):
 
 1. do not break the current working ChatGPT access path;
 2. selectively port proven primitives/tests rather than importing old history blindly;
