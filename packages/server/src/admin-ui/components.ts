@@ -284,7 +284,6 @@ const UI = {
     return n;
   },
   unavailable(text) { return UI.el("div", { className: "unavailable" }, UI.icon("info"), text || "Not exposed yet"); },
-  // Representative data for a fact no owner API exposes yet (docs/admin-ui-data-status.md): muted and always marked. Display only.
   autosave() {
     const label = UI.el("span", { textContent: "Ready" });
     const n = UI.el("div", { className: "autosave", role: "status" }, UI.el("span", { className: "dot" }), label);

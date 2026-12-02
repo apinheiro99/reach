@@ -1,11 +1,11 @@
-# Admin UI — real vs mocked data contract
+# Admin UI — data-source contract
 
 **Purpose:** keep the production Admin UI at the approved final visual shape from `docs/screens/01_overview.png` through `06_logs.png` and records where every displayed value comes from.
 
 ## Rule
 
 - If the Server already owns the fact, the UI renders the **real value** from the existing Admin API.
-- If the approved screen contains a fact no owner exposes, the UI says it is unavailable; it never renders a representative value. (The earlier `MOCK` primitive is gone: every approved value now has an owner.)
+- If the approved screen contains a fact no owner exposes, the UI says it is unavailable; it never renders a representative value.
 - `docs/screens/*` is the visual authority. There is no separate prototype design authority.
 
 ## Current real data
@@ -21,7 +21,7 @@
 
 ## Per-screen data-source inventory (audited from `packages/server/src/admin-ui/*.ts`)
 
-Classes: **Static** label/copy, **Live** value read from the named Server read model, **Action** control whose state is the Server's answer to a request, **MOCK** representative value inside `UI.mock`. UI presentation computed from a Server-returned fact (percentages, "ago", pill tone, donut arcs, window text) is Live, not a separate owner. No `UI.mock` call site and no `MOCK` marker remain: UI-M01..UI-M05 were replaced by the deployment read model (Task #218) and UI-M06/UI-M07 by the request metrics (Task #219); the `UI.mock` primitive was deleted with its last caller.
+Classes: **Static** label/copy, **Live** value read from the named Server read model, **Action** control whose state is the Server's answer to a request. UI presentation computed from a Server-returned fact (percentages, "ago", pill tone, donut arcs, window text) is Live, not a separate owner.
 
 | Screen | Element | Class | Owner (endpoint / read model) |
 | --- | --- | --- | --- |
@@ -44,9 +44,9 @@ Classes: **Static** label/copy, **Live** value read from the named Server read m
 | Logs | Six counters, event table, window note, Raw Logs list and file | Live | `GET /admin/api/logs` (counters describe only the returned window), `GET /admin/api/logs/raw[/<name>]` |
 | Shell | Footer version | Live | `GET /admin/api/state` `health.server_build` |
 
-## Mock backlog
+## Historical mapping
 
-None. Every datum of the six screens is Static, Live or Action. Historical mapping: UI-M01..UI-M03 (Overview tunnel, private mount, latest actions) and UI-M04/UI-M05 (System tunnel, release) became the deployment read model (`GET /admin/api/deployment`, Task #218); UI-M06/UI-M07 (API latency, rate, p95) became the request metrics below.
+Every datum of the six screens is Static, Live or Action. The values that were once placeholders now have owners: UI-M01..UI-M03 (Overview tunnel, private mount, latest actions) and UI-M04/UI-M05 (System tunnel, release) became the deployment read model (`GET /admin/api/deployment`, Task #218); UI-M06/UI-M07 (API latency, rate, p95) became the request metrics below.
 
 ## Request metrics window (Task #219)
 
