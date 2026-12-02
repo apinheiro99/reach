@@ -41,7 +41,7 @@ DEV may use an explicit insecure-WS switch because the V1 transport itself is WS
 
 ## REACH-first dogfooding
 
-This project's own workflow uses REACH, not Dev MCP, for every operation marked PASS below. Dev MCP stays active and unchanged for other projects; this is not a Dev MCP retirement. The matrix records the live dogfood of 2026-12-02 against Client `reach-mcp-dev`, project `reach`. Dev MCP was not used as proof.
+REACH is the default tool path for this project's filesystem (read, write, edit, remove, find, search, image, PDF) and Execute operations, all live-proven below. Dev MCP stays active and unchanged for other projects; it is not a dependency of this workflow and not a fallback for REACH, and this is not a Dev MCP retirement. The matrix records the live dogfood of 2026-12-02 against Client `reach-mcp-dev`, project `reach`. Dev MCP was not used as proof.
 
 | Operation | Result | E2E coverage |
 |---|---|---|
@@ -58,7 +58,7 @@ This project's own workflow uses REACH, not Dev MCP, for every operation marked 
 | `exec_run` + transcript (`reach_exec_log_get`) | PASS | Existing Execute implementation coverage |
 | Git read visibility | FAIL | Owned by Task #269, which adds the blocking multi-repo STAGING regression |
 
-Git inspection is the only open item: the project root `/reach` holds the nested repositories `reach-mcp/` and `reach-private/`, and the deployed tool answers `NOT_FOUND: project is not a Git repository`. Until Task #269 is green, the migration of this workflow is not complete. Task #269 adds the `git_read` `repo` selector ([architecture.md](architecture.md)) and the `multi-repo-git-read` STAGING case; the row stays FAIL until that case is green on the deployed build.
+Git inspection is the only open item: the project root `/reach` holds the nested repositories `reach-mcp/` and `reach-private/`, and the deployed tool answers `NOT_FOUND: project is not a Git repository`. Until Task #269 is green, the migration of this workflow is not complete. Task #269 implemented and validated the `git_read` `repo` selector ([architecture.md](architecture.md)) and added the blocking `multi-repo-git-read` STAGING case. It becomes live for this workflow only when the integrated Story/Sprint build reaches the connected REACH instance and that case is green on deployed STAGING; until then the deployed connector does not expose `repo`, the row stays FAIL as deployment lag rather than a product defect, and Dev MCP is not used as proof.
 
 ## Runtime paths
 
