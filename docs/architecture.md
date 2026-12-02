@@ -92,7 +92,7 @@ REACH is Node/TypeScript. **All first-party source, tooling and tests are TypeSc
 - focused security, confinement, portability, write and execution tests;
 - MCP tool annotations/hints where useful.
 
-Temporary Git inspection may be retained only as isolated compatibility during migration if still required. It must remain architecturally disposable and must not become a permanent REACH responsibility.
+Read-only Git inspection is one MCP tool, `git_read`, authorized by Read (never Execute). Its `git.action` is `status`, `diff`, `log` or `show` with typed arguments only: no command string, flag or argument list, so nothing can change a repository. The Client owns the only implementation (`packages/client/src/git-inspector.ts`): `execFile` without a shell, fixed subcommands, sanitized config and environment (hooks, pager, external diff and textconv off, no prompts, no optional locks), path policy, redaction, revision/path validation and timeout/output/count bounds. Git workflow governance is not a REACH responsibility, and REACH has no runtime dependency on GitGate.
 
 ---
 
@@ -1031,7 +1031,6 @@ reach-mcp/
     server/
     client/
     shared/
-    legacy/git-compat/
 ```
 
 Server and Client are distributed as independent runtime artifacts, while security-critical filesystem primitives and shared wire schemas remain single-owned in `packages/shared`.

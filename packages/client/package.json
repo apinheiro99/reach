@@ -16,7 +16,6 @@
     "test": "node --test --test-concurrency=1 --test-timeout=120000 \"tests/*.test.ts\""
   },
   "dependencies": {
-    "@reach-mcp/git-compat": "*",
     "@reach-mcp/shared": "*",
     "ws": "8.23.0"
   },

@@ -1,6 +1,5 @@
-// Temporary migration compatibility: read-only Git inspection (status, diff, log, show), ported from the Dev MCP.
-// Disposable by design: this is the ONLY place in REACH that starts a subprocess, nothing in packages/shared imports it,
-// and deleting packages/legacy/git-compat (plus its registration) removes the capability without touching core.
+// The Client's read-only Git inspection (status, diff, log, show), the one implementation behind the git_read operation.
+// Nothing in packages/shared imports it; it offers no generic runner, so git_read can never become a command surface.
 // `git` is started with execFile (no shell), a fixed subcommand per method, a sanitized environment and config
 // overrides that disable anything a repository's own config could use to run code. Caller input is limited to a
 // validated revision, lexically validated pathspecs after `--`, and bounded integers. Path policy and redaction
