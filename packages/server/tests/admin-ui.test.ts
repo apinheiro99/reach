@@ -2,6 +2,7 @@
 // snapshots: they fail when the menu is duplicated or reordered, when a primitive gets a second implementation, when a color
 // escapes the theme owner, or when the Overview loses its reference composition.
 import { test } from "node:test";
+import { ROUTES_JS } from "../src/admin-routes.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
@@ -123,7 +124,7 @@ test("no mock state: no production Admin source carries a MOCK marker, value or 
   for (const [file, text] of Object.entries(uiSource)) assert.ok(!/UI\.mock\b|"MOCK"|\n\.mock[\s{]|\n {2}mock\(/.test(text), `${file} still has mock state`);
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 2, "failed state request and empty activity list stay unavailable states");
-  assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview) && /api\("GET", "\/admin\/api\/deployment"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.ok(/api\("GET", ROUTES\.state\)/.test(overview) && /api\("GET", ROUTES\.clients\)/.test(overview) && /api\("GET", ROUTES\.deployment\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
   assert.ok(!/fetch\(|UI\.mock\(/.test(uiSource["deployment.ts"] as string), "the deployment cards probe nothing from the browser and hold no mock");
   assert.ok(overview.includes('donut([{ tone: "ok", count: online }, { tone: "warn", count: incompatible }, { tone: "bad", count: offline }], total)'), "the Client Status donut is the Server's operational partition");
   for (const row of ['legendRow("ok", "Online", online)', 'legendRow("warn", "Incompatible", incompatible)', 'legendRow("bad", "Offline", offline)']) assert.ok(overview.includes(row), row);
@@ -152,7 +153,7 @@ test("Clients screen: the approved reference as structure: six counters in order
   assert.equal(clients.match(/UI\.button\("Rotate Key"/g)?.length, 1, "one Rotate Key action");
   assert.ok(/tone: c\.status === "pending" \? "warn"/.test(clients) && /Awaiting approval\./.test(clients), "the Pending row is highlighted and says why");
   assert.ok(/STATE_PILL = \{ online: \["Online", "ok"/.test(clients) && /UI\.pill\(label, tone, icon\)/.test(clients), "status uses the canonical pill");
-  assert.ok(/api\("GET", "\/admin\/api\/clients"\)/.test(clients) && /api\("POST", path\)/.test(clients), "the screen only calls the Server lifecycle API");
+  assert.ok(/api\("GET", ROUTES\.clients\)/.test(clients) && /api\("POST", path\)/.test(clients), "the screen only calls the Server lifecycle API");
   assert.ok(!/status === "enabled" \? .*online|has_public_key|enabled:\s*true/.test(clients), "no status or count is computed from raw config in the UI");
   assert.equal(clients.match(/every\(load\)/g)?.length, 1, "automatic refresh reuses the shell's one poller");
   assert.ok(!/setInterval/.test(clients), "no second refresh timer owner");
@@ -212,7 +213,7 @@ test("Clients status: Online, Offline and Incompatible come from the Server's fa
   assert.ok(!/STATUS_PILL|\["Enabled", "ok", "check"\]/.test(clients), "no administrative Status pill competes with health");
   assert.ok(/state === "incompatible" \? detail\("Protocol " \+ \(c\.protocol_version \?\? "missing"\) \+ " \(build " \+ c\.client_build \+ "\) is not accepted by this Server \(protocol " \+ serverProtocol \+ ", build " \+ serverBuild/.test(clients), "the reason shows the two protocol versions and builds the Server reported");
   assert.ok(!/client_build\s*[!=]==?\s*serverBuild|serverBuild\s*[!=]==?/.test(clients), "the browser never compares builds");
-  assert.ok(/cellToggle\("Client access",[^\n]*c\.status === "enabled", \(on\) => act\(base \+ \(on \? "\/enable" : "\/disable"\)/.test(clients), "authorization is the unlabeled toggle calling enable/disable");
+  assert.ok(/cellToggle\("Client access",[^\n]*c\.status === "enabled", \(on\) => act\(clientRoute\(c\.client_id, on \? "enable" : "disable"\)/.test(clients), "authorization is the unlabeled toggle calling enable/disable");
   assert.ok(/toggle\.querySelector\("input"\)\.setAttribute\("aria-label", name\)/.test(clients), "the unlabeled toggle keeps an accessible name");
   assert.ok(/Awaiting approval\./.test(clients) && /tone: c\.status === "pending" \? "warn"/.test(clients), "Pending stays visible as an onboarding note, apart from health");
   for (const filter of ['["online", "Online"]', '["offline", "Offline"]', '["incompatible", "Incompatible"]']) assert.ok(clients.includes(filter), `filter ${filter}`);
@@ -221,7 +222,7 @@ test("Clients status: Online, Offline and Incompatible come from the Server's fa
 test("Clients actions: Update Client only when the Server's facts allow it and through the Server endpoint; Rotate Key needs a compatible online Client", () => {
   const clients = uiSource["clients.ts"] as string;
   assert.equal(clients.match(/UI\.button\("Update Client"/g)?.length, 1, "one Update Client action");
-  assert.ok(/act\(base \+ "\/update", "Update requested[^"]*"\)/.test(clients), "it calls the Server update endpoint and nothing else");
+  assert.ok(/act\(clientRoute\(c\.client_id, "update"\), "Update requested[^"]*"\)/.test(clients), "it calls the Server update endpoint and nothing else");
   assert.ok(/updateBlock = \(c\) => \(!c\.online \?[^;]*c\.update_available === false \?[^;]*c\.update_capable !== true \?[^;]*c\.current_update \? "An update is already in progress"/.test(clients), "online, update_capable and no attempt in flight (a terminal failure allows a retry), each with a truthful reason");
   assert.ok(/update\.disabled = true; update\.title = blocked/.test(clients), "an unavailable update is disabled with its reason");
   assert.ok(/if \(state !== "online"\) \{ rotate\.disabled = true;/.test(clients) && /An incompatible client cannot rotate its key/.test(clients), "an incompatible management-only Client does not offer Rotate Key");
@@ -237,9 +238,9 @@ test("Clients Auto Update: one per-Client toggle on the shared primitive, a narr
   const clients = uiSource["clients.ts"] as string;
   assert.equal(clients.match(/cellToggle\("Auto Update"/g)?.length, 1, "one Auto Update toggle per row");
   assert.ok(/cellToggle\("Auto Update",[^\n]*c\.auto_update === true, \(on\) => saveAutoUpdate\(c\.client_id, on\)\)/.test(clients), "checked from the Server's c.auto_update");
-  assert.ok(/api\("PUT", "\/admin\/api\/clients\/" \+ encodeURIComponent\(clientId\) \+ "\/auto-update", \{ auto_update: on \}\)/.test(clients), "the narrow PUT with exactly { auto_update }");
+  assert.ok(/api\("PUT", clientRoute\(clientId, "auto-update"\), \{ auto_update: on \}\)/.test(clients), "the narrow PUT with exactly { auto_update }");
   assert.ok(/async function saveAutoUpdate[\s\S]*?await load\(true\);\s*\}/.test(clients), "success and failure both reload the canonical value");
-  assert.ok(!/\/admin\/api\/config/.test(clients), "the Clients screen never rewrites the whole configuration");
+  assert.ok(!/ROUTES\.config/.test(clients), "the Clients screen never rewrites the whole configuration");
   assert.equal(clients.match(/UI\.button\("Update Client"/g)?.length, 1, "manual Update Client stays, unchanged");
   assert.ok(!/update\.disabled = [^;]*auto_update/.test(clients), "Auto Update never disables the manual update");
   assert.ok(!/client_build\s*[!=]==?\s*serverBuild|setInterval|canary/i.test(clients), "no build comparison, polling scheduler or canary in the browser");
@@ -354,7 +355,7 @@ test("Clients table: the unlabeled Access and Auto Update toggles render in thei
   } as Record<string, unknown>, { get: (t, k: string) => t[k] ?? ((...args: unknown[]) => node(k, args)) });
   const client = { client_id: "c1", status: "enabled", auto_update: false, online: true, fingerprint: "" };
   const api = async (...args: unknown[]) => { calls.push(args); return { ok: true, json: { server_build: "b", counts: {}, clients: [client] } }; };
-  const render = new Function("UI", "api", "say", "clock", "ago", "every", "document", `${CLIENTS_JS}; return renderClients;`)(
+  const render = new Function("UI", "api", "say", "clock", "ago", "every", "document", `${ROUTES_JS}${CLIENTS_JS}; return renderClients;`)(
     ui, api, () => {}, () => "", () => "", () => {}, { activeElement: null }) as (view: unknown) => Promise<void>;
   await render(node("view"));
 
@@ -382,17 +383,17 @@ test("Projects access toggle: the accessible name identifies the Client, in both
 });
 
 test("Clients Status shows the standing policy refusal with project and count, and nothing once it is gone", () => {
-  const refusalText = new Function("ago", `${CLIENTS_JS}; return refusalText;`)(() => "5s ago") as (r: object) => string;
+  const refusalText = new Function("ago", `${ROUTES_JS}${CLIENTS_JS}; return refusalText;`)(() => "5s ago") as (r: object) => string;
   assert.equal(refusalText({ reason: "OUTSIDE_ROOT", project_id: "reach", refused_at: 1, occurrences: 4 }), "Policy refused: OUTSIDE_ROOT · project reach · repeated 4× · 5s ago");
   assert.equal(refusalText({ reason: "INTERNAL", refused_at: 1, occurrences: 1 }), "Policy refused: INTERNAL · 5s ago");
   assert.match(uiSource["clients.ts"] as string, /c\.policy_refusal \? detail\(refusalText\(c\.policy_refusal\), "bad"\) : "",/);
 });
 
 test("Clients Retire asks for an explicit confirmation naming the client id before it posts", () => {
-  const retireWarning = new Function(`${CLIENTS_JS}; return retireWarning;`)() as (c: object) => string;
+  const retireWarning = new Function(`${ROUTES_JS}${CLIENTS_JS}; return retireWarning;`)() as (c: object) => string;
   const text = retireWarning({ client_id: "box-1", display_name: "Box" });
   assert.match(text, /Retire client box-1 \(Box\)\?.*cannot be restored.*Pending/);
-  assert.match(uiSource["clients.ts"] as string, /if \(confirm\(retireWarning\(c\)\)\) act\(base \+ "\/retire"/);
+  assert.match(uiSource["clients.ts"] as string, /if \(confirm\(retireWarning\(c\)\)\) act\(clientRoute\(c\.client_id, "retire"\)/);
 });
 
 test("the served page script parses: a syntax error in any view would blank the whole Admin", () => {

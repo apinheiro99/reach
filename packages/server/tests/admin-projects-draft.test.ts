@@ -1,5 +1,6 @@
 // Task #240: the Projects view is executed against a minimal DOM, so the draft lifecycle is proven by behaviour.
 import { test } from "node:test";
+import { ROUTES_JS } from "../src/admin-routes.ts";
 import assert from "node:assert/strict";
 import { PROJECTS_JS } from "../src/admin-ui/projects.ts";
 
@@ -45,7 +46,7 @@ async function openProjects(stored: Config) {
     setTimeout: (fn: () => Promise<unknown>) => { saveTimer = fn; return 1; },
     clearTimeout: () => { saveTimer = undefined; },
   };
-  const render = new Function(...Object.keys(scope), `${PROJECTS_JS}; return renderProjects;`)(...Object.values(scope)) as (view: unknown) => Promise<void>;
+  const render = new Function(...Object.keys(scope), `${ROUTES_JS}${PROJECTS_JS}; return renderProjects;`)(...Object.values(scope)) as (view: unknown) => Promise<void>;
   await render(node());
   const click = (label: string, value?: boolean) => { const handler = buttons.get(label); assert.ok(handler, `control ${label}`); return handler(value as unknown as string); };
   const type = (placeholder: string, value: string) => { const handler = inputs.get(placeholder); assert.ok(handler, `field ${placeholder}`); handler(value); };
