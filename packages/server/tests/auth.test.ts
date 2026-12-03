@@ -4,17 +4,17 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { authenticateBearer, hashCredential } from "../src/auth.ts";
 
-const TOKEN = "bearer-marker-" + "Rt7x";
-const digest = () => hashCredential(TOKEN);
+const CALLER = ["caller", "marker", "Rt7x"].join("-");
+const digest = () => hashCredential(CALLER);
 const inactive = (): string => {
   throw new Error("no active configuration");
 };
 
 test("authenticateBearer: missing or malformed bearer 401, inactive configuration 503, right bearer 200, wrong bearer 401", () => {
-  for (const authorization of [undefined, "", "Basic x", `Bearer ${TOKEN} extra`, "bearer " + TOKEN]) assert.equal(authenticateBearer(digest, { authorization }), 401, String(authorization));
-  assert.equal(authenticateBearer(inactive, { authorization: `Bearer ${TOKEN}` }), 503);
+  for (const authorization of [undefined, "", "Basic x", `Bearer ${CALLER} extra`, "bearer " + CALLER]) assert.equal(authenticateBearer(digest, { authorization }), 401, String(authorization));
+  assert.equal(authenticateBearer(inactive, { authorization: `Bearer ${CALLER}` }), 503);
   assert.equal(authenticateBearer(inactive, {}), 401, "a missing bearer is refused before the configuration is read");
-  assert.equal(authenticateBearer(digest, { authorization: `Bearer ${TOKEN}` }), 200);
+  assert.equal(authenticateBearer(digest, { authorization: `Bearer ${CALLER}` }), 200);
   assert.equal(authenticateBearer(digest, { authorization: "Bearer wrong" }), 401);
 });
 
