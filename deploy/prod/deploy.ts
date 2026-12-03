@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleepMs } from "node:timers/promises";
 import { MANIFEST_NAME, SERVED_DIR, verifyRelease, type Untrusted } from "../../scripts/release/manifest.ts";
 import { buildImage } from "./build-image.ts";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 
 const COMPOSE_FILE = path.join(import.meta.dirname, "compose.yaml");
 /** Added unless the installation is server-only (direct access, no tunnel). */
@@ -138,15 +139,11 @@ function writeStatusAtomic(opts: Options, state: { current: DeploymentRecord; pr
     ...(state.deployment_order === undefined ? {} : { deployment_order: state.deployment_order }),
     verification: { at: verification.at, ok: verification.checks.every((c) => c.ok), checks: verification.checks.map(({ name, ok }) => ({ name, ok })) },
   };
-  const tmp = path.join(dir, `${STATUS_FILE}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify(status, null, 2)}\n`);
-  renameSync(tmp, path.join(dir, STATUS_FILE));
+  writeFileDurable(path.join(dir, STATUS_FILE), `${JSON.stringify(status, null, 2)}\n`, { mode: 0o644 });
 }
 
 function writeStateAtomic(dir: string, state: unknown) {
-  const tmp = path.join(dir, `${STATE_FILE}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-  renameSync(tmp, path.join(dir, STATE_FILE));
+  writeFileDurable(path.join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o644 });
 }
 
 /** One deployment at a time: the lock file is created exclusively and removed when the command ends. */

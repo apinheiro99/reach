@@ -4,7 +4,7 @@
 // only; the private key never reaches the Server. Physical roots belong to the remote Client host and are never checked against this machine's filesystem.
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { writeFileAtomic } from "./atomic-file.ts";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import { hashCredential } from "./auth.ts";
 import { publicKeyFingerprint } from "@reach-mcp/shared/identity";
 import { DEFAULT_LOGGING, LOG_LEVELS, LoggingSettings } from "@reach-mcp/shared/logging";
@@ -334,7 +334,7 @@ export class ServerConfigStore {
 
   #persist(config: ServerConfig): void {
     try {
-      writeFileAtomic(this.#path, `${JSON.stringify(config, null, 2)}\n`);
+      writeFileDurable(this.#path, `${JSON.stringify(config, null, 2)}\n`);
     } catch {
       throw new ConfigError(["could not persist the configuration"]);
     }

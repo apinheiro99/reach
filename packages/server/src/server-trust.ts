@@ -2,7 +2,8 @@
 // release envelope, together with the release epoch and the rotation chain. It lives in ONE file next to the Server config in the private
 // persistent root and is written atomically (mode 0600). The private key is never logged, returned or serialized anywhere else; a file that
 // exists but cannot be read is an error, never a reason to generate a new key (that would silently orphan every pinned Client).
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import path from "node:path";
 import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signReleaseEnvelope, signServerAuth, signTrustRotation, type TrustRotation } from "@reach-mcp/shared/identity";
 import type { ServerProof } from "@reach-mcp/shared/wire";
@@ -48,9 +49,7 @@ export class ServerTrustStore {
   }
 
   #persist(): void {
-    const temporary = `${this.#file}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify(this.#state)}\n`, { mode: 0o600 });
-    renameSync(temporary, this.#file);
+    writeFileDurable(this.#file, `${JSON.stringify(this.#state)}\n`);
   }
 
   #key = () => importPrivateKey(this.#state.signing_key);

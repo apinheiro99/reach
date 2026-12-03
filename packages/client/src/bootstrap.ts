@@ -5,7 +5,8 @@
 // POSIX: a file readable or writable by group/others is refused, never auto-fixed. Windows: mode bits do not apply, so
 // that check is skipped and the operator must protect the file with an ACL.
 import type { KeyObject } from "node:crypto";
-import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import path from "node:path";
 import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signClientAuth } from "@reach-mcp/shared/identity";
 import { ClientId, PublicKey } from "@reach-mcp/shared/wire";
@@ -255,12 +256,10 @@ function writeNewIdentity(file: string, text: string, options: BootstrapOptions)
   return writeBootstrapText(file, `${text.endsWith("\n") || text === "" ? text : `${text}\n`}REACH_CLIENT_ID=${machineId}\nREACH_CLIENT_IDENTITY_KEY=${generated.privateKey}\n`);
 }
 
-/** The one writer of the bootstrap file: temporary file with mode 0600, then rename. Returns the text it wrote. */
+/** The one writer of the bootstrap file: the shared durable atomic write, mode 0600. Returns the text it wrote. */
 function writeBootstrapText(file: string, text: string): string {
-  const temporary = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(temporary, text, { mode: 0o600 });
-    renameSync(temporary, file);
+    writeFileDurable(file, text);
   } catch {
     throw new BootstrapError(["could not write the Client identity to the bootstrap file"]);
   }

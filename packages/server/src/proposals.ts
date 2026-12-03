@@ -6,7 +6,7 @@
 // changed since the proposal (or since its last approved item) was made, the remaining items are stale and nothing is merged.
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { writeFileAtomic } from "./atomic-file.ts";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import { z } from "zod";
 import { capabilitiesOfMode } from "@reach-mcp/shared/wire";
 import { ConfigError, EditableView, ProposedEdit, type ServerConfigStore } from "./config.ts";
@@ -253,7 +253,7 @@ export class ProposalStore {
   }
 
   #write(stored: StoredProposal): void {
-    writeFileAtomic(this.#deps.path, `${JSON.stringify(stored, null, 2)}\n`);
+    writeFileDurable(this.#deps.path, `${JSON.stringify(stored, null, 2)}\n`);
   }
 
   #remove(): void {

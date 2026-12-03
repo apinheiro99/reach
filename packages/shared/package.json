@@ -16,6 +16,7 @@
     "./logging": "./src/logging/index.ts",
     "./cli": "./src/cli.ts",
     "./timers": "./src/timers.ts",
+    "./durable-file": "./src/durable-file.ts",
     "./testing/pdf-fixture": "./src/testing/pdf-fixture.ts"
   },
   "files": [
