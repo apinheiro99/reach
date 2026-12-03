@@ -1,6 +1,7 @@
 // Test identities: real Ed25519 key pairs and the signed hello a Client would send for a given challenge.
 import type { KeyObject } from "node:crypto";
 import { generateIdentityKey, importPrivateKey, signChallenge } from "@reach-mcp/shared/identity";
+import { PROTOCOL_VERSION } from "@reach-mcp/shared/wire";
 
 export type TestIdentity = { privateKey: string; publicKey: string; key: KeyObject };
 
@@ -14,6 +15,7 @@ export const signedHello = (identity: TestIdentity, clientId: string, nonce: str
   kind: "hello",
   client_id: clientId,
   client_build: "ok-1",
+  protocol_version: PROTOCOL_VERSION,
   public_key: identity.publicKey,
   signature: signChallenge(identity.key, nonce, clientId),
   ...extra,

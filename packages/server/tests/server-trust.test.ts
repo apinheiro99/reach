@@ -136,7 +136,7 @@ async function handshake(options: { trust: boolean; status?: "enabled" | "disabl
   const config = new ServerConfigStore(file);
   config.loadInitial();
   const trust = new ServerTrustStore(path.join(dir, "server-trust.json"));
-  const registry = new ClientConnectionRegistry({ config, serverBuild: "srv-1", isBuildCompatible: (b) => b.startsWith("ok-"), ...(options.trust ? { trust } : {}) });
+  const registry = new ClientConnectionRegistry({ config, serverBuild: "srv-1", ...(options.trust ? { trust } : {}) });
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   wss.on("connection", (socket, req) => registry.accept(socket, req.socket.remoteAddress));
   await new Promise<void>((r) => wss.once("listening", () => r()));
@@ -273,7 +273,7 @@ test("handshake: downgrade guard: a compatible Client that skips the new flow (l
 test("handshake: a pre-change Client (legacy hello, incompatible build, known and Enabled) still gets the management-only welcome it can parse: no proof, no policy", async () => {
   const h = await handshake({ trust: true });
   try {
-    const frames = await h.connect((n) => ({ first: signedHello(LAPTOP, "laptop", n, { client_build: "old-9" }) }));
+    const frames = await h.connect((n) => ({ first: signedHello(LAPTOP, "laptop", n, { client_build: "old-9", protocol_version: undefined }) }));
     const welcome = frames.find((f) => f.kind === "welcome");
     assert.ok(welcome, "it is admitted so it can be updated");
     assert.equal(welcome.proof, undefined, "a pre-change Client's strict schema would refuse an added field");

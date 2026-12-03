@@ -48,7 +48,7 @@ export type Ctx = {
   /** Unique per run: every Client and every Admin-visible name a case creates carries it, so a leftover is attributable. */
   runId: string;
   /** Starts a real Client transport with a fresh identity against the service plane; it is stopped and retired by the cleanup. */
-  startClient(options: { name: string; build?: string; identity?: { privateKey: string } }): Promise<TestClient>;
+  startClient(options: { name: string; build?: string; protocolVersion?: number | null; identity?: { privateKey: string } }): Promise<TestClient>;
   /** Registers undo work that runs after the suite whether the case passed or not, newest first. */
   onCleanup(undo: () => Promise<void>): void;
   until: typeof until;

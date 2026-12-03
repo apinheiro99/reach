@@ -29,7 +29,7 @@ export async function runStagingE2e(target: Target) {
   const manifest: Untrusted = await (await fetch(`${target.serviceUrl}/release/manifest`, { signal: AbortSignal.timeout(20_000) })).json();
   const build: string = manifest.release.build_id;
   const runId = randomBytes(4).toString("hex");
-  const startClient: Ctx["startClient"] = async (options) => startTestClient({ serviceUrl: target.serviceUrl, runId, name: options.name, build: options.build ?? build, ...(options.identity ? { identity: options.identity } : {}) });
+  const startClient: Ctx["startClient"] = async (options) => startTestClient({ serviceUrl: target.serviceUrl, runId, name: options.name, build: options.build ?? build, ...(options.protocolVersion !== undefined ? { protocolVersion: options.protocolVersion } : {}), ...(options.identity ? { identity: options.identity } : {}) });
   return runSuite(cases, { admin, adminUrl: target.adminUrl, serviceUrl: target.serviceUrl, build, runId, startClient, evidence: target.evidence });
 }
 

@@ -25,7 +25,7 @@ const OTHER_THAN = (owner: string) => Object.entries({ ...uiSource, "admin-page.
 async function start(extra: Partial<Parameters<typeof createAdminHandler>[0]> = {}) {
   const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-admin-ui-")), "config.json");
   const config = new ServerConfigStore(file);
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a" });
   const proposals = new ProposalStore({ path: path.join(path.dirname(file), "proposal.json"), config, connections });
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "srv-a", ...extra }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -210,7 +210,7 @@ test("Clients status: Online, Offline and Incompatible come from the Server's fa
   assert.ok(/operationalState = \(c\) => \(!c\.online \? "offline" : c\.compatible === false \? "incompatible" : "online"\)/.test(clients), "a live compatible=false session is Incompatible, not Offline and not Online");
   assert.ok(/STATE_PILL = \{ online: \["Online", "ok", "wifi"\], offline: \["Offline", "bad", "wifi-off"\], incompatible: \["Incompatible", "warn", "alert"\] \}/.test(clients), "explicit text with an icon: color is never the only signal");
   assert.ok(!/STATUS_PILL|\["Enabled", "ok", "check"\]/.test(clients), "no administrative Status pill competes with health");
-  assert.ok(/state === "incompatible" \? detail\("Build " \+ c\.client_build \+ " is not accepted by this Server \(build " \+ serverBuild/.test(clients), "the reason shows the two builds the Server reported");
+  assert.ok(/state === "incompatible" \? detail\("Protocol " \+ \(c\.protocol_version \?\? "missing"\) \+ " \(build " \+ c\.client_build \+ "\) is not accepted by this Server \(protocol " \+ serverProtocol \+ ", build " \+ serverBuild/.test(clients), "the reason shows the two protocol versions and builds the Server reported");
   assert.ok(!/client_build\s*[!=]==?\s*serverBuild|serverBuild\s*[!=]==?/.test(clients), "the browser never compares builds");
   assert.ok(/cellToggle\("Client access",[^\n]*c\.status === "enabled", \(on\) => act\(base \+ \(on \? "\/enable" : "\/disable"\)/.test(clients), "authorization is the unlabeled toggle calling enable/disable");
   assert.ok(/toggle\.querySelector\("input"\)\.setAttribute\("aria-label", name\)/.test(clients), "the unlabeled toggle keeps an accessible name");
@@ -228,6 +228,7 @@ test("Clients actions: Update Client only when the Server's facts allow it and t
   assert.ok(/restarting: "Restarting: update result pending"/.test(clients) && !/restarting: "Update applied/.test(clients), "restarting is never labeled applied");
   assert.ok(/applied: "Update applied"/.test(clients) && /c\.last_update_result \? detail\(lastUpdateText\(c\.last_update_result, !!c\.current_update\)/.test(clients) && /"Previous update "/.test(clients), "the terminal result renders from the Server's own field, as the previous one while a retry runs");
   assert.ok(!/client_build\s*[!=]==?\s*serverBuild|update_available\s*=[^=]/.test(clients), "the browser compares no build");
+  assert.ok(!/protocol_version\s*[!=]==?|[!=]==?\s*serverProtocol/.test(clients), "the browser compares no protocol: compatibility is the Server's field");
   for (const text of ["Update requested\u2026", "Update failed"]) assert.ok(clients.includes(text.replace("\\u2026", "\u2026")), text);
   assert.ok(/api\("POST", path\)/.test(clients) && /r\.json\.problems \|\| \[r\.json\.result/.test(clients), "a Server refusal (409/422) is shown as it is");
 });
@@ -262,7 +263,7 @@ test("shared primitives: sticky table header and semantic toggle live once in co
 test("Clients API: the view carries the Server build and a counts partition that adds up with Incompatible", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "reach-148-"));
   const config = new ServerConfigStore(path.join(dir, "config.json"));
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9" });
   const proposals = new ProposalStore({ path: path.join(dir, "proposal.json"), config, connections });
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "srv-9" }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));

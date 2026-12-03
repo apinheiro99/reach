@@ -115,7 +115,7 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   }
   // The one Server trust key, in the same private persistent root as the config; created once, never regenerated when the file exists.
   const trust = new ServerTrustStore(path.join(path.dirname(args.config), SERVER_TRUST_FILE));
-  const connections = new ClientConnectionRegistry({ config, trust, serverBuild: args.build, isBuildCompatible: (clientBuild) => clientBuild === args.build, logger, audit, transcripts });
+  const connections = new ClientConnectionRegistry({ config, trust, serverBuild: args.build, logger, audit, transcripts });
   const proposals = new ProposalStore({ path: args.proposal, config, connections, logger, audit });
   const common = { config, connections, proposals, serverBuild: args.build, ...(args.repositoryCommit === undefined ? {} : { repositoryCommit: args.repositoryCommit }) };
   const artifacts = args.artifacts === undefined ? undefined : new DirectoryArtifactSource(args.artifacts);
