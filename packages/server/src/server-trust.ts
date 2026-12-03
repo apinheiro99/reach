@@ -5,14 +5,24 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import path from "node:path";
-import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signReleaseEnvelope, signServerAuth, signTrustRotation, type TrustRotation } from "@reach-mcp/shared/identity";
-import type { ServerProof } from "@reach-mcp/shared/wire";
+import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signReleaseEnvelope, signServerAuth, signTrustRotation, verifyTrustRotation } from "@reach-mcp/shared/identity";
+import { TrustRotationStatement, type ServerProof } from "@reach-mcp/shared/wire";
+import { z } from "zod";
 import { sha256Hex } from "./auth.ts";
 
 /** Most rotation statements retained; a Client further behind than this must be re-bootstrapped. Equals the wire schema bound. */
 export const MAX_RETAINED_ROTATIONS = 32;
 
-type TrustState = { signing_key: string; release_epoch: number; release_digest: string | null; rotation_generation: number; rotations: TrustRotation[] };
+const Counter = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+/** The persisted aggregate. Each rotation reuses the canonical wire statement; the cross-field rules are checked in #read. */
+const TrustState = z.strictObject({
+  signing_key: z.string(),
+  release_epoch: Counter,
+  release_digest: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  rotation_generation: Counter,
+  rotations: z.array(TrustRotationStatement).max(MAX_RETAINED_ROTATIONS),
+});
+type TrustState = z.infer<typeof TrustState>;
 
 export type ReleaseEnvelope = { release_epoch: number; manifest: string; signature: string };
 
@@ -38,10 +48,9 @@ export class ServerTrustStore {
 
   static #read(file: string): TrustState {
     try {
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as TrustState;
-      importPrivateKey(parsed.signing_key);
-      const counters = [parsed.release_epoch, parsed.rotation_generation];
-      if (!counters.every((n) => Number.isSafeInteger(n) && n >= 0) || !Array.isArray(parsed.rotations) || (parsed.release_digest !== null && !/^[0-9a-f]{64}$/.test(parsed.release_digest))) throw new Error("shape");
+      const parsed = TrustState.parse(JSON.parse(readFileSync(file, "utf8")));
+      const currentKey = publicKeyFromPrivate(importPrivateKey(parsed.signing_key));
+      if (!ServerTrustStore.#chainIsConsistent(parsed.rotations, parsed.rotation_generation, currentKey)) throw new Error("rotations");
       return parsed;
     } catch {
       throw new ServerTrustError();
@@ -49,6 +58,23 @@ export class ServerTrustStore {
   }
 
   /** Writes a candidate state durably; callers publish it into #state only after this returns. */
+  /**
+   * The retained rotations are in order, contiguous, end at the current generation and at the current key, and every link whose previous key is
+   * retained verifies. The oldest retained statement cannot be verified here when its predecessor was truncated away (its signing key is gone);
+   * that boundary is by design, since only MAX_RETAINED_ROTATIONS statements are kept.
+   */
+  static #chainIsConsistent(rotations: TrustState["rotations"], generation: number, currentKey: string): boolean {
+    if (rotations.length === 0) return generation === 0;
+    if (rotations.at(-1)?.new_public_key !== currentKey) return false;
+    let previous: string | null = null;
+    for (const [i, step] of rotations.entries()) {
+      if (step.generation !== generation - (rotations.length - 1 - i)) return false;
+      if (previous !== null && !verifyTrustRotation(previous, step)) return false;
+      previous = step.new_public_key;
+    }
+    return true;
+  }
+
   #persist(state: TrustState): void {
     writeFileDurable(this.#file, `${JSON.stringify(state)}\n`);
   }

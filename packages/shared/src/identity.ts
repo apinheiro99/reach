@@ -111,6 +111,9 @@ export const verifyReleaseEnvelope = (serverKey: string, releaseEpoch: number, m
 export type TrustRotation = { generation: number; new_public_key: string; signature: string };
 export const signTrustRotation = (previousKey: KeyObject, generation: number, newPublicKey: string): TrustRotation => ({ generation, new_public_key: newPublicKey, signature: signLayout(previousKey, SIGN_LABELS.trustRotation, [counter(generation), rawKey(publicKeyOf(previousKey)), rawKey(newPublicKey)]) });
 
+/** True when `step` is signed by `previousKey` for its generation and new key: the one check of a single rotation link. */
+export const verifyTrustRotation = (previousKey: string, step: TrustRotation): boolean => verifyLayout(previousKey, SIGN_LABELS.trustRotation, [counter(step.generation), rawKey(previousKey), rawKey(step.new_public_key)], step.signature);
+
 /**
  * The key a Client may trust after a Server proof: the presented key itself when it is the pin, otherwise the end of a chain of rotation statements
  * that starts at the pin, each signed by the key before it with a strictly greater generation than the Client holds. Anything else is null.
@@ -121,7 +124,7 @@ export function followTrustRotations(pinnedKey: string, pinnedGeneration: number
   let generation = pinnedGeneration;
   for (const step of [...rotations].sort((a, b) => a.generation - b.generation)) {
     if (step.generation <= generation) continue;
-    if (step.generation !== generation + 1 || !verifyLayout(key, SIGN_LABELS.trustRotation, [counter(step.generation), rawKey(key), rawKey(step.new_public_key)], step.signature)) return null;
+    if (step.generation !== generation + 1 || !verifyTrustRotation(key, step)) return null;
     key = step.new_public_key;
     generation = step.generation;
     if (key === presentedKey) return { key, generation };
