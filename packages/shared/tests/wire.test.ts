@@ -66,6 +66,10 @@ test("one protocol version axis: an optional positive integer on the hello, exac
   assert.ok(ClientHello.safeParse(hello).success, "a pre-protocol hello still parses, so the Server can keep it management-only for Update Client");
   for (const bad of ["1", "1.0.0", 0, -1, 1.5, null, { min: 1 }]) assert.equal(ClientHello.safeParse({ ...hello, protocol_version: bad }).success, false, JSON.stringify(bad));
   assert.equal(ClientHello.safeParse({ ...hello, protocol: 1 }).success, false);
+  // One-way migration boundary: a pre-protocol Server's hello schema is this strict schema without protocol_version, so it rejects a protocol-aware hello.
+  const PreProtocolClientHello = ClientHello.omit({ protocol_version: true });
+  assert.ok(PreProtocolClientHello.safeParse(hello).success, "the legacy schema still accepts a pre-protocol hello");
+  assert.equal(PreProtocolClientHello.safeParse({ ...hello, protocol_version: PROTOCOL_VERSION }).success, false, "a pre-protocol Server refuses a protocol-aware Client before admission");
   assert.equal(HandshakeReply.safeParse({ kind: "welcome", server_build: "b", compatible: true, protocol_version: 1 }).success, false, "the welcome stays the frame pre-protocol Clients parse");
   assert.equal(RequestEnvelope.safeParse(request({ op: "git_read", git: { action: "status" } }, { protocol: 1 })).success, false);
   const dir = path.join(import.meta.dirname, "../src/wire");
