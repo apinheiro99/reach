@@ -235,6 +235,7 @@ export class ClientConnectionRegistry {
     this.#lastHeard.delete(clientId);
     this.#lastBuild.delete(clientId);
     this.#policyRefusals.delete(clientId);
+    this.#clientLines.delete(clientId);
     // A Client that no longer exists must not keep holding an Auto Update slot.
     this.#autoSlots.delete(clientId);
   }
