@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test --test-concurrency=1 --test-timeout=120000 \"tests/*.test.ts\""
+    "test": "node --test --test-timeout=120000 \"tests/*.test.ts\""
   },
   "dependencies": {
     "@reach-mcp/shared": "*",
