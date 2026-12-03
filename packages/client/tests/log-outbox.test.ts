@@ -35,7 +35,10 @@ test("a delayed acknowledgement under full overflow discards only the batch that
   assert.deepEqual([b.length, b[0], b.at(-1)], [50, "old 100", "old 149"], "after A only the oldest surviving unsent lines follow; nothing else was removed by A's ACK");
   outbox.acknowledge();
   const rest: string[] = [];
-  for (let next = outbox.take(); next; next = outbox.take()) rest.push(...next), outbox.acknowledge();
+  for (let next = outbox.take(); next; next = outbox.take()) {
+    rest.push(...next);
+    outbox.acknowledge();
+  }
   assert.deepEqual([rest[0], rest.at(-1), rest.length], ["old 150", "new 49", 100]);
 });
 
@@ -63,7 +66,11 @@ test("sustained production with take/ack cycles never has two batches out nor mo
   const sent: string[] = [];
   for (let i = 0; i < 2000; i++) {
     outbox.push(`s ${i}`);
-    if (i % 7 === 0 && out) (sent.push(...out), outbox.acknowledge(), (out = null));
+    if (i % 7 === 0 && out) {
+      sent.push(...out);
+      outbox.acknowledge();
+      out = null;
+    }
     const next = outbox.take();
     if (next) {
       assert.equal(out, null, "a second batch while one is unacknowledged");
