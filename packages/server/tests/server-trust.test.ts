@@ -395,6 +395,7 @@ test("malformed or inconsistent persisted rotations make startup fail closed", (
     (s) => ({ ...s, rotations: s.rotations.slice(0, 2) }),
     (s) => ({ ...s, rotations: [s.rotations[0], { ...s.rotations[1], signature: s.rotations[2]!.signature }, s.rotations[2]] }),
     (s) => ({ ...s, unknown_field: true }),
+    (s) => ({ ...s, rotations: [] }),
   ];
   for (const variant of variants) refusesAtStartup(file, variant(state));
 });

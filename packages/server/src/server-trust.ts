@@ -64,7 +64,7 @@ export class ServerTrustStore {
    * that boundary is by design, since only MAX_RETAINED_ROTATIONS statements are kept.
    */
   static #chainIsConsistent(rotations: TrustState["rotations"], generation: number, currentKey: string): boolean {
-    if (rotations.length === 0) return true;
+    if (rotations.length === 0) return generation === 0;
     if (rotations.at(-1)?.new_public_key !== currentKey) return false;
     let previous: string | null = null;
     for (const [i, step] of rotations.entries()) {
