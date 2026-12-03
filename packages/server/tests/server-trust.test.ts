@@ -348,3 +348,53 @@ test("a failed rotate persist publishes nothing: key, generation and chain stay 
   assert.notEqual(store.publicKey(), key);
   assert.equal(new ServerTrustStore(file).publicKey(), store.publicKey(), "a successful rotation is what restarts see");
 });
+
+/** A trust file after `rotations` real rotations, plus a helper that rewrites it and expects startup to refuse it. */
+function rotatedTrust(rotations: number): { file: string; state: { rotation_generation: number; rotations: { generation: number; new_public_key: string; signature: string }[]; [k: string]: unknown } } {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  for (let i = 0; i < rotations; i++) store.rotate();
+  return { file, state: JSON.parse(readFileSync(file, "utf8")) };
+}
+function refusesAtStartup(file: string, state: unknown): void {
+  writeFileSync(file, JSON.stringify(state));
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError);
+}
+
+test("persisted rotation chains that are valid load: none, full, and truncated to the retained bound", () => {
+  for (const n of [0, 3, MAX_RETAINED_ROTATIONS + 2]) {
+    const { file, state } = rotatedTrust(n);
+    assert.equal(state.rotations.length, Math.min(n, MAX_RETAINED_ROTATIONS));
+    assert.equal(new ServerTrustStore(file).publicKey(), new ServerTrustStore(file).publicKey());
+  }
+});
+
+test("a truncated chain still verifies every link after the oldest retained one", () => {
+  const { file, state } = rotatedTrust(MAX_RETAINED_ROTATIONS + 2);
+  assert.equal(state.rotations[0]?.generation, 3, "generations 1-2 were truncated; statement 3 has no retained predecessor key");
+  const forgedOldest = structuredClone(state);
+  forgedOldest.rotations[0]!.signature = state.rotations[1]!.signature;
+  writeFileSync(file, JSON.stringify(forgedOldest));
+  assert.doesNotThrow(() => new ServerTrustStore(file), "the oldest retained signature is unverifiable by design");
+  const forgedLater = structuredClone(state);
+  forgedLater.rotations[5]!.signature = state.rotations[6]!.signature;
+  refusesAtStartup(file, forgedLater);
+});
+
+test("malformed or inconsistent persisted rotations make startup fail closed", () => {
+  const { file, state } = rotatedTrust(3);
+  const variants: Array<(s: typeof state) => unknown> = [
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], extra: 1 }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], new_public_key: "not-a-key" }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], signature: "@@" }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: Array.from({ length: MAX_RETAINED_ROTATIONS + 1 }, () => s.rotations[0]) }),
+    (s) => ({ ...s, rotations: [s.rotations[1], s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotations: [s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotations: [s.rotations[0], s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotation_generation: 4 }),
+    (s) => ({ ...s, rotations: s.rotations.slice(0, 2) }),
+    (s) => ({ ...s, rotations: [s.rotations[0], { ...s.rotations[1], signature: s.rotations[2]!.signature }, s.rotations[2]] }),
+    (s) => ({ ...s, unknown_field: true }),
+  ];
+  for (const variant of variants) refusesAtStartup(file, variant(state));
+});
