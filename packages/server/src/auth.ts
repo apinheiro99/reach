@@ -2,7 +2,6 @@
 // single `Authorization: Bearer <token>` header. Client admission, the MCP endpoint and the artifact routes use these, nothing else does.
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
-import type { ServerConfigStore } from "./config.ts";
 
 /** Canonical lowercase hex SHA-256 of a credential. Not reversible; the plaintext is never kept. */
 export const hashCredential = (credential: string): string => createHash("sha256").update(credential, "utf8").digest("hex");
@@ -19,13 +18,17 @@ export function bearerCredential(headers: IncomingHttpHeaders): string | null {
   return match?.[1] ?? null;
 }
 
-/** The one bearer check against the MCP bearer digest: 200 when allowed, 401 when refused, 503 when no configuration is active. */
-export function authenticateBearer(config: ServerConfigStore, headers: IncomingHttpHeaders): 200 | 401 | 503 {
+/**
+ * The one bearer check against the MCP bearer digest: 200 when allowed, 401 when refused, 503 when no configuration is active.
+ * `expectedDigest` reads the active digest and throws when there is none; auth takes only this, never the config store, so the
+ * dependency runs one way (config uses auth's hashing, auth knows nothing of config).
+ */
+export function authenticateBearer(expectedDigest: () => string, headers: IncomingHttpHeaders): 200 | 401 | 503 {
   const bearer = bearerCredential(headers);
   if (bearer === null) return 401;
   let expected: string;
   try {
-    expected = config.mcpBearerDigest();
+    expected = expectedDigest();
   } catch {
     return 503;
   }
