@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { launch, runCommand, WINDOWS_JOB_SCRIPT } from "../src/command-runner.ts";
+import { CleanupPending, launch, makeCommandRunner, runCommand, WINDOWS_JOB_SCRIPT } from "../src/command-runner.ts";
 
 const cwd = realpathSync(mkdtempSync(path.join(tmpdir(), "reach-exec-")));
 const run = (command: string, extra: { timeoutMs?: number; outputBytes?: number } = {}) => runCommand({ command, cwd, timeoutMs: 10_000, outputBytes: 1_000, ...extra });
@@ -88,4 +88,24 @@ test("windows: a background process left by a finished command is killed", windo
 test("windows: each stream keeps only its byte cap", windows, async () => {
   const r = await run("for /l %i in (1,1,200) do @echo oooooooooo", { timeoutMs: 30_000, outputBytes: 64 });
   assert.deepEqual([r.exit_code, r.stdout.length, r.stdout_truncated], [0, 64, true]);
+});
+
+// Issue #281: a member stuck in uninterruptible I/O survives SIGKILL; the probe stands in for it deterministically.
+test("a timeout is reported only after the process group is gone", linux, async () => {
+  let probes = 0;
+  const runner = makeCommandRunner({ groupAlive: () => ++probes < 3, cleanupMs: 2_000 });
+  const r = await runner({ command: "sleep 30", cwd, timeoutMs: 100, outputBytes: 100 });
+  assert.equal(r.timed_out, true);
+  assert.ok(probes >= 3, "the group was probed until it was gone");
+});
+
+test("a process group that outlives the cleanup bound is indeterminate, never a finished timeout", linux, async () => {
+  let stuck = true;
+  const runner = makeCommandRunner({ groupAlive: () => stuck, cleanupMs: 200 });
+  const failure = await runner({ command: "sleep 30", cwd, timeoutMs: 100, outputBytes: 100 }).then(() => null, (e: unknown) => e);
+  assert.ok(failure instanceof CleanupPending, "no timed_out result while the group survives");
+  assert.equal(failure.code, "EXEC_INDETERMINATE");
+  assert.equal(failure.stillRunning(), true);
+  stuck = false;
+  assert.equal(failure.stillRunning(), false);
 });

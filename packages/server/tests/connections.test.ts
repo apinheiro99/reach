@@ -653,6 +653,43 @@ test("forwarded Client log lines are attributed to the authenticated Client, wri
   await t.done();
 });
 
+test("log replay dedupe survives an ordinary reconnect, is dropped by retire, and never touches another Client (Issue #285)", async () => {
+  const written: string[] = [];
+  const t = await setup({ logger: { log: (level, component, message) => void written.push(`${level} ${component} ${message}`) } });
+  const line = "2026-01-01T00:00:00.000Z ERROR main startup failed";
+  const logged = (id: string) => written.filter((w) => w === `ERROR client client_id=${id} ${line}`).length;
+  const sendLine = async (c: Awaited<ReturnType<typeof t.connect>>, acks: number) => {
+    c.ws.send(JSON.stringify({ kind: "log_events", lines: [line] }));
+    await until(() => c.frames.filter((f) => f.kind === "log_ack").length === acks, "acknowledged");
+  };
+  const laptop = await t.connect();
+  const desktop = await t.connect({ id: "desktop", identity: DESKTOP });
+  await until(() => laptop.frames.length === 3 && desktop.frames.length === 3, "admitted");
+  await sendLine(laptop, 1);
+  await sendLine(desktop, 1);
+  laptop.ws.close();
+  await laptop.closed;
+  await until(() => !t.registry.status().some((s) => s.client_id === "laptop"), "laptop offline");
+  const again = await t.connect();
+  await until(() => again.frames.length === 3, "reconnected");
+  await sendLine(again, 1);
+  assert.equal(logged("laptop"), 1, "an ordinary reconnect replays the line without writing it twice");
+  t.config.retireClient("laptop");
+  t.registry.forget("laptop");
+  await again.closed;
+  const pending = await t.connect();
+  await pending.closed;
+  assert.equal(t.config.admissionOf("laptop")?.status, "pending");
+  t.config.setClientEnabled("laptop", true);
+  const reborn = await t.connect();
+  await until(() => reborn.frames.length === 3, "re-registered and admitted");
+  await sendLine(reborn, 1);
+  assert.equal(logged("laptop"), 2, "the same line in the new lifecycle is fresh and written once");
+  await sendLine(desktop, 2);
+  assert.equal(logged("desktop"), 1, "retiring laptop did not clear desktop's dedupe");
+  await t.done();
+});
+
 const updateFrames = (client: { frames: Frame[] }) => client.frames.filter((f) => f.kind === "update");
 const updateState = (client: { ws: WebSocket }, updateId: string, state: object) => client.ws.send(JSON.stringify({ kind: "update_state", update_id: updateId, ...state }));
 const updateIdOf = (client: { frames: Frame[] }) => (updateFrames(client).at(-1) as unknown as { update_id: string }).update_id;
@@ -883,6 +920,20 @@ test("update view: a failure reported before the handoff is also kept, and a req
   await until(() => same.frames.length === 3, "on the server build");
   assert.equal(t.registry.requestUpdate("laptop"), "current");
   assert.deepEqual([t.registry.updateView("laptop").current, t.registry.updateView("laptop").last?.reason], [null, "verification"], "the refusal does not touch the terminal history, and the build alone creates no result");
+  await t.done();
+});
+
+test("update lifecycle: a Client busy with an older updater answers the new attempt failed/busy, which ends it and leaves no ghost attempt (Issue #286)", async () => {
+  const t = await setup();
+  const c = await t.connect({ extra: { update_capable: true } });
+  await until(() => c.frames.length === 3, "admitted");
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted");
+  await until(() => updateFrames(c).length === 1, "the command");
+  const id = updateIdOf(c);
+  updateState(c, id, { state: "failed", reason: "busy" });
+  await until(() => t.registry.updateView("laptop").last?.reason === "busy", "busy kept as the result of this attempt");
+  assert.deepEqual([t.registry.updateView("laptop").current, t.registry.updateView("laptop").last?.update_id], [null, id]);
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted", "the slot is free for a later retry");
   await t.done();
 });
 

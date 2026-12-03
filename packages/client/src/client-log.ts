@@ -12,40 +12,40 @@ const OUTBOX_MAX_LINES = 200;
 
 /** The bounded tail of the local log the Server has not acknowledged yet; the oldest lines are dropped first and the file keeps them all. */
 export class LogOutbox {
-  #lines: string[];
-  #inFlight = 0;
+  /** Lines not sent yet, oldest first. */
+  #pending: string[];
+  /** The one batch sent and not acknowledged yet; the log_ack carries no id, so it always means this batch. Overflow never touches it. */
+  #inFlight: readonly string[] | null = null;
   /** Set by the transport: called when a line arrives. */
   onLine: () => void = () => undefined;
 
   constructor(earlier: readonly string[] = []) {
-    this.#lines = earlier.slice(-OUTBOX_MAX_LINES);
+    this.#pending = earlier.slice(-OUTBOX_MAX_LINES);
   }
 
+  /** Over the bound the oldest UNSENT line goes; the complete log stays in the local file. */
   push(line: string): void {
-    this.#lines.push(line);
-    if (this.#lines.length > OUTBOX_MAX_LINES) {
-      this.#lines.shift();
-      this.#inFlight = Math.max(0, this.#inFlight - 1);
-    }
+    this.#pending.push(line);
+    if (this.#pending.length + (this.#inFlight?.length ?? 0) > OUTBOX_MAX_LINES) this.#pending.shift();
     this.onLine();
   }
 
   /** The next batch to send, or null while one is unacknowledged or nothing is waiting. */
   take(): string[] | null {
-    if (this.#inFlight > 0 || this.#lines.length === 0) return null;
-    const batch = this.#lines.slice(0, LOG_BATCH_MAX_LINES);
-    this.#inFlight = batch.length;
-    return batch;
+    if (this.#inFlight || this.#pending.length === 0) return null;
+    const batch = this.#pending.splice(0, LOG_BATCH_MAX_LINES);
+    this.#inFlight = batch;
+    return [...batch];
   }
 
   acknowledge(): void {
-    this.#lines.splice(0, this.#inFlight);
-    this.#inFlight = 0;
+    this.#inFlight = null;
   }
 
-  /** The connection is gone: whatever was not acknowledged is sent again on the next one. */
+  /** The connection is gone: the unacknowledged batch goes first on the next one. */
   reset(): void {
-    this.#inFlight = 0;
+    if (this.#inFlight) this.#pending.unshift(...this.#inFlight);
+    this.#inFlight = null;
   }
 }
 

@@ -68,40 +68,78 @@ export function launch(platform: NodeJS.Platform, command: string): Launch {
 
 /** How long output is still read after the shell ended, for a descendant that left the group and keeps a pipe open. */
 const DRAIN_GRACE_MS = 1_000;
+/** How long a killed Linux process group may take to disappear: a member in uninterruptible I/O (NFS) only dies when it leaves it. */
+const CLEANUP_GRACE_MS = 10_000;
+const CLEANUP_FIRST_PROBE_MS = 25;
 
-export const runCommand: CommandRunner = ({ command, cwd, timeoutMs, outputBytes }) =>
-  new Promise((resolve, reject) => {
-    const { file, args, env, detached, killTree } = launch(process.platform, command);
-    const child = spawn(file, args, { cwd, env, detached, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    const stdout = capture(child.stdout, outputBytes);
-    const stderr = capture(child.stderr, outputBytes);
-    let timedOut = false;
-    let drain: NodeJS.Timeout | undefined;
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      killTree(child);
-    }, timeoutMs);
-    child.once("exit", () => {
-      clearTimeout(deadline);
-      killTree(child); // no background jobs are left behind
-      drain = setTimeout(() => {
-        child.stdout.destroy();
-        child.stderr.destroy();
-      }, DRAIN_GRACE_MS);
+/**
+ * The command was cut off, but its process group was still alive when the cleanup bound ran out, so neither a result nor a free
+ * project can be claimed. `stillRunning` tells the caller, at any later moment, whether that group still exists.
+ */
+export class CleanupPending extends WireFault {
+  readonly stillRunning: () => boolean;
+  constructor(stillRunning: () => boolean) {
+    super("EXEC_INDETERMINATE", "the command's processes were killed but have not ended yet; its outcome is unknown");
+    this.stillRunning = stillRunning;
+  }
+}
+
+type RunnerOptions = { groupAlive?: (pid: number) => boolean; cleanupMs?: number };
+
+export function makeCommandRunner({ groupAlive = processGroupAlive, cleanupMs = CLEANUP_GRACE_MS }: RunnerOptions = {}): CommandRunner {
+  return ({ command, cwd, timeoutMs, outputBytes }) =>
+    new Promise((resolve, reject) => {
+      const { file, args, env, detached, killTree } = launch(process.platform, command);
+      const child = spawn(file, args, { cwd, env, detached, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const stdout = capture(child.stdout, outputBytes);
+      const stderr = capture(child.stderr, outputBytes);
+      let timedOut = false;
+      let drain: NodeJS.Timeout | undefined;
+      const deadline = setTimeout(() => {
+        timedOut = true;
+        killTree(child);
+      }, timeoutMs);
+      child.once("exit", () => {
+        clearTimeout(deadline);
+        killTree(child); // no background jobs are left behind
+        drain = setTimeout(() => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }, DRAIN_GRACE_MS);
+      });
+      child.once("error", () => {
+        clearTimeout(deadline);
+        clearTimeout(drain);
+        reject(new WireFault("INTERNAL", "the command could not be started"));
+      });
+      child.once("close", (exitCode, signal) => {
+        clearTimeout(drain);
+        const out = stdout();
+        const err = stderr();
+        // Windows has no signals: a command cut off by the deadline has neither an exit code nor a signal.
+        const windows = process.platform === "win32";
+        const outcome = { exit_code: windows && timedOut ? null : exitCode, signal: windows ? null : signal, timed_out: timedOut, stdout: out.text, stderr: err.text, stdout_truncated: out.truncated, stderr_truncated: err.truncated };
+        // Closed pipes do not prove the group is gone: a Linux command ends only when no member of its group is left.
+        if (!detached || child.pid === undefined) return resolve(outcome);
+        const pid = child.pid;
+        void awaitGroupEnd(pid, groupAlive, () => killTree(child), cleanupMs).then((ended) => (ended ? resolve(outcome) : reject(new CleanupPending(() => groupAlive(pid)))));
+      });
     });
-    child.once("error", () => {
-      clearTimeout(deadline);
-      reject(new WireFault("INTERNAL", "the command could not be started"));
-    });
-    child.once("close", (exitCode, signal) => {
-      clearTimeout(drain);
-      const out = stdout();
-      const err = stderr();
-      // Windows has no signals: a command cut off by the deadline has neither an exit code nor a signal.
-      const windows = process.platform === "win32";
-      resolve({ exit_code: windows && timedOut ? null : exitCode, signal: windows ? null : signal, timed_out: timedOut, stdout: out.text, stderr: err.text, stdout_truncated: out.truncated, stderr_truncated: err.truncated });
-    });
-  });
+}
+
+export const runCommand: CommandRunner = makeCommandRunner();
+
+/** Kills and probes the group with a doubling wait until it is gone or `boundMs` ran out; true when it is gone. */
+async function awaitGroupEnd(pid: number, alive: (pid: number) => boolean, kill: () => void, boundMs: number): Promise<boolean> {
+  const until = Date.now() + boundMs;
+  for (let wait = CLEANUP_FIRST_PROBE_MS; alive(pid); wait *= 2) {
+    const left = until - Date.now();
+    if (left <= 0) return false;
+    kill();
+    await new Promise((r) => setTimeout(r, Math.min(wait, left)));
+  }
+  return true;
+}
 
 /** Reads a stream to its end, so the command never blocks on a full pipe, and keeps only its first `limit` bytes. */
 function capture(stream: Readable, limit: number): () => { text: string; truncated: boolean } {
@@ -115,6 +153,16 @@ function capture(stream: Readable, limit: number): () => { text: string; truncat
     truncated ||= part.length < chunk.length;
   });
   return () => ({ text: Buffer.concat(kept).toString("utf8"), truncated });
+}
+
+/** Whether any process of the group still exists; signal 0 only checks. EPERM means it exists under another account. */
+function processGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function killGroup({ pid }: ChildProcess): void {
