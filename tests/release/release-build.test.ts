@@ -281,6 +281,9 @@ const machine = (name: string): Machine => {
   const root = path.join(base, name);
   return { state: path.join(root, "state"), install: path.join(root, "opt", "client"), units: path.join(root, "units") };
 };
+/** The root-only install owner record: a test install keeps its control directory beside its units, never under the host's /etc. */
+const controlDir = (m: Machine) => path.join(m.units, "reach-mcp-client-control");
+const ownerFile = (m: Machine) => path.join(controlDir(m), "install-owner.json");
 const flags = (m: Machine, origin: string) => ["--server-origin", origin, "--state-dir", m.state, "--install-dir", m.install, "--unit-dir", m.units, "--test-no-system"];
 
 test("install.sh rejects a bad origin, a cross-origin or unsupported setup and a corrupt manifest before any machine change", async () => {
@@ -424,28 +427,43 @@ const serveRelease = async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 };
-const uninstallSh = (m: Machine, extra: string[] = []) => spawnSync("sh", [m.uninstall ?? path.join(m.install, "deploy", "uninstall-linux.sh"), "--state-dir", m.state, "--test-no-system", ...extra], { encoding: "utf8", env: { PATH: process.env.PATH } });
+const uninstallSh = (m: Machine, extra: string[] = []) => spawnSync("sh", [m.uninstall ?? path.join(m.install, "deploy", "uninstall-linux.sh"), "--state-dir", m.state, "--control-dir", controlDir(m), "--test-no-system", "--test-probe-install", m.install, "--test-probe-unit", path.join(m.units, "reach-mcp-client.service"), ...extra], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
-test("Linux install writes a secret-free receipt, and uninstall removes exactly what REACH owns and is harmless to repeat", async () => {
+test("Linux install writes a secret-free root-only owner record, and uninstall removes exactly what it proves REACH owns, ignores a forged state receipt and is harmless to repeat", async () => {
   const { server, origin } = await serveRelease();
   try {
     const m = machine("un");
     const install = await installerAsync(flags(m, origin));
     assert.equal(install.status, 0, install.stderr);
     assert.match(install.stdout, /uninstall-linux\.sh" --state-dir/, "the exact local uninstall command is printed");
-    const receiptFile = path.join(m.state, "install-receipt.json");
+    const receiptFile = ownerFile(m);
     const receipt = JSON.parse(readFileSync(receiptFile, "utf8"));
     assert.deepEqual(receipt, { schema_version: 1, platform: "linux", install_dir: m.install, state_dir: m.state, bootstrap: path.join(m.state, "bootstrap.env"), root: `${m.state}/root`, unit_dir: m.units, unit_name: "reach-mcp-client.service", service_user: null, owned: { state_dir: true, root: true, service_user: false } });
-    assert.doesNotMatch(readFileSync(receiptFile, "utf8"), /KEY|CLIENT_ID|secret|token/i, "no identity or secret in the receipt");
+    assert.doesNotMatch(readFileSync(receiptFile, "utf8"), /KEY|CLIENT_ID|secret|token/i, "no identity or secret in the owner record");
+    assert.equal(statSync(receiptFile).mode & 0o777, 0o600, "the owner record is private to root");
+    assert.ok(!existsSync(path.join(m.state, "install-receipt.json")), "nothing the runtime account can write carries authority");
+    // The runtime account can write the state directory: a forged receipt there pointing at a decoy REACH-looking tree changes nothing.
+    const decoy = path.join(base, "un-decoy");
+    mkdirSync(path.join(decoy, "root"), { recursive: true });
+    writeFileSync(path.join(decoy, "reach-client.mjs"), "");
+    writeFileSync(path.join(m.state, "install-receipt.json"), JSON.stringify({ ...receipt, install_dir: decoy, root: path.join(decoy, "root"), service_user: "root", owned: { state_dir: true, root: true, service_user: true } }));
     assert.equal(statSync(`${m.state}/root`).mode & 0o777, 0o700, "a root this install created is restricted to its owner");
     m.uninstall = path.join(base, "un-copy-uninstall-linux.sh"); // the shipped script deletes its own directory, so the repeat runs a copy
     writeFileSync(m.uninstall, readFileSync(path.join(m.install, "deploy", "uninstall-linux.sh")));
     const gone = uninstallSh(m);
     assert.equal(gone.status, 0, gone.stderr);
-    for (const left of [m.install, path.join(m.units, "reach-mcp-client.service"), path.join(m.state, "bootstrap.env"), receiptFile, `${m.state}/root`, m.state]) assert.ok(!existsSync(left), `${left} is gone`);
+    for (const left of [m.install, path.join(m.units, "reach-mcp-client.service"), path.join(m.state, "bootstrap.env"), receiptFile, `${m.state}/root`, m.state, controlDir(m)]) assert.ok(!existsSync(left), `${left} is gone`);
+    assert.ok(existsSync(path.join(decoy, "reach-client.mjs")) && existsSync(path.join(decoy, "root")), "the forged receipt's targets are untouched");
     const again = uninstallSh(m);
     assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stdout, /Nothing to uninstall/);
+    assert.match(again.stdout, /Nothing to uninstall/, "the repeat checks only the fixture, never the host's real install");
+    const ungated = spawnSync("sh", [m.uninstall, "--state-dir", m.state, "--test-probe-install", m.install], { encoding: "utf8" });
+    assert.equal(ungated.status, 2);
+    assert.match(ungated.stderr, /usage:/, "probe overrides are refused without --test-no-system");
+    const script = readFileSync(m.uninstall, "utf8");
+    assert.match(script, /^DEFAULT_INSTALL_DIR=\/opt\/reach-mcp-client$/m);
+    assert.match(script, /^DEFAULT_UNIT=\/etc\/systemd\/system\/reach-mcp-client\.service$/m);
+    assert.match(script, /probe_install="\$DEFAULT_INSTALL_DIR" probe_unit="\$DEFAULT_UNIT"/, "a privileged run still checks the default install and unit");
   } finally {
     server.close();
   }
@@ -462,7 +480,7 @@ test("Linux uninstall keeps a custom root and what it did not create; a rerun ke
     const customMode = statSync(custom).mode & 0o7777;
     const flagsWithRoot = (root: string) => [...flags(m, origin), "--root", root];
     assert.equal((await installerAsync(flagsWithRoot(custom))).status, 0);
-    const receipt = JSON.parse(readFileSync(path.join(m.state, "install-receipt.json"), "utf8"));
+    const receipt = JSON.parse(readFileSync(ownerFile(m), "utf8"));
     assert.deepEqual(receipt.owned, { state_dir: true, root: false, service_user: false }, "an existing root is never claimed");
     assert.equal(statSync(custom).mode & 0o7777, customMode, "an existing root keeps its mode: the installer never restricts a directory it did not create");
     assert.equal(statSync(m.state).mode & 0o777, 0o700, "the state directory is still restricted");
@@ -472,7 +490,7 @@ test("Linux uninstall keeps a custom root and what it did not create; a rerun ke
     assert.match(conflict.stderr, /uninstall first to change it/);
     assert.ok(!existsSync(other), "the conflicting root was not created");
     assert.equal((await installerAsync(flags(m, origin))).status, 0, "a rerun without --root keeps the first root");
-    assert.deepEqual(JSON.parse(readFileSync(path.join(m.state, "install-receipt.json"), "utf8")), receipt, "ownership flags and root survive the rerun");
+    assert.deepEqual(JSON.parse(readFileSync(ownerFile(m), "utf8")), receipt, "ownership flags and root survive the rerun");
     assert.equal(uninstallSh(m).status, 0);
     assert.equal(readFileSync(path.join(custom, "sentinel.txt"), "utf8"), "project data", "the custom root and its data survive");
     assert.ok(!existsSync(m.install) && !existsSync(m.state), "the runtime and the state directory REACH created are gone");
@@ -507,14 +525,14 @@ test("install.sh paths: depth is not a rule: a single-segment existing root is a
     const confirmed = await installerAsync([...flags(whole, origin), "--root", "/", "--allow-whole-disk"]);
     assert.equal(confirmed.status, 0, confirmed.stderr);
     assert.match(confirmed.stderr, /WHOLE DISK/);
-    assert.equal(JSON.parse(readFileSync(path.join(whole.state, "install-receipt.json"), "utf8")).root, "/");
+    assert.equal(JSON.parse(readFileSync(ownerFile(whole), "utf8")).root, "/");
     assert.equal(uninstallSh(whole).status, 0, "the receipt root / is accepted and / is never removed");
     const ok = machine("root-single");
     const modeBefore = statSync("/tmp").mode & 0o7777;
     const done = await installerAsync([...flags(ok, origin), "--root", "/tmp"]);
     assert.equal(done.status, 0, done.stderr);
     assert.equal(statSync("/tmp").mode & 0o7777, modeBefore, "the existing single-segment root keeps its mode");
-    assert.equal(JSON.parse(readFileSync(path.join(ok.state, "install-receipt.json"), "utf8")).root, "/tmp");
+    assert.equal(JSON.parse(readFileSync(ownerFile(ok), "utf8")).root, "/tmp");
     assert.equal(uninstallSh(ok).status, 0);
   } finally {
     server.close();
@@ -526,11 +544,11 @@ test("Linux rerun cannot move the install or the unit directory, and a unit that
   try {
     const m = machine("un-coords");
     assert.equal((await installerAsync(flags(m, origin))).status, 0);
-    const receiptFile = path.join(m.state, "install-receipt.json");
+    const receiptFile = ownerFile(m);
     const unitFile = path.join(m.units, "reach-mcp-client.service");
     const before = [readFileSync(receiptFile, "utf8"), readFileSync(unitFile, "utf8")];
     const moved = { install: path.join(base, "un-coords-moved", "opt"), units: path.join(base, "un-coords-moved", "units") };
-    const withDirs = (install: string, units: string) => ["--server-origin", origin, "--state-dir", m.state, "--install-dir", install, "--unit-dir", units, "--test-no-system"];
+    const withDirs = (install: string, units: string) => ["--server-origin", origin, "--state-dir", m.state, "--install-dir", install, "--unit-dir", units, "--control-dir", controlDir(m), "--test-no-system"];
     const newInstall = await installerAsync(withDirs(moved.install, m.units));
     assert.equal(newInstall.status, 2);
     assert.match(newInstall.stderr, /uninstall first to change --install-dir/);
@@ -538,7 +556,7 @@ test("Linux rerun cannot move the install or the unit directory, and a unit that
     assert.equal(newUnits.status, 2);
     assert.match(newUnits.stderr, /uninstall first to change --unit-dir/);
     assert.ok(!existsSync(path.dirname(moved.install)), "nothing was created at the new coordinates");
-    assert.deepEqual([readFileSync(receiptFile, "utf8"), readFileSync(unitFile, "utf8")], before, "the receipt and the unit are unchanged");
+    assert.deepEqual([readFileSync(receiptFile, "utf8"), readFileSync(unitFile, "utf8")], before, "the owner record and the unit are unchanged");
     assert.equal((await installerAsync(flags(m, origin))).status, 0, "the same coordinates still update in place");
     // A unit that merely mentions the launcher (a comment, or another install path) is not REACH's.
     for (const body of [`# reach-client.mjs\n[Service]\nExecStart=/bin/true\n`, `[Service]\nExecStart="/usr/bin/node" "/elsewhere/reach-client.mjs" --bootstrap "/x"\n`]) {
@@ -559,7 +577,7 @@ test("Linux rerun cannot move the install or the unit directory, and a unit that
   }
 });
 
-test("Linux install refuses a foreign unit before any change; uninstall without a receipt deletes nothing", async () => {
+test("Linux install refuses a foreign unit before any change; uninstall without an owner record deletes nothing and a legacy receipt is never trusted", async () => {
   const { server, origin } = await serveRelease();
   try {
     const m = machine("un-foreign");
@@ -573,9 +591,20 @@ test("Linux install refuses a foreign unit before any change; uninstall without 
     assert.ok(!existsSync(m.install) && !existsSync(m.state), "no runtime and no state or bootstrap were created");
     const n = machine("un-noreceipt");
     assert.equal((await installerAsync(flags(n, origin))).status, 0);
-    rmSync(path.join(n.state, "install-receipt.json"));
+    rmSync(ownerFile(n));
     const guess = uninstallSh(n);
-    assert.ok(existsSync(n.install) && existsSync(path.join(n.units, "reach-mcp-client.service")) && existsSync(path.join(n.state, "bootstrap.env")), `nothing is deleted without a receipt (${guess.stdout}${guess.stderr})`);
+    assert.equal(guess.status, 2);
+    assert.match(guess.stderr, /no install owner record .* exists: refusing to guess/, "a fixture leftover is refused, never reported clean");
+    assert.ok(existsSync(n.install) && existsSync(path.join(n.units, "reach-mcp-client.service")) && existsSync(path.join(n.state, "bootstrap.env")), `nothing is deleted without an owner record (${guess.stdout}${guess.stderr})`);
+    // A receipt an older installer left in the state directory is never imported as authority, by the uninstaller or by a rerun.
+    writeFileSync(path.join(n.state, "install-receipt.json"), JSON.stringify({ schema_version: 1, platform: "linux", install_dir: n.install, state_dir: n.state, owned: { state_dir: true, root: true, service_user: true } }));
+    const legacy = uninstallSh(n);
+    assert.equal(legacy.status, 2);
+    assert.match(legacy.stderr, /older installer and is not trusted/);
+    const rerun = await installerAsync(flags(n, origin));
+    assert.equal(rerun.status, 2);
+    assert.match(rerun.stderr, /older installer.*no longer trusted\. Nothing was changed/);
+    assert.ok(!existsSync(ownerFile(n)), "no owner record is made up from the legacy receipt");
   } finally {
     server.close();
   }

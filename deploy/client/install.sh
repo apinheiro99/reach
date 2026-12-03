@@ -101,9 +101,12 @@ abs_path --control-dir "$control_dir"
 control_dir="${control_dir%/}"
 case "$control_dir/" in "$state_dir"/*) die "--control-dir must be outside the state directory, which the runtime account can write" ;; esac
 control="$control_dir/update-control.env"
+# The install owner record is the one authority over what this installation is and owns; it lives in the root-only control directory.
+owner="$control_dir/install-owner.json"
+legacy_receipt="$state_dir/install-receipt.json"
 # These files live where the runtime account can write and this script runs as root: a link there is never followed.
-for f in "$state_dir/bootstrap.env" "$state_dir/install-receipt.json"; do [ ! -L "$f" ] || die "$f is a symbolic link: refusing to use it"; done
-if [ -d "$state_dir" ] && [ -n "$(ls -A "$state_dir")" ] && [ ! -f "$state_dir/install-receipt.json" ] && [ ! -f "$state_dir/bootstrap.env" ]; then
+for f in "$state_dir/bootstrap.env" "$legacy_receipt" "$owner"; do [ ! -L "$f" ] || die "$f is a symbolic link: refusing to use it"; done
+if [ -d "$state_dir" ] && [ -n "$(ls -A "$state_dir")" ] && [ ! -f "$legacy_receipt" ] && [ ! -f "$state_dir/bootstrap.env" ]; then
   die "$state_dir exists, is not empty and is not a REACH Client state directory: refusing to use it"
 fi
 [ -n "$root" ] || root="$state_dir/root"
@@ -128,26 +131,39 @@ node_bin="$(command -v node)" || die "Node >= 24 was not found on PATH (sudo may
 
 # Ownership is decided before the first change: what this installer creates is recorded as owned, anything that already existed is never claimed.
 # A rerun keeps the original flags and the root of the first install; a different --root has to wait for an uninstall.
-receipt="$state_dir/install-receipt.json"
-own_state=0 own_root=0 own_user=0 prior_user=""
-if [ -f "$receipt" ]; then
-  READ_RECEIPT='
+# Strict schema, the plain path grammar, and bound to the state directory given now. Prints: root, the three ownership flags, install dir,
+# unit dir, state dir, service user.
+READ_OWNER='
 const fs = require("node:fs");
 let r;
 try { r = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); } catch { process.exit(2); }
-if (r.schema_version !== 1 || r.platform !== "linux" || typeof r.root !== "string" || !r.owned) process.exit(2);
-for (const k of ["install_dir", "state_dir", "bootstrap", "unit_dir"]) if (typeof r[k] !== "string") process.exit(2);
-if (r.unit_name !== "reach-mcp-client.service" || r.bootstrap !== r.state_dir + "/bootstrap.env") process.exit(2);
+const plain = (v) => typeof v === "string" && /^\/[A-Za-z0-9._ \/-]+$/.test(v) && !/(^|\/)\.\.?(\/|$)|\/\//.test(v);
+if (!r || r.schema_version !== 1 || r.platform !== "linux" || !r.owned || typeof r.owned !== "object") process.exit(2);
+for (const k of ["install_dir", "state_dir", "bootstrap", "unit_dir"]) if (!plain(r[k])) process.exit(2);
+if (r.root !== "/" && !plain(r.root)) process.exit(2);
+if (r.state_dir.replace(/\/$/, "") !== process.argv[2]) process.exit(2);
+if (r.unit_name !== "reach-mcp-client.service" || r.bootstrap !== process.argv[2] + "/bootstrap.env") process.exit(2);
 if (r.service_user !== null && !(typeof r.service_user === "string" && /^[a-z_][a-z0-9_-]*$/.test(r.service_user))) process.exit(2);
+for (const k of ["state_dir", "root", "service_user"]) if (typeof r.owned[k] !== "boolean") process.exit(2);
 process.stdout.write([r.root, r.owned.state_dir ? 1 : 0, r.owned.root ? 1 : 0, r.owned.service_user ? 1 : 0, r.install_dir, r.unit_dir, r.state_dir, r.service_user ?? ""].join("\n") + "\n");
 '
-  prior="$("$node_bin" -e "$READ_RECEIPT" "$receipt")" || die "the install receipt $receipt is unreadable"
+# The runtime account can rewrite anything in the state directory, so an old receipt there is never imported as authority.
+if [ ! -f "$owner" ] && [ -f "$legacy_receipt" ]; then
+  die "$legacy_receipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, \"Older installations\") and install again"
+fi
+own_state=0 own_root=0 own_user=0 prior_user=""
+if [ -f "$owner" ]; then
+  # Root-owned and not writable by anyone else, or it is not the record this installer wrote.
+  if [ "$system" = 1 ]; then
+    [ "$(stat -c %u "$owner")" = 0 ] && [ "$(stat -c %u "$control_dir")" = 0 ] || die "$owner or $control_dir is not owned by root: refusing to trust it"
+    case "$(stat -c %A "$owner")" in -???????w? | -????w????) die "$owner is writable by other accounts: refusing to trust it" ;; esac
+  fi
+  prior="$("$node_bin" -e "$READ_OWNER" "$owner" "$state_dir")" || die "the install owner record $owner is not valid"
   prior_root="$(printf '%s\n' "$prior" | sed -n 1p)"
   own_state="$(printf '%s\n' "$prior" | sed -n 2p)" own_root="$(printf '%s\n' "$prior" | sed -n 3p)" own_user="$(printf '%s\n' "$prior" | sed -n 4p)"
-  # The receipt is the identity of one installation: its runtime and unit coordinates cannot be redefined by a rerun.
+  # The owner record is the identity of one installation: its runtime and unit coordinates cannot be redefined by a rerun.
   prior_install="$(printf '%s\n' "$prior" | sed -n 5p)" prior_unit_dir="$(printf '%s\n' "$prior" | sed -n 6p)" prior_state="$(printf '%s\n' "$prior" | sed -n 7p)"
   prior_user="$(printf '%s\n' "$prior" | sed -n 8p)"
-  [ "$prior_state" = "${state_dir%/}" ] || die "the install receipt $receipt belongs to another state directory"
   if [ "${install_dir%/}" != "$prior_install" ]; then die "this machine is already installed in $prior_install: uninstall first to change --install-dir"; fi
   if [ "${unit_dir%/}" != "$prior_unit_dir" ]; then die "this machine is already installed with units in $prior_unit_dir: uninstall first to change --unit-dir"; fi
   if [ -n "$root_given" ] && [ "$root" != "$prior_root" ]; then die "this machine is already installed with root $prior_root: uninstall first to change it"; fi
@@ -156,9 +172,8 @@ else
   [ -d "$state_dir" ] || own_state=1
   [ -d "$root" ] || own_root=1
 fi
-# The one runtime identity: the operator's explicit choice, else the User= of the installed REACH unit, else the receipt, else the dedicated
-# default. The unit is root-owned; the receipt sits in a directory the runtime account can write, so it never overrides the unit (an update runs
-# as root) and is rewritten after a successful install. Only the default account may be created here.
+# The one runtime identity: the operator's explicit choice, else the User= of the installed REACH unit, else the owner record, else the dedicated
+# default. Only the default account may be created here.
 unit="$unit_dir/reach-mcp-client.service"
 unit_user=""
 if [ -f "$unit" ] && grep '^ExecStart=' "$unit" | grep -Fq "\"${install_dir%/}/reach-client.mjs\""; then unit_user="$(sed -n 's/^User=//p' "$unit" | sed -n 1p)"; fi
@@ -280,12 +295,12 @@ if [ "$system" = 1 ] && ! id "$run_user" >/dev/null 2>&1; then
   own_user=1
 fi
 # An older install without a receipt keeps its bootstrap and its root untouched: no new path is created for it.
-if [ ! -f "$bootstrap" ] || [ -f "$receipt" ]; then
+if [ ! -f "$bootstrap" ] || [ -f "$owner" ]; then
   mkdir -p "$state_dir" "$root"
   chmod 700 "$state_dir"
   # Only a root this run creates on a first install is restricted and handed over; an existing root (for example a shared project tree) keeps its
-  # owner and mode. A rerun trusts no receipt path for this: a root inside the state directory follows the account through the chown below.
-  if [ "$own_root" = 1 ] && [ ! -f "$receipt" ]; then
+  # owner and mode. A rerun trusts no recorded path for this: a root inside the state directory follows the account through the chown below.
+  if [ "$own_root" = 1 ] && [ ! -f "$owner" ]; then
     chmod 700 "$root"
     if [ "$system" = 1 ]; then chown "$run_user:" "$root"; fi
   fi
@@ -331,16 +346,20 @@ set -- --control-dir "$control_dir" --archive "$work/client.tgz" --bootstrap "$b
 if [ "$system" = 1 ]; then set -- "$@" --user "$run_user" --enable; fi
 sh "$work/reach-client/deploy/install-linux.sh" "$@"
 
-# The receipt is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts.
-WRITE_RECEIPT='
+# The owner record is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts. A private
+# temporary file opened exclusively in the root-only control directory, flushed, then renamed over the record: never a half-written authority.
+WRITE_OWNER='
 const fs = require("node:fs");
 const [file, installDir, stateDir, bootstrap, root, unitDir, user, ownState, ownRoot, ownUser] = process.argv.slice(1);
-const receipt = { schema_version: 1, platform: "linux", install_dir: installDir, state_dir: stateDir, bootstrap, root, unit_dir: unitDir, unit_name: "reach-mcp-client.service", service_user: user === "" ? null : user, owned: { state_dir: ownState === "1", root: ownRoot === "1", service_user: ownUser === "1" } };
+const record = { schema_version: 1, platform: "linux", install_dir: installDir, state_dir: stateDir, bootstrap, root, unit_dir: unitDir, unit_name: "reach-mcp-client.service", service_user: user === "" ? null : user, owned: { state_dir: ownState === "1", root: ownRoot === "1", service_user: ownUser === "1" } };
 fs.rmSync(file + ".tmp", { force: true });
-fs.writeFileSync(file + ".tmp", JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
+const fd = fs.openSync(file + ".tmp", fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, 0o600);
+fs.writeFileSync(fd, JSON.stringify(record, null, 2) + "\n");
+fs.fsyncSync(fd);
+fs.closeSync(fd);
 fs.renameSync(file + ".tmp", file);
 '
-if [ "$system" = 1 ]; then receipt_user="$run_user"; else receipt_user=""; fi
-"$node_bin" -e "$WRITE_RECEIPT" "$receipt" "$install_dir" "$state_dir" "$bootstrap" "$root" "$unit_dir" "$receipt_user" "$own_state" "$own_root" "$own_user"
-echo "To remove it later: sudo sh \"$install_dir/deploy/uninstall-linux.sh\" --state-dir \"$state_dir\""
+if [ "$system" = 1 ]; then owner_user="$run_user"; else owner_user=""; fi
+"$node_bin" -e "$WRITE_OWNER" "$owner" "$install_dir" "$state_dir" "$bootstrap" "$root" "$unit_dir" "$owner_user" "$own_state" "$own_root" "$own_user"
+echo "To remove it later: sudo sh \"$install_dir/deploy/uninstall-linux.sh\" --state-dir \"$state_dir\" --control-dir \"$control_dir\""
 echo "REACH Client installed. It registers with $origin as Pending; an administrator must Enable it in the Admin UI."
