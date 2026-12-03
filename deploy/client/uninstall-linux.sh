@@ -13,9 +13,11 @@ DEFAULT_UNIT=/etc/systemd/system/reach-mcp-client.service
 
 usage() {
   cat >&2 <<EOF
-usage: uninstall-linux.sh [--state-dir <abs-dir>] [--test-no-system]
-  --state-dir       the state directory of the install, default $DEFAULT_STATE_DIR
-  --test-no-system  tests only: no systemd and no account change
+usage: uninstall-linux.sh [--state-dir <abs-dir>] [--test-no-system [--test-probe-install <dir>] [--test-probe-unit <file>]]
+  --state-dir           the state directory of the install, default $DEFAULT_STATE_DIR
+  --test-no-system      tests only: no systemd and no account change
+  --test-probe-install  tests only, with --test-no-system: the install checked when there is no receipt, default $DEFAULT_INSTALL_DIR
+  --test-probe-unit     tests only, with --test-no-system: the unit checked when there is no receipt, default $DEFAULT_UNIT
 EOF
   exit 2
 }
@@ -25,14 +27,18 @@ die() {
   exit 2
 }
 
-state_dir="$DEFAULT_STATE_DIR" system=1
+state_dir="$DEFAULT_STATE_DIR" system=1 probe_install="$DEFAULT_INSTALL_DIR" probe_unit="$DEFAULT_UNIT" probed=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --test-no-system) system=0; shift ;;
     --state-dir) [ $# -ge 2 ] || usage; state_dir="$2"; shift 2 ;;
+    --test-probe-install) [ $# -ge 2 ] || usage; probe_install="$2" probed=1; shift 2 ;;
+    --test-probe-unit) [ $# -ge 2 ] || usage; probe_unit="$2" probed=1; shift 2 ;;
     *) usage ;;
   esac
 done
+# The probe overrides keep a hermetic test away from the host's real install; a privileged run always checks the defaults.
+[ "$probed" = 0 ] || [ "$system" = 0 ] || usage
 [ "$(uname -s)" = Linux ] || die "this uninstaller supports Linux only"
 [ "$system" = 0 ] || [ "$(id -u)" = 0 ] || die "run as root (sudo sh)"
 state_dir="${state_dir%/}"
@@ -40,7 +46,7 @@ receipt="$state_dir/install-receipt.json"
 
 if [ ! -f "$receipt" ]; then
   # No receipt means no proof of what is REACH's: an install that still exists is refused, a clean machine is already done.
-  for leftover in "$DEFAULT_INSTALL_DIR" "$DEFAULT_UNIT"; do
+  for leftover in "$probe_install" "$probe_unit"; do
     [ ! -e "$leftover" ] || die "no install receipt at $receipt, but $leftover exists: refusing to guess what is REACH's"
   done
   echo "Nothing to uninstall: no REACH Client receipt at $receipt."

@@ -424,7 +424,7 @@ const serveRelease = async () => {
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   return { server, origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
 };
-const uninstallSh = (m: Machine, extra: string[] = []) => spawnSync("sh", [m.uninstall ?? path.join(m.install, "deploy", "uninstall-linux.sh"), "--state-dir", m.state, "--test-no-system", ...extra], { encoding: "utf8", env: { PATH: process.env.PATH } });
+const uninstallSh = (m: Machine, extra: string[] = []) => spawnSync("sh", [m.uninstall ?? path.join(m.install, "deploy", "uninstall-linux.sh"), "--state-dir", m.state, "--test-no-system", "--test-probe-install", m.install, "--test-probe-unit", path.join(m.units, "reach-mcp-client.service"), ...extra], { encoding: "utf8", env: { PATH: process.env.PATH } });
 
 test("Linux install writes a secret-free receipt, and uninstall removes exactly what REACH owns and is harmless to repeat", async () => {
   const { server, origin } = await serveRelease();
@@ -445,7 +445,14 @@ test("Linux install writes a secret-free receipt, and uninstall removes exactly 
     for (const left of [m.install, path.join(m.units, "reach-mcp-client.service"), path.join(m.state, "bootstrap.env"), receiptFile, `${m.state}/root`, m.state]) assert.ok(!existsSync(left), `${left} is gone`);
     const again = uninstallSh(m);
     assert.equal(again.status, 0, again.stderr);
-    assert.match(again.stdout, /Nothing to uninstall/);
+    assert.match(again.stdout, /Nothing to uninstall/, "the repeat checks only the fixture, never the host's real install");
+    const ungated = spawnSync("sh", [m.uninstall, "--state-dir", m.state, "--test-probe-install", m.install], { encoding: "utf8" });
+    assert.equal(ungated.status, 2);
+    assert.match(ungated.stderr, /usage:/, "probe overrides are refused without --test-no-system");
+    const script = readFileSync(m.uninstall, "utf8");
+    assert.match(script, /^DEFAULT_INSTALL_DIR=\/opt\/reach-mcp-client$/m);
+    assert.match(script, /^DEFAULT_UNIT=\/etc\/systemd\/system\/reach-mcp-client\.service$/m);
+    assert.match(script, /probe_install="\$DEFAULT_INSTALL_DIR" probe_unit="\$DEFAULT_UNIT"/, "a privileged run still checks the default install and unit");
   } finally {
     server.close();
   }
@@ -575,6 +582,8 @@ test("Linux install refuses a foreign unit before any change; uninstall without 
     assert.equal((await installerAsync(flags(n, origin))).status, 0);
     rmSync(path.join(n.state, "install-receipt.json"));
     const guess = uninstallSh(n);
+    assert.equal(guess.status, 2);
+    assert.match(guess.stderr, /no install receipt .* exists: refusing to guess/, "a fixture leftover is refused, never reported clean");
     assert.ok(existsSync(n.install) && existsSync(path.join(n.units, "reach-mcp-client.service")) && existsSync(path.join(n.state, "bootstrap.env")), `nothing is deleted without a receipt (${guess.stdout}${guess.stderr})`);
   } finally {
     server.close();
