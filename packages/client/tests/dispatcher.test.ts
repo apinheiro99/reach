@@ -7,6 +7,7 @@ import path from "node:path";
 import { FsError } from "@reach-mcp/shared/filesystem";
 import { clientRuntimeOf, RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
 import { ClientDispatcher, buildRuntime, type CommandRequest, type ProjectRuntime } from "../src/index.ts";
+import { CleanupPending } from "../src/command-runner.ts";
 import { OperationResult, ResponseEnvelope, type Operation, type PolicySync } from "@reach-mcp/shared/wire";
 import { textPdf } from "@reach-mcp/shared/testing/pdf-fixture";
 
@@ -180,6 +181,18 @@ test("exec_run: a second command of one project is BUSY at once, another project
   assert.deepEqual((await Promise.all([a, b])).map(fail), ["OK", "OK"]);
   assert.equal(fail(await d.handle(req("a", exec({ cwd: "missing" })))), "NOT_FOUND");
   assert.equal(fail(await d.handle(req("a", exec()))), "OK");
+});
+
+test("exec_run: a command whose process group outlived its cleanup keeps the project BUSY until the group is gone (Issue #281)", async () => {
+  let lingering = true;
+  let calls = 0;
+  const d = new ClientDispatcher({ os: "linux", runCommand: async () => { if (calls++ === 0) throw new CleanupPending(() => lingering); return done; } });
+  d.applyPolicy(snapshot(pol("a", dir("linger-a"), { capabilities: EXEC })));
+  assert.equal(fail(await d.handle(req("a", exec()))), "EXEC_INDETERMINATE");
+  assert.equal(fail(await d.handle(req("a", exec()))), "BUSY", "no new command beside the surviving one");
+  lingering = false;
+  assert.equal(fail(await d.handle(req("a", exec()))), "OK", "the slot is free as soon as the group is gone");
+  assert.equal(calls, 2);
 });
 
 test("exec_run: runtime settings pushed with a snapshot apply to later commands; a snapshot without them keeps the current ones", async () => {

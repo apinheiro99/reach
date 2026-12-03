@@ -13,7 +13,7 @@ export type ExecKey = { request_id: string; client_id: string; project_id: strin
 export type ExecStart = ExecKey & { timeout_ms: number; command: string; cwd: string };
 export type ExecTranscript = ExecStart & {
   started_at: string;
-  /** `running` until a terminal record exists; then `ok`, `timed_out` (the Server stopped waiting) or an error code. */
+  /** `running` until a terminal record exists; then `ok` or an error code; `EXEC_INDETERMINATE` when the Server stopped waiting or the command's processes outlived their cleanup. */
   status: string;
   ended_at?: string;
   exit_code?: number | null;

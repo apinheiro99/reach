@@ -24,7 +24,7 @@ import {
   WireFault,
 } from "@reach-mcp/shared/wire";
 import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
-import { runCommand, type CommandRunner } from "./command-runner.ts";
+import { CleanupPending, runCommand, type CommandRunner } from "./command-runner.ts";
 import { GitInspector } from "./git-inspector.ts";
 import { acceptEffectivePolicy } from "./project-root.ts";
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
@@ -89,6 +89,8 @@ export class ClientDispatcher {
   readonly #runCommand: CommandRunner;
   /** Projects with a command in flight. */
   #running = new Set<string>();
+  /** Projects whose last command was killed but whose processes had not ended: each answers whether they still exist. */
+  #lingering = new Map<string, () => boolean>();
   /** The latest the Server pushed; the canonical defaults until then. */
   #execution: ExecutionSettings = RUNTIME_DEFAULTS;
 
@@ -184,6 +186,8 @@ export class ClientDispatcher {
   async #command(projectId: string, runtime: ProjectRuntime, op: CommandOperation): Promise<OperationResult> {
     if (this.#os !== "linux" && this.#os !== "win32") throw new WireFault("BAD_REQUEST", "command execution is supported only on Linux and Windows");
     if (this.#running.has(projectId)) throw new WireFault("BUSY", "a command is already running in this project");
+    if (this.#lingering.get(projectId)?.()) throw new WireFault("BUSY", "the previous command's processes are still ending in this project");
+    this.#lingering.delete(projectId);
     const { exec_default_timeout_ms, exec_output_bytes } = this.#execution;
     this.#running.add(projectId);
     try {
@@ -191,6 +195,9 @@ export class ClientDispatcher {
       if (!statSync(abs).isDirectory()) throw new FsError("NOT_DIRECTORY", `not a directory: ${rel || "."}`);
       const outcome = await this.#runCommand({ command: op.command, cwd: abs, timeoutMs: op.timeout_ms ?? exec_default_timeout_ms, outputBytes: exec_output_bytes });
       return { op: op.op, ...outcome };
+    } catch (error) {
+      if (error instanceof CleanupPending) this.#lingering.set(projectId, error.stillRunning);
+      throw error;
     } finally {
       this.#running.delete(projectId);
     }

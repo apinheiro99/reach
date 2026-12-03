@@ -424,7 +424,9 @@ export class ClientConnectionRegistry {
     if (timedOut) this.#logger.log("ERROR", "connections", `request timed out ${where}`, response.request_id);
     else if (response.ok) this.#logger.log("INFO", "connections", `request completed ${where}`, response.request_id);
     else this.#logger.log("WARNING", "connections", `request failed ${where} code=${response.error.code}`, response.request_id);
-    if (operation.op === "exec_run") this.#transcripts.finish({ request_id: response.request_id, client_id: clientId, project_id: projectId }, result, response);
+    // A Server deadline is not a Client timeout: the command may still be running, so its transcript ends as indeterminate.
+    const status = timedOut && !response.ok ? response.error.code : result;
+    if (operation.op === "exec_run") this.#transcripts.finish({ request_id: response.request_id, client_id: clientId, project_id: projectId }, status, response);
     if (requiredCapability(operation.op) !== "read") {
       this.#audit.record({ actor: "chatgpt", action: operation.op, client_id: clientId, project_id: projectId, ...("path" in operation ? { target: operation.path } : {}), request_id: response.request_id, result });
     }
