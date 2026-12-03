@@ -20,7 +20,13 @@ async function boot() {
   const adminUrl = `http://127.0.0.1:${server.adminPort}`;
   const serviceUrl = `http://127.0.0.1:${server.port}`;
   const admin = adminApi(adminUrl);
-  assert.equal((await admin.put("/admin/api/config", { mcp_bearer: "e2e-bearer-0123456789abcdef", clients: [] })).status, 200, "setup mode accepts the first config");
+  try {
+    const { revision } = (await admin.get("/admin/api/config")).json;
+    assert.equal((await admin.put("/admin/api/config", { revision, mcp_bearer: "e2e-bearer-0123456789abcdef", clients: [] })).status, 200, "setup mode accepts the first config");
+  } catch (error) {
+    await server.stop();
+    throw error;
+  }
   const startClient: Ctx["startClient"] = async (o) => startTestClient({ serviceUrl, runId: "t1", name: o.name, build: o.build ?? BUILD, ...(o.protocolVersion !== undefined ? { protocolVersion: o.protocolVersion } : {}), ...(o.identity ? { identity: o.identity } : {}) });
   const suite = (list: Case[], over: Admin = admin, evidence?: string, start: Ctx["startClient"] = startClient) => runSuite(list, { admin: over, adminUrl, serviceUrl, build: BUILD, runId: "t1", startClient: start, ...(evidence ? { evidence } : {}) });
   return { admin, adminUrl, serviceUrl, suite, startClient, stop: () => server.stop(), dir };
