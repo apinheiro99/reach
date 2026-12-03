@@ -200,7 +200,7 @@ test("Windows root ACL (structural only): LocalService gets Modify beside existi
   }
   assert.match(install, /\$OwnRootAcl = \$Prior\.owned\.root_acl -eq \$true/, "a rerun keeps the first fact; an old receipt owns nothing");
   assert.equal([...install.matchAll(/\.AddAccessRule\(/g)].length, 1);
-  assert.match(install, /if \(-not \$Access\.Sufficient\) \{\s*if \(\$Access\.ExplicitRule\) \{ Fail [^\n]*\}\s*\$AddedRootAcl = \$true\s*\$OwnRootAcl = \$true\s*\$Acl\.AddAccessRule/, "a weaker explicit rule is refused before the only grant, which happens only when nothing sufficient exists");
+  assert.match(install, /if \(-not \$Access\.Sufficient\) \{\s*(if \(\$Migrating\) \{ Fail [^\n]*\}\s*)?if \(\$Access\.ExplicitRule\) \{ Fail [^\n]*\}\s*\$AddedRootAcl = \$true\s*\$OwnRootAcl = \$true\s*\$Acl\.AddAccessRule/, "a weaker explicit rule is refused before the only grant, which happens only when nothing sufficient exists");
   const refusal = install.indexOf("-not $Access.Sufficient -and $Access.ExplicitRule) { Fail");
   assert.ok(refusal > 0 && refusal < install.indexOf("New-Item -ItemType Directory -Path $Create"), "the refusal also comes before any machine change");
   const commit = install.indexOf("$Committed = $true");
@@ -228,8 +228,16 @@ test("Windows lifecycle (structural only, no PowerShell runs here): an owner-rec
     assert.match(script, /Attributes -band \[IO\.FileAttributes\]::ReparsePoint\) \{ Fail "\$\(\$item\.FullName\) is a link: refusing to trust it" \}/, "a linked privileged directory or record is refused");
     assert.match(script, /\$Sid -ne 'S-1-5-18' -and \$Sid -ne 'S-1-5-32-544'\) \{ Fail/, "a record not owned by SYSTEM or Administrators is refused");
     assert.match(script, /older installer[^\n]*(not|no longer) trusted/, "a legacy state receipt is never imported as authority");
-    assert.doesNotMatch(script, /ConvertFrom-Json[^\n]*\n?[^\n]*\$LegacyReceipt|Get-Content -LiteralPath \$LegacyReceipt|ReadAllText\(\$LegacyReceipt\)/, "the legacy receipt is never read");
   }
+  assert.doesNotMatch(un, /ConvertFrom-Json[^\n]*\n?[^\n]*\$LegacyReceipt|Get-Content -LiteralPath \$LegacyReceipt|ReadAllText\(\$LegacyReceipt\)/, "the uninstaller never reads the legacy receipt");
+  // Task #337: the installer reads the legacy receipt only inside the migration that only the SYSTEM update wrapper can request, and only to check consistency.
+  const ip = readFileSync(path.join(dir, "install.ps1"), "utf8");
+  const gate = ip.indexOf("if (-not $Staged) { Fail");
+  assert.ok(gate > 0 && ip.indexOf("Get-Content -LiteralPath $LegacyReceipt") > gate, "the receipt is read only after the migration gate");
+  assert.match(ip, /\} elseif \(\$Migrating\) \{[\s\S]*?\$OwnState = \$false\n {2}\$OwnRoot = \$false\n {2}\$OwnRootAcl = \$false/, "a migration claims nothing");
+  assert.match(ip, /if \(\$Migrating\) \{ Fail "LocalService cannot already use \$\{Root\}: a migration never changes access/, "a migration never widens the root ACL");
+  assert.match(ip, /\$Committed = \$true\n[^\n]*\n {2}if \(\$Migrating\) \{ Remove-Item -LiteralPath \$LegacyReceipt -Force \}/, "the receipt is retired only after the owner record is committed");
+  for (const f of ["apply-update-windows.ps1", "apply-update-linux.sh"]) assert.doesNotMatch(readFileSync(path.join(dir, f), "utf8"), /REACH_LEGACY|install-receipt/, `${f} carries no migration switch: the staged update is the only signal, so an older wrapper migrates too`);
   assert.match(un, /if \(\$null -eq \$R\.owned -or @\('state_dir', 'root', 'root_acl' \| Where-Object \{ \$R\.owned\.\$_ -isnot \[bool\] \}\)\.Count -gt 0\)/, "ownership flags must be real booleans");
   assert.match(readFileSync(path.join(dir, "install.ps1"), "utf8"), /\[IO\.FileMode\]::CreateNew[\s\S]*Flush\(\$true\)[\s\S]*Move-Item -LiteralPath \$OwnerTmp -Destination \$Owner -Force/, "the record is written to a new flushed file and moved over atomically");
   assert.match(un, /Unregister-ScheduledTask/);
@@ -731,11 +739,12 @@ test("Windows elevation (structural only): install and uninstall share one capab
 
 // ---- --run-as-user: the real script in system mode with stand-in account tools, so no account, owner or unit of this host is touched ----
 async function accountsHost(existing: string[]) {
-  const srv = await standInServer(KEY_A, archive(`run-as-${Math.random().toString(36).slice(2)}.tgz`, (top) => {
+  const arc = archive(`run-as-${Math.random().toString(36).slice(2)}.tgz`, (top) => {
     mkdirSync(path.join(top, "deploy"), { recursive: true });
     // The machine installer stand-in writes only what identity depends on: the unit's User=.
     writeFileSync(path.join(top, "deploy", "install-linux.sh"), '#!/bin/sh\nwhile [ $# -gt 0 ]; do case "$1" in --user) u="$2" ;; --unit-dir) d="$2" ;; --install-dir) i="$2" ;; esac; shift; done\nmkdir -p "$d"\nprintf \'ExecStart="node" "%s/reach-client.mjs"\\nUser=%s\\n\' "$i" "$u" >"$d/reach-mcp-client.service"\n');
-  }));
+  });
+  const srv = await standInServer(KEY_A, arc);
   const host = mkdtempSync(path.join(base, "run-as-"));
   const bin = path.join(host, "bin");
   const log = path.join(host, "tools.log");
@@ -755,13 +764,14 @@ async function accountsHost(existing: string[]) {
   const state = path.join(host, "state");
   const control = path.join(host, "control");
   const unit = path.join(host, "units", "reach-mcp-client.service");
-  const install = (...args: string[]) =>
+  const installWith = (env: NodeJS.ProcessEnv, ...args: string[]) =>
     new Promise<{ code: number; stderr: string }>((resolve) => {
       const argv = [path.join(CLIENT_DIR, "install.sh"), "--server-origin", `http://127.0.0.1:${srv.port}`, "--control-dir", control, "--state-dir", state, "--install-dir", path.join(host, "opt"), "--unit-dir", path.dirname(unit), ...args];
-      execFile("sh", argv, { env: { PATH: `${bin}:${process.env.PATH}` } }, (error, _out, stderr) => resolve({ code: error ? 1 : 0, stderr }));
+      execFile("sh", argv, { env: { ...env, PATH: `${bin}:${process.env.PATH}` } }, (error, _out, stderr) => resolve({ code: error ? 1 : 0, stderr }));
     });
+  const install = (...args: string[]) => installWith({}, ...args);
   const receipt = () => JSON.parse(readFileSync(path.join(control, "install-owner.json"), "utf8"));
-  return { host, state, control, unit, install, receipt, srv, log: () => readFileSync(log, "utf8") };
+  return { host, state, control, unit, install, installWith, arc, receipt, srv, log: () => readFileSync(log, "utf8") };
 }
 
 test("run-as-user: the default account is created and owned only when absent", async () => {
@@ -916,3 +926,45 @@ test("run-as-user: a missing account, a bad name, or an account that cannot run 
   }
 });
 
+
+test("legacy migration (Task #337): only the privileged update path migrates a pre-owner install; nothing in the legacy receipt is trusted", async () => {
+  const h = await accountsHost(["reach-mcp"]);
+  try {
+    // A v185-style install: bootstrap and receipt in the runtime-writable state directory, no owner record, a root outside the state directory.
+    const root = mkdtempSync(path.join(base, "legacy-root-"));
+    mkdirSync(h.state, { recursive: true });
+    const bootstrap = `REACH_SERVER_URL=ws://old/client\nREACH_CLIENT_ID=legacy-box\nREACH_ROOTS=["${root}"]\nREACH_SERVER_TRUST_KEY=${KEY_A}\n`;
+    writeFileSync(path.join(h.state, "bootstrap.env"), bootstrap);
+    const receiptFile = path.join(h.state, "install-receipt.json");
+    const legacy = (installDir: string) => writeFileSync(receiptFile, JSON.stringify({ install_dir: installDir, root: path.join(h.host, "forged-root"), owned: { state_dir: true, root: true, service_user: true } }));
+    legacy(path.join(h.host, "opt"));
+    const owner = path.join(h.control, "install-owner.json");
+    // Not the privileged update: an ordinary run (any environment) is refused before any change.
+    for (const env of [{}, { REACH_LEGACY_MIGRATION: "1" }]) {
+      assert.match((await h.installWith(env)).stderr, /older installer[^\n]*no longer trusted/);
+      assert.ok(!existsSync(owner) && existsSync(receiptFile));
+    }
+    // A receipt that names another install is not this install.
+    legacy(path.join(h.host, "elsewhere"));
+    assert.match((await h.install("--staged", h.arc)).stderr, /does not describe the install/);
+    assert.ok(!existsSync(owner));
+    legacy(path.join(h.host, "opt"));
+    // The privileged update: migrated with every ownership claim false, the root kept from the bootstrap, nothing chowned outside the state directory.
+    const before = h.log().length;
+    const migrated = await h.install("--staged", h.arc);
+    assert.equal(migrated.code, 0, migrated.stderr);
+    const record = h.receipt();
+    assert.deepEqual([record.root, record.owned, record.service_user], [root, { state_dir: false, root: false, service_user: false }, "reach-mcp"]);
+    assert.ok(!existsSync(receiptFile), "the legacy receipt is retired");
+    assert.ok(!existsSync(path.join(h.host, "forged-root")));
+    assert.equal(h.log().slice(before), `chown -R reach-mcp: ${h.state}\n`, "no ownership change outside the state directory");
+    assert.match(readFileSync(path.join(h.state, "bootstrap.env"), "utf8"), /^REACH_CLIENT_ID=legacy-box$/m, "the identity survives");
+    // Afterwards the owner record is the only authority: a normal rerun takes the normal path, and a new receipt cannot bring the migration back.
+    legacy(path.join(h.host, "opt"));
+    const again = await h.install();
+    assert.equal(again.code, 0, again.stderr);
+    assert.deepEqual(h.receipt(), record);
+  } finally {
+    await h.srv.close();
+  }
+});

@@ -72,8 +72,15 @@ try { [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE', $true).Dis
 $LegacyReceipt = Join-Path $StateDir 'install-receipt.json'
 $Bootstrap = Join-Path $StateDir 'bootstrap.env'
 # LocalService can rewrite anything in the state directory, so an old receipt there is never imported as authority.
+# The one exception is the migration of a pre-owner install by the privileged update (REACH_STAGED, set only by the SYSTEM update wrapper, including
+# the one an older release installed): its coordinates come from that task, every ownership claim is false, and the receipt is only checked for consistency.
+$Migrating = $false
 if (-not (Test-Path -LiteralPath $Owner -PathType Leaf) -and (Test-Path -LiteralPath $LegacyReceipt -PathType Leaf)) {
-  Fail "$LegacyReceipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, `"Older installations`") and install again"
+  if (-not $Staged) { Fail "$LegacyReceipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, `"Older installations`") or update it from the Admin UI (Update Client), then install again" }
+  if ((Get-Item -LiteralPath $LegacyReceipt -Force).LinkType) { Fail "$LegacyReceipt is a link: nothing was changed" }
+  try { $LegacyInstall = (Get-Content -LiteralPath $LegacyReceipt -Raw | ConvertFrom-Json).install_dir } catch { Fail "$LegacyReceipt is not valid: nothing was changed" }
+  if ($null -ne $LegacyInstall -and "$LegacyInstall".TrimEnd('\') -ne $InstallDir.TrimEnd('\')) { Fail "$LegacyReceipt does not describe the install in ${InstallDir}: nothing was changed" }
+  $Migrating = $true
 }
 if (Test-Path -LiteralPath $Owner -PathType Leaf) {
   $Prior = Read-InstallOwner $Owner $StateDir
@@ -84,6 +91,16 @@ if (Test-Path -LiteralPath $Owner -PathType Leaf) {
   $OwnState = [bool]$Prior.owned.state_dir
   $OwnRoot = [bool]$Prior.owned.root
   $OwnRootAcl = $Prior.owned.root_acl -eq $true
+} elseif ($Migrating) {
+  # The root stays what the bootstrap already says (configuration only): access is proved below and never widened for a migration.
+  if (-not $RootGiven) {
+    $RootsMatch = [Text.RegularExpressions.Regex]::Match([IO.File]::ReadAllText($Bootstrap), '(?m)^REACH_ROOTS=(.+?)\r?$')
+    try { $Root = Format-Root ([string](@($RootsMatch.Groups[1].Value | ConvertFrom-Json)[0])) } catch { Fail 'the bootstrap of the install being migrated has no root: nothing was changed' }
+    if (-not $RootsMatch.Success -or $Root -notmatch '^[A-Za-z]:\\[A-Za-z0-9._ \\-]*$' -or $Root -match '(^|\\)\.\.?(\\|$)') { Fail 'the bootstrap of the install being migrated has no valid root: nothing was changed' }
+  }
+  $OwnState = $false
+  $OwnRoot = $false
+  $OwnRootAcl = $false
 } else {
   $OwnState = -not (Test-Path -LiteralPath $StateDir)
   $OwnRoot = -not (Test-Path -LiteralPath $Root)
@@ -194,6 +211,7 @@ try {
     $Acl = $RootItem.GetAccessControl('Access')
     $Access = Get-LocalServiceAccess $Acl
     if (-not $Access.Sufficient) {
+      if ($Migrating) { Fail "LocalService cannot already use ${Root}: a migration never changes access. Give LocalService Modify on it, then update again" }
       if ($Access.ExplicitRule) { Fail "LocalService already has a weaker explicit rule on ${Root}: it is not widened. Give it Modify or remove it, then run again" }
       $AddedRootAcl = $true
       $OwnRootAcl = $true
@@ -253,6 +271,8 @@ try {
   try { $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
   Move-Item -LiteralPath $OwnerTmp -Destination $Owner -Force
   $Committed = $true
+  # A migrated install now has its owner record: the old receipt is retired so it can never be read again.
+  if ($Migrating) { Remove-Item -LiteralPath $LegacyReceipt -Force }
   Write-Output "To remove it later (elevated): powershell -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\deploy\uninstall-windows.ps1`" -StateDir `"$StateDir`""
   Write-Output "REACH Client installed. It registers with $Origin as Pending; an administrator must Enable it in the Admin UI."
 } finally {

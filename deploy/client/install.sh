@@ -147,9 +147,13 @@ if (r.service_user !== null && !(typeof r.service_user === "string" && /^[a-z_][
 for (const k of ["state_dir", "root", "service_user"]) if (typeof r.owned[k] !== "boolean") process.exit(2);
 process.stdout.write([r.root, r.owned.state_dir ? 1 : 0, r.owned.root ? 1 : 0, r.owned.service_user ? 1 : 0, r.install_dir, r.unit_dir, r.state_dir, r.service_user ?? ""].join("\n") + "\n");
 '
-# The runtime account can rewrite anything in the state directory, so an old receipt there is never imported as authority.
+# The runtime account can rewrite anything in the state directory, so an old receipt there is never imported as authority. The one exception is
+# the migration of a pre-owner install by the privileged update (--staged, passed only by the root update wrapper, including the one an older
+# release installed): its coordinates come from the root-owned update unit, every ownership claim is false, and the receipt is only checked for consistency.
+migrating=0
 if [ ! -f "$owner" ] && [ -f "$legacy_receipt" ]; then
-  die "$legacy_receipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, \"Older installations\") and install again"
+  [ -n "$staged" ] && [ "$system" = 1 ] || die "$legacy_receipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, \"Older installations\") or update it from the Admin UI (Update Client), then install again"
+  migrating=1
 fi
 own_state=0 own_root=0 own_user=0 prior_user=""
 if [ -f "$owner" ]; then
@@ -168,6 +172,14 @@ if [ -f "$owner" ]; then
   if [ "${unit_dir%/}" != "$prior_unit_dir" ]; then die "this machine is already installed with units in $prior_unit_dir: uninstall first to change --unit-dir"; fi
   if [ -n "$root_given" ] && [ "$root" != "$prior_root" ]; then die "this machine is already installed with root $prior_root: uninstall first to change it"; fi
   root="$prior_root"
+elif [ "$migrating" = 1 ]; then
+  # The receipt names the install it came from; one that disagrees with the root-owned coordinates is not this install.
+  "$node_bin" -e 'try { const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); process.exit(r && typeof r === "object" && (r.install_dir === undefined || String(r.install_dir).replace(/\/$/, "") === process.argv[2]) ? 0 : 2); } catch { process.exit(2); }' "$legacy_receipt" "${install_dir%/}" || die "$legacy_receipt does not describe the install in ${install_dir%/}: nothing was changed"
+  # The root stays what the bootstrap already says (configuration only, never a reason to change access); it is proved below like any root.
+  if [ -z "$root_given" ]; then
+    root="$("$node_bin" -e 'const m = /^REACH_ROOTS=(.*)$/m.exec(require("node:fs").readFileSync(process.argv[1], "utf8")); try { const r = JSON.parse(m[1])[0]; if (typeof r === "string") process.stdout.write(r); else process.exit(2); } catch { process.exit(2); }' "$state_dir/bootstrap.env")" || die "the bootstrap of the install being migrated has no root: nothing was changed"
+    [ "$root" = / ] || { abs_path --root "$root"; root="${root%/}"; }
+  fi
 else
   [ -d "$state_dir" ] || own_state=1
   [ -d "$root" ] || own_root=1
@@ -361,5 +373,7 @@ fs.renameSync(file + ".tmp", file);
 '
 if [ "$system" = 1 ]; then owner_user="$run_user"; else owner_user=""; fi
 "$node_bin" -e "$WRITE_OWNER" "$owner" "$install_dir" "$state_dir" "$bootstrap" "$root" "$unit_dir" "$owner_user" "$own_state" "$own_root" "$own_user"
+# A migrated install now has its owner record: the old receipt is retired so it can never be read again.
+if [ "$migrating" = 1 ]; then rm -f "$legacy_receipt"; fi
 echo "To remove it later: sudo sh \"$install_dir/deploy/uninstall-linux.sh\" --state-dir \"$state_dir\" --control-dir \"$control_dir\""
 echo "REACH Client installed. It registers with $origin as Pending; an administrator must Enable it in the Admin UI."
