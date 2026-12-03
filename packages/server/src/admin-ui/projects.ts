@@ -32,8 +32,9 @@ const policyOf = (p, name, root, { capabilities, restricted, rules }) => {
     ...(denies.length ? { deny_globs: denies } : {}),
     ...(allows.length ? { allow_globs: allows } : {}) };
 };
-const newPolicy = () => ({ project_id: "", physical_root: "", capabilities: { read: true, write: false, execute: false } });
-const CAPABILITIES = [["read", "Read"], ["write", "Write"], ["execute", "Execute"]];
+const newPolicy = () => ({ project_id: "", physical_root: "", capabilities: { read: true, write: false, execute: false, privileged_execute: false } });
+// Privileged Execute (root/SYSTEM through the broker) is its own grant, never implied by Execute.
+const CAPABILITIES = [["read", "Read"], ["write", "Write"], ["execute", "Execute"], ["privileged_execute", "Privileged"]];
 const grantedOf = (p) => CAPABILITIES.filter(([name]) => p.capabilities[name]).map(([name, label]) => (name === "write" && p.writable_globs ? "Write (listed paths)" : label));
 // A UX warning only: the POSIX root or a Windows drive root. The Server stays the authority on whether a root is valid.
 const isBroadRoot = (root) => /^(\\/+|[A-Za-z]:[\\\\/]*)$/.test(String(root).trim());
@@ -183,7 +184,7 @@ async function renderProjects(view) {
     const rootInput = UI.input({ kind: "path", value: p.physical_root, placeholder: "/absolute/path/on/the/client", onInput: (v) => { p.physical_root = v.trim(); change(); } });
     rootInput.dataset.root = "1";
     const root = UI.el("div", { className: "pj-root" }, UI.icon("folder"), rootInput);
-    const policy = UI.el("div", { className: "pj-actions" }, ...CAPABILITIES.map(([name, label]) => UI.pillToggle(label, p.capabilities[name], (on) => toggleCapability(p, name, on),
+    const policy = UI.el("div", { className: "pj-actions" }, ...CAPABILITIES.map(([name, label]) => UI.pillToggle(label, p.capabilities[name] === true, (on) => toggleCapability(p, name, on),
       label + (name === "write" && p.writable_globs ? " (listed paths)" : "") + ": " + p.project_id)));
     return {
       tone: status === "pending" ? "warn" : undefined,

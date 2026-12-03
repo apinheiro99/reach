@@ -96,7 +96,7 @@ async function start() {
 test("API: allow_globs round-trips through the config endpoint, and the Clients list carries machine_uuid and client_build", async () => {
   const rt = await start();
   const key = newIdentity();
-  const project = { project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: false, execute: false }, allow_globs: [".env"], deny_globs: ["*.key"] };
+  const project = { project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: false, execute: false, privileged_execute: false }, allow_globs: [".env"], deny_globs: ["*.key"] };
   assert.equal((await rt.put({ mcp_bearer: "mcp-bearer-" + "Vt29Qw71", clients: [{ client_id: "laptop", display_name: "Work laptop", enabled: false, projects: [project] }] })).status, 200);
   const view = await rt.get("/admin/api/config");
   assert.deepEqual(view.clients[0].projects[0], project, "the view returns allow_globs");

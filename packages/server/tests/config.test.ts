@@ -59,7 +59,7 @@ test("capabilities: legacy mode normalizes once, keeps every restriction, never 
   const rules = { writable_globs: ["docs/**"], deny_globs: ["*.key"], allow_globs: [".env"], limits: { maxReadLines: 10 } };
   const base = { project_id: "web", physical_root: "/srv/web" };
   for (const [mode, write] of [["read_only", false], ["read_write", true]] as const) {
-    const canonical = { ...base, ...rules, capabilities: { read: true, write, execute: false } };
+    const canonical = { ...base, ...rules, capabilities: { read: true, write, execute: false, privileged_execute: false } };
     assert.deepEqual(ProjectPolicyInput.parse({ ...base, ...rules, mode }), canonical);
     assert.deepEqual(ProjectPolicyInput.parse(canonical), canonical, "idempotent");
   }
@@ -160,7 +160,7 @@ test("effective policies are shared-valid, carry only operational fields, and ex
   store.loadInitial();
   const policies = store.effectivePoliciesFor("laptop")!;
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies }).success, true);
-  assert.deepEqual(policies[0], { project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: false }, writable_globs: ["docs/**"], deny_globs: ["*.key"], limits: { maxReadLines: 100 } });
+  assert.deepEqual(policies[0], { project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: false, privileged_execute: false }, writable_globs: ["docs/**"], deny_globs: ["*.key"], limits: { maxReadLines: 100 } });
   const text = JSON.stringify(policies);
   assert.ok(!text.includes("public_key") && !text.includes("display_name") && !text.includes("Work laptop"));
   assert.equal(store.effectivePoliciesFor("off"), null, "disabled");

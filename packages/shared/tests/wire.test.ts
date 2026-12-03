@@ -409,3 +409,26 @@ test("exec_run: one bounded command, a relative cwd and a bounded timeout; the r
   assert.ok(OperationResult.safeParse(result).success && OperationResult.safeParse({ ...result, exit_code: 1, signal: null }).success);
   for (const bad of [{ ...result, stdout: "x".repeat(WIRE_MAX_TEXT + 1) }, { ...result, command: "ls" }, { ...result, timed_out: undefined }]) assert.equal(OperationResult.safeParse(bad).success, false);
 });
+
+import { capabilitiesOfMode as modeCaps, capabilityDenial as denialOf, EffectiveProjectPolicy as Policy, ProjectPolicyInput as PolicyInput, requiredCapability as needs, RequestEnvelope as Envelope } from "../src/wire/index.ts";
+
+test("privileged_execute is its own grant: false by default and in every legacy mapping, never implied by execute", () => {
+  assert.equal(needs("exec_run_privileged"), "privileged_execute");
+  assert.equal(needs("exec_run"), "execute");
+  const older = Policy.parse({ project_id: "p", physical_root: "/srv/p", capabilities: { read: true, write: true, execute: true } });
+  assert.equal(older.capabilities.privileged_execute, false, "a record written before the grant existed denies it");
+  assert.equal(modeCaps("read_write").privileged_execute, false);
+  assert.equal(PolicyInput.parse({ project_id: "p", physical_root: "/srv/p", mode: "read_write" }).capabilities.privileged_execute, false);
+  assert.equal(denialOf({ read: true, write: true, execute: true }, "exec_run_privileged")?.code, "DENIED");
+  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_run_privileged"), null);
+  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_run")?.code, "DENIED", "and it does not imply execute");
+  const edited = PolicyInput.parse({ project_id: "p", physical_root: "/srv/p", capabilities: { read: true, write: false, execute: false, privileged_execute: true } });
+  assert.equal(edited.capabilities.privileged_execute, true, "an edit keeps it independently");
+});
+
+test("a request envelope carries only the Server-minted authorization shape; the operation itself has no proof field", () => {
+  const op = { op: "exec_run_privileged", command: "id" };
+  assert.equal(Envelope.safeParse({ kind: "request", request_id: "r", project_id: "p", operation: { ...op, signature: "A".repeat(86) } }).success, false);
+  assert.equal(Envelope.safeParse({ kind: "request", request_id: "r", project_id: "p", operation: op, privileged_authorization: { expires_at_ms: 1, signature: "A".repeat(86) } }).success, true);
+  assert.equal(Envelope.safeParse({ kind: "request", request_id: "r", project_id: "p", operation: op, privileged_authorization: { expires_at_ms: 1, signature: "A".repeat(86), command: "x" } }).success, false);
+});

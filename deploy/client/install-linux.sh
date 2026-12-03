@@ -9,6 +9,8 @@ DEFAULT_INSTALL_DIR=/opt/reach-mcp-client
 UNIT_NAME=reach-mcp-client.service
 UPDATE_PATH=reach-mcp-client-update.path
 UPDATE_SERVICE=reach-mcp-client-update.service
+PRIVILEGED_PATH=reach-mcp-client-privileged.path
+PRIVILEGED_SERVICE=reach-mcp-client-privileged.service
 DEFAULT_CONTROL_DIR=/etc/reach-mcp-client
 TOP=reach-client
 
@@ -184,12 +186,40 @@ chmod 0644 "$unit_dir/$UPDATE_PATH.tmp" "$unit_dir/$UPDATE_SERVICE.tmp"
 mv "$unit_dir/$UPDATE_PATH.tmp" "$unit_dir/$UPDATE_PATH"
 mv "$unit_dir/$UPDATE_SERVICE.tmp" "$unit_dir/$UPDATE_SERVICE"
 
+# Privileged execution (ADR-0006): the one root broker. A separate fixed-purpose pair, never the update script: the path unit fires when the
+# Client creates the marker, the one-shot service runs the broker shipped in this install. The request in the state directory is transport only;
+# the broker runs it only under a valid Server trust signature checked against the root-only control file, once (replay ledger next to it).
+{
+  echo "# Fires when the REACH Client hands a Server-signed privileged command to the broker (it only creates the marker)."
+  echo "[Unit]"
+  echo "Description=REACH MCP Client privileged request"
+  echo
+  echo "[Path]"
+  echo "PathExists=$state_dir/privileged/run"
+  echo "Unit=$PRIVILEGED_SERVICE"
+  echo
+  echo "[Install]"
+  echo "WantedBy=multi-user.target"
+} >"$unit_dir/$PRIVILEGED_PATH.tmp"
+{
+  echo "# Runs one Server-signed privileged command as root through the REACH broker; started only by $PRIVILEGED_PATH."
+  echo "[Unit]"
+  echo "Description=REACH MCP Client privileged broker"
+  echo
+  echo "[Service]"
+  echo "Type=oneshot"
+  echo "ExecStart=\"$node_bin\" \"$install_dir/$TOP.mjs\" --privileged-broker --control-dir \"${control_dir%/}\" --state-dir \"$state_dir\""
+} >"$unit_dir/$PRIVILEGED_SERVICE.tmp"
+chmod 0644 "$unit_dir/$PRIVILEGED_PATH.tmp" "$unit_dir/$PRIVILEGED_SERVICE.tmp"
+mv "$unit_dir/$PRIVILEGED_PATH.tmp" "$unit_dir/$PRIVILEGED_PATH"
+mv "$unit_dir/$PRIVILEGED_SERVICE.tmp" "$unit_dir/$PRIVILEGED_SERVICE"
+
 # A running Client keeps its old files in memory, so a rerun (an update) restarts it onto the new install; a first install simply starts it.
 # The update wrapper sets REACH_NO_START=1: it commits the terminal apply result first and only then restarts the Client, so the new process can never connect before its receipt exists.
 if [ "$enable" = 1 ]; then
   systemctl daemon-reload
-  systemctl enable "$UNIT_NAME" "$UPDATE_PATH"
+  systemctl enable "$UNIT_NAME" "$UPDATE_PATH" "$PRIVILEGED_PATH"
   [ "${REACH_NO_START:-}" = 1 ] || systemctl restart "$UNIT_NAME"
-  systemctl start "$UPDATE_PATH"
+  systemctl start "$UPDATE_PATH" "$PRIVILEGED_PATH"
 fi
 echo "installed $install_dir, unit $unit"

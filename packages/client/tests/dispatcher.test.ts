@@ -508,3 +508,57 @@ test("one Client, several Effective Project Configurations: both are active at o
   assert.match(String(await who("web")), /web/, "the previous valid snapshot stays active and working");
   assert.equal(fail(await d.handle(req("third", { op: "fs_list" }))), "NOT_FOUND");
 });
+
+// ---- privileged execution (ADR-0006) ----------------------------------------------------------------------------
+
+const AUTH = { expires_at_ms: 1_900_000_000_000, signature: "A".repeat(86) };
+const privileged = (extra: object = {}): Operation => ({ op: "exec_run_privileged", command: "id -u", timeout_ms: 5_000, ...extra });
+const grants = (execute: boolean, privileged_execute: boolean) => ({ read: true, write: false, execute, privileged_execute });
+
+test("exec_run_privileged: Execute alone never elevates, and ordinary exec_run never reaches the broker", async () => {
+  const root = dir("priv-execute-only");
+  const handed: unknown[] = [];
+  const d = new ClientDispatcher({ os: "linux", runCommand: async () => ({ exit_code: 0, signal: null, timed_out: false, stdout: "1000\n", stderr: "", stdout_truncated: false, stderr_truncated: false }), privileged: { executor: async (r) => (handed.push(r), Promise.reject(new Error("unreachable"))), clientId: "c", machineUuid: "m" } });
+  d.applyPolicy(snapshot({ ...pol("p", root), capabilities: grants(true, false) }));
+  assert.equal(fail(await d.handle({ ...req("p", privileged()), privileged_authorization: AUTH })), "DENIED");
+  assert.equal(fail(await d.handle(req("p", exec()))), "OK");
+  assert.equal(handed.length, 0, "nothing was handed to the broker");
+});
+
+test("exec_run_privileged: the Server-signed tuple goes to the broker unchanged; without authorization nothing is handed over", async () => {
+  const root = dir("priv-handoff");
+  mkdirSync(path.join(root, "sub"), { recursive: true });
+  const handed: Record<string, unknown>[] = [];
+  const outcome = { exit_code: 0, signal: null, timed_out: false, stdout: "0\n", stderr: "", stdout_truncated: false, stderr_truncated: false };
+  const d = new ClientDispatcher({ os: "linux", privileged: { executor: async (r) => (handed.push(r), outcome), clientId: "client-a", machineUuid: "machine-a" } });
+  d.applyPolicy(snapshot({ ...pol("p", root), capabilities: grants(false, true) }));
+  assert.equal(fail(await d.handle(req("p", privileged()))), "DENIED", "no authorization, no hand-off");
+  const response = await d.handle({ ...req("p", privileged({ cwd: "sub" })), privileged_authorization: AUTH });
+  assert.deepEqual(response, { kind: "response", request_id: "r1", ok: true, result: { op: "exec_run_privileged", ...outcome } });
+  assert.equal(handed.length, 1);
+  assert.deepEqual({ ...handed[0], output_bytes: undefined }, { schema_version: 1, request_id: "r1", client_id: "client-a", machine_uuid: "machine-a", project_id: "p", physical_root: root, command: "id -u", cwd: "sub", timeout_ms: 5_000, output_bytes: undefined, ...AUTH });
+});
+
+test("exec_run_privileged: one privileged command per Client at a time; a second is BUSY, never queued", async () => {
+  const a = dir("priv-busy-a");
+  const b = dir("priv-busy-b");
+  const gate = deferred();
+  const outcome = { exit_code: 0, signal: null, timed_out: false, stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: false };
+  const d = new ClientDispatcher({ os: "linux", privileged: { executor: async () => (await gate.promise, outcome), clientId: "c", machineUuid: "m" } });
+  d.applyPolicy(snapshot({ ...pol("a", a), capabilities: grants(false, true) }, { ...pol("b", b), capabilities: grants(false, true) }));
+  const first = d.handle({ ...req("a", privileged()), privileged_authorization: AUTH });
+  await tick();
+  assert.equal(fail(await d.handle({ ...req("b", privileged(), "r2"), privileged_authorization: AUTH })), "BUSY");
+  gate.resolve();
+  assert.equal(fail(await first), "OK");
+  assert.equal(fail(await d.handle({ ...req("b", privileged(), "r3"), privileged_authorization: AUTH })), "OK", "the slot is free again");
+});
+
+test("exec_run_privileged: a Client without a Machine UUID or broker refuses", async () => {
+  const root = dir("priv-unavailable");
+  for (const options of [{ os: "linux" as const }, { os: "linux" as const, privileged: { executor: async () => Promise.reject(new Error("x")), clientId: "c", machineUuid: undefined } }]) {
+    const d = new ClientDispatcher(options);
+    d.applyPolicy(snapshot({ ...pol("p", root), capabilities: grants(false, true) }));
+    assert.equal(fail(await d.handle({ ...req("p", privileged()), privileged_authorization: AUTH })), "DENIED");
+  }
+});

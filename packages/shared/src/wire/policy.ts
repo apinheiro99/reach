@@ -35,9 +35,12 @@ export const EffectiveLimits = z.strictObject({
   trashRetentionDays: limit,
 }).partial();
 
-/** What a project grants (ADR-0006). All three are always explicit: nothing is defaulted into a grant. */
-export const ProjectCapabilities = z.strictObject({ read: z.boolean(), write: z.boolean(), execute: z.boolean() });
-export type ProjectCapabilities = z.infer<typeof ProjectCapabilities>;
+/**
+ * What a project grants (ADR-0006). Read, Write and Execute are always explicit. Privileged Execute (a command as root/SYSTEM through the
+ * installer-owned broker) is independent of Execute and absent means false, so every record written before it existed denies it.
+ */
+export const ProjectCapabilities = z.strictObject({ read: z.boolean(), write: z.boolean(), execute: z.boolean(), privileged_execute: z.boolean().default(false) });
+export type ProjectCapabilities = z.output<typeof ProjectCapabilities>;
 
 export const EffectiveProjectPolicy = z.strictObject({
   project_id: ProjectId,
@@ -53,8 +56,8 @@ export type EffectiveProjectPolicy = z.infer<typeof EffectiveProjectPolicy>;
 
 const LegacyMode = z.enum(["read_only", "read_write"]);
 
-/** The one mapping of a legacy mode. It never grants Execute. */
-export const capabilitiesOfMode = (mode: z.infer<typeof LegacyMode>): ProjectCapabilities => ({ read: true, write: mode === "read_write", execute: false });
+/** The one mapping of a legacy mode. It never grants Execute or Privileged Execute. */
+export const capabilitiesOfMode = (mode: z.infer<typeof LegacyMode>): ProjectCapabilities => ({ read: true, write: mode === "read_write", execute: false, privileged_execute: false });
 
 /** A record carrying only a valid legacy mode becomes canonical; anything else, both forms included, is left for the strict schema to refuse. */
 function normalizeLegacyPolicy(input: unknown): unknown {

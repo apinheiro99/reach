@@ -124,3 +124,21 @@ test("rotation: a chain from the pin, signed key by key with the next generation
   assert.equal(followTrustRotations(b.publicKey, 1, a.publicKey, [{ ...ab, generation: 1 }]), null, "the same or a lower generation never moves the pin");
   assert.equal(followTrustRotations(a.publicKey, 0, c.publicKey, [ab]), null, "the chain must END at the presented key");
 });
+
+import { signPrivilegedExec, verifyPrivilegedExec } from "../src/identity.ts";
+
+test("a privileged exec authorization covers every claim, is domain separated and verifies only under the Server key", () => {
+  const server = generateIdentityKey();
+  const key = importPrivateKey(server.privateKey);
+  const claims = { request_id: "req-1", client_id: "c", machine_uuid: "3eb1bd43-9947-eb76-2998-e566ccc2e099", project_id: "p", physical_root: "/srv/p", command: "id", cwd: "", timeout_ms: 1_000, expires_at_ms: 1_900_000_000_000 };
+  const signature = signPrivilegedExec(key, claims);
+  assert.equal(verifyPrivilegedExec(server.publicKey, claims, signature), true);
+  for (const [field, value] of Object.entries({ request_id: "req-2", client_id: "d", machine_uuid: "00000000-0000-0000-0000-000000000000", project_id: "q", physical_root: "/", command: "id ", cwd: ".", timeout_ms: 1_001, expires_at_ms: 1_900_000_000_001 })) {
+    assert.equal(verifyPrivilegedExec(server.publicKey, { ...claims, [field]: value }, signature), false, field);
+  }
+  assert.equal(verifyPrivilegedExec(generateIdentityKey().publicKey, claims, signature), false, "another key");
+  // Another Server signature over the same bytes never passes as a privileged authorization.
+  const release = signReleaseEnvelope(key, 1, Buffer.from("id"));
+  assert.equal(verifyPrivilegedExec(server.publicKey, claims, release), false);
+  assert.equal(verifyPrivilegedExec(server.publicKey, { ...claims, timeout_ms: 0 }, signature), false, "invalid counters fail closed without throwing");
+});

@@ -8,7 +8,9 @@ import path from "node:path";
 import { FilesystemReader, FilesystemWriter, FsError, readPdf, type PdfReadResult } from "@reach-mcp/shared/filesystem";
 import {
   capabilityDenial,
+  type CommandOperation,
   EffectiveProjectPolicy,
+  isCommand,
   failureResponse,
   isMutation,
   MUTATION_INDETERMINATE_ERROR,
@@ -20,12 +22,14 @@ import {
   type Operation,
   type OperationResult,
   type PolicySync,
+  type PrivilegedAuthorization,
   type RequestEnvelope,
   WireFault,
 } from "@reach-mcp/shared/wire";
 import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
 import { CleanupPending, runCommand, type CommandRunner } from "./command-runner.ts";
 import { GitInspector } from "./git-inspector.ts";
+import type { PrivilegedExecutor } from "./privileged-executor.ts";
 import { acceptEffectivePolicy } from "./project-root.ts";
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 
@@ -48,9 +52,10 @@ export type DispatcherOptions = {
   /** The operating system commands would run on. */
   os?: NodeJS.Platform;
   runCommand?: CommandRunner;
+  /** The hand-off to the installer-owned broker and this Client's identity for it; without them privileged execution is refused. */
+  privileged?: { executor: PrivilegedExecutor; clientId: string; machineUuid: string | undefined };
 };
 
-type CommandOperation = Extract<Operation, { op: "exec_run" }>;
 type ProjectOperation = Exclude<Operation, CommandOperation>;
 type ExecutionSettings = Pick<ClientRuntime, "exec_default_timeout_ms" | "exec_output_bytes">;
 
@@ -93,6 +98,9 @@ export class ClientDispatcher {
   #lingering = new Map<string, () => boolean>();
   /** The latest the Server pushed; the canonical defaults until then. */
   #execution: ExecutionSettings = RUNTIME_DEFAULTS;
+  readonly #privileged: DispatcherOptions["privileged"];
+  /** One privileged command per Client at a time: the broker has one request slot. */
+  #privilegedBusy = false;
 
   constructor(options: DispatcherOptions = {}) {
     this.#timeoutMs = options.mutationTimeoutMs ?? DEFAULT_MUTATION_TIMEOUT_MS;
@@ -101,6 +109,7 @@ export class ClientDispatcher {
     this.#createRuntime = options.createRuntime ?? buildRuntime;
     this.#os = options.os ?? process.platform;
     this.#runCommand = options.runCommand ?? runCommand;
+    this.#privileged = options.privileged;
   }
 
   /** Project ids of the active snapshot. */
@@ -134,8 +143,9 @@ export class ClientDispatcher {
     if (!project) return failureResponse(id, { code: "NOT_FOUND", message: "unknown project" });
     const op = request.operation;
     try {
-      if (op.op !== "exec_run" && isMutation(op.op)) return await this.#mutate(id, request.project_id, op);
+      if (!isCommand(op.op) && isMutation(op.op)) return await this.#mutate(id, request.project_id, op as ProjectOperation);
       authorize(project.policy, op);
+      if (op.op === "exec_run_privileged") return this.#respond(id, await this.#command(request.project_id, project.runtime, op, () => this.#elevated(request, project.policy, op, request.privileged_authorization)));
       return this.#respond(id, op.op === "exec_run" ? await this.#command(request.project_id, project.runtime, op) : await this.#execute(project.runtime, op));
     } catch (err) {
       return failureResponse(id, toWireError(err));
@@ -182,8 +192,39 @@ export class ClientDispatcher {
     return this.#execute(project.runtime, op);
   }
 
-  /** One command per project at a time, under the policy and settings active as it starts. */
-  async #command(projectId: string, runtime: ProjectRuntime, op: CommandOperation): Promise<OperationResult> {
+  /**
+   * A privileged command: the Server-signed request goes to the broker, which verifies it and runs it as root/SYSTEM. This process adds no
+   * authority; it only refuses early what the broker would refuse anyway. One at a time per Client: a second is BUSY, never queued.
+   */
+  async #elevated(request: RequestEnvelope, policy: EffectiveProjectPolicy, op: CommandOperation, authorization: PrivilegedAuthorization | undefined): Promise<OperationResult> {
+    const privileged = this.#privileged;
+    if (!privileged || !privileged.machineUuid) throw new FsError("DENIED", "privileged execution is not available on this Client");
+    if (!authorization || op.timeout_ms === undefined) throw new FsError("DENIED", "the privileged request carries no Server authorization");
+    if (this.#privilegedBusy) throw new WireFault("BUSY", "a privileged command is already running on this Client");
+    this.#privilegedBusy = true;
+    try {
+      const outcome = await privileged.executor({
+        schema_version: 1,
+        request_id: request.request_id,
+        client_id: privileged.clientId,
+        machine_uuid: privileged.machineUuid,
+        project_id: policy.project_id,
+        physical_root: policy.physical_root,
+        command: op.command,
+        cwd: op.cwd ?? "",
+        timeout_ms: op.timeout_ms,
+        output_bytes: this.#execution.exec_output_bytes,
+        expires_at_ms: authorization.expires_at_ms,
+        signature: authorization.signature,
+      });
+      return { op: "exec_run_privileged", ...outcome };
+    } finally {
+      this.#privilegedBusy = false;
+    }
+  }
+
+  /** One command per project at a time, under the policy and settings active as it starts; `elevated` hands it to the broker instead of running it here. */
+  async #command(projectId: string, runtime: ProjectRuntime, op: CommandOperation, elevated?: () => Promise<OperationResult>): Promise<OperationResult> {
     if (this.#os !== "linux" && this.#os !== "win32") throw new WireFault("BAD_REQUEST", "command execution is supported only on Linux and Windows");
     if (this.#running.has(projectId)) throw new WireFault("BUSY", "a command is already running in this project");
     if (this.#lingering.get(projectId)?.()) throw new WireFault("BUSY", "the previous command's processes are still ending in this project");
@@ -193,8 +234,9 @@ export class ClientDispatcher {
     try {
       const { abs, rel } = await runtime.reader.resolve(op.cwd ?? "");
       if (!statSync(abs).isDirectory()) throw new FsError("NOT_DIRECTORY", `not a directory: ${rel || "."}`);
+      if (elevated) return await elevated();
       const outcome = await this.#runCommand({ command: op.command, cwd: abs, timeoutMs: op.timeout_ms ?? exec_default_timeout_ms, outputBytes: exec_output_bytes });
-      return { op: op.op, ...outcome };
+      return { op: "exec_run", ...outcome };
     } catch (error) {
       if (error instanceof CleanupPending) this.#lingering.set(projectId, error.stillRunning);
       throw error;

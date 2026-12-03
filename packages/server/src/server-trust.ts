@@ -5,7 +5,7 @@
 import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import path from "node:path";
-import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signReleaseEnvelope, signServerAuth, signTrustRotation, verifyTrustRotation } from "@reach-mcp/shared/identity";
+import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signPrivilegedExec, signReleaseEnvelope, signServerAuth, signTrustRotation, verifyTrustRotation, type PrivilegedExecClaims } from "@reach-mcp/shared/identity";
 import { TrustRotationStatement, type ServerProof } from "@reach-mcp/shared/wire";
 import { z } from "zod";
 import { sha256Hex } from "./auth.ts";
@@ -115,6 +115,11 @@ export class ServerTrustStore {
       this.#state = next;
     }
     return { release_epoch: this.#state.release_epoch, manifest: manifest.toString("base64url"), signature: signReleaseEnvelope(this.#key(), this.#state.release_epoch, manifest) };
+  }
+
+  /** Signs the authorization of one privileged command; called only after the project's privileged_execute grant was checked. */
+  authorizePrivileged(claims: PrivilegedExecClaims): string {
+    return signPrivilegedExec(this.#key(), claims);
   }
 
   /** Replaces the trust key: the CURRENT key signs a statement for the new one with the next generation; the chain is retained for Clients that were offline. */

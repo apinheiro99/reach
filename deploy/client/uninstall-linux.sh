@@ -95,8 +95,8 @@ root="${root%/}"
 unit="$unit_dir/$unit_name"
 if [ -e "$unit" ]; then
   grep '^ExecStart=' "$unit" | grep -Fq "\"${install_dir%/}/reach-client.mjs\"" || die "$unit does not run the REACH Client from $install_dir: refusing to remove it"
-  if [ "$system" = 1 ]; then systemctl disable --now "$unit_name" reach-mcp-client-update.path >/dev/null 2>&1 || true; fi
-  rm -f "$unit" "$unit_dir/reach-mcp-client-update.path" "$unit_dir/reach-mcp-client-update.service"
+  if [ "$system" = 1 ]; then systemctl disable --now "$unit_name" reach-mcp-client-update.path reach-mcp-client-privileged.path >/dev/null 2>&1 || true; fi
+  rm -f "$unit" "$unit_dir/reach-mcp-client-update.path" "$unit_dir/reach-mcp-client-update.service" "$unit_dir/reach-mcp-client-privileged.path" "$unit_dir/reach-mcp-client-privileged.service"
   if [ "$system" = 1 ]; then systemctl daemon-reload; fi
 fi
 
@@ -112,9 +112,11 @@ kept=""
 if [ "$own_root" = 1 ] && [ -d "$root" ]; then rmdir "$root" 2>/dev/null || kept="$kept $root"; fi
 if [ "$own_user" = 1 ] && [ -n "$service_user" ] && [ "$system" = 1 ] && id "$service_user" >/dev/null 2>&1; then userdel "$service_user" >/dev/null 2>&1 || kept="$kept account:$service_user"; fi
 rm -f "$legacy_receipt"
+# The privileged hand-off directory holds only transient request/result files.
+rm -rf "$state_dir/privileged"
 if [ "$own_state" = 1 ] && [ -d "$state_dir" ]; then rmdir "$state_dir" 2>/dev/null || kept="$kept $state_dir"; fi
 # The privileged half goes last, the owner record after everything it proved: a failure above leaves it for a rerun.
-rm -f "$control_dir/update-control.env" "$owner"
+rm -f "$control_dir/update-control.env" "$control_dir/privileged-ledger.json" "$owner"
 rmdir "$control_dir" 2>/dev/null || true
 echo "REACH Client uninstalled.${kept:+ Left in place (not empty or not removable):$kept}"
 echo "The Server still lists this Client until an administrator removes it there."

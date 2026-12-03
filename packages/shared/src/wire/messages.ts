@@ -5,9 +5,9 @@
 // signed again after the welcome. A current Client first sends only a fresh nonce (auth_begin) and the Server answers with a signed proof over both nonces (server_auth); only a Client that verified it sends its hello, and the welcome or reject carries the proof again (ADR-0005). A pre-change Client skips the first two frames.
 import { z } from "zod";
 import { WireError } from "./errors.ts";
-import { ClientRuntime } from "../runtime-settings.ts";
-import { BuildId, ClientId, MachineUuid, Nonce, ProjectId, PublicKey, RequestId, Sha256Hex, Signature } from "./ids.ts";
-import { Operation, OperationResult } from "./operations.ts";
+import { ClientRuntime, RUNTIME_KNOBS } from "../runtime-settings.ts";
+import { BuildId, ClientId, MachineUuid, Nonce, ProjectId, PublicKey, RequestId, Sha256Hex, Signature, WIRE_MAX_COMMAND } from "./ids.ts";
+import { commandOutcome, Operation, OperationResult } from "./operations.ts";
 import { PolicySync } from "./policy.ts";
 
 /** Server -> Client, first frame of every connection: the fresh challenge the Client must sign. */
@@ -46,7 +46,11 @@ export type ServerReject = z.infer<typeof ServerReject>;
 export const HandshakeReply = z.discriminatedUnion("kind", [ServerChallenge, ServerAuth, ServerWelcome, ServerReject]);
 export type HandshakeReply = z.infer<typeof HandshakeReply>;
 
-export const RequestEnvelope = z.strictObject({ kind: z.literal("request"), request_id: RequestId, project_id: ProjectId, operation: Operation });
+/** The Server's signed authorization a privileged command carries to the broker; minted by the Server, never accepted from a caller. */
+export const PrivilegedAuthorization = z.strictObject({ expires_at_ms: z.int().min(1).max(Number.MAX_SAFE_INTEGER), signature: Signature });
+export type PrivilegedAuthorization = z.infer<typeof PrivilegedAuthorization>;
+
+export const RequestEnvelope = z.strictObject({ kind: z.literal("request"), request_id: RequestId, project_id: ProjectId, operation: Operation, privileged_authorization: PrivilegedAuthorization.optional() });
 export type RequestEnvelope = z.infer<typeof RequestEnvelope>;
 
 /** A response carries the request's own request_id and nothing else for correlation. */
@@ -101,6 +105,47 @@ export type UpdateApplyResult = z.infer<typeof UpdateApplyResult>;
 /** Where both live, relative to the Client state directory; the logical schema is the same on Linux and Windows. */
 export const UPDATE_APPLY_REQUEST_FILE = "update/apply-request.json";
 export const UPDATE_APPLY_RESULT_FILE = "update/apply-result.json";
+
+/**
+ * The privileged broker hand-off (ADR-0006). The Client writes the request with the Server's signed authorization into its state directory and
+ * triggers the installer-owned broker; the broker verifies the signature against the root/SYSTEM-owned pin and writes the result. Both files sit
+ * where the runtime account can write, so they are transport only: the signature over the claims is the one authority.
+ */
+export const PRIVILEGED_DIR = "privileged";
+export const PRIVILEGED_REQUEST_FILE = "privileged/request.json";
+export const PRIVILEGED_RESULT_FILE = "privileged/result.json";
+/** Linux: creating this file is the request the installer's path unit acts on. Windows runs the task by name instead. */
+export const PRIVILEGED_MARKER_FILE = "privileged/run";
+export const PRIVILEGED_WINDOWS_TASK = "REACH Client Privileged";
+/** How long past its command timeout the Client waits for the broker (start, verification, result); the Server waits this much longer too. */
+export const PRIVILEGED_BROKER_OVERHEAD_MS = 20_000;
+/** How long past its command timeout the Server signs an authorization valid: the broker overhead plus clock skew. */
+export const PRIVILEGED_EXPIRY_ALLOWANCE_MS = 60_000;
+/** The furthest future the broker accepts beyond the command timeout, so its replay ledger is bounded even under clock skew. */
+export const PRIVILEGED_MAX_FUTURE_MS = 2 * PRIVILEGED_EXPIRY_ALLOWANCE_MS;
+
+export const PrivilegedExecRequest = z.strictObject({
+  schema_version: z.literal(1),
+  request_id: RequestId,
+  client_id: ClientId,
+  machine_uuid: MachineUuid,
+  project_id: ProjectId,
+  physical_root: z.string().min(1).max(4096),
+  command: z.string().min(1).max(WIRE_MAX_COMMAND),
+  cwd: z.string().max(4096),
+  timeout_ms: z.int().min(1).max(RUNTIME_KNOBS.exec_default_timeout_ms.max),
+  output_bytes: z.int().min(1).max(RUNTIME_KNOBS.exec_output_bytes.max),
+  expires_at_ms: z.int().min(1).max(Number.MAX_SAFE_INTEGER),
+  signature: Signature,
+});
+export type PrivilegedExecRequest = z.infer<typeof PrivilegedExecRequest>;
+
+/** The broker's answer, correlated by request_id; a refusal before any spawn carries an error instead of an outcome. */
+export const PrivilegedExecResult = z.union([
+  z.strictObject({ schema_version: z.literal(1), request_id: RequestId, ...commandOutcome }),
+  z.strictObject({ schema_version: z.literal(1), request_id: RequestId, error: WireError }),
+]);
+export type PrivilegedExecResult = z.infer<typeof PrivilegedExecResult>;
 
 /** Client -> Server: the latest terminal apply result, reported after every authenticated session is established. Reporting the same result again is expected and idempotent. */
 export const LOG_BATCH_MAX_LINES = 50;

@@ -20,7 +20,7 @@ const edit = (rt: Rt, mode: "read_only" | "read_write" = "read_write") => ({
 });
 
 /** The stable diff text of a capabilities value. */
-const caps = (write: boolean) => JSON.stringify({ execute: false, read: true, write });
+const caps = (write: boolean) => JSON.stringify({ execute: false, privileged_execute: false, read: true, write });
 
 function spySync(rt: Rt) {
   const counter = { n: 0 };
@@ -319,7 +319,7 @@ test("legacy proposal: a stored pending mode item is applied as the capabilities
   const item = { item_id: "i1", path: "clients[laptop].projects[api].mode", before: '"read_only"', after: '"read_write"', status: "pending", change: { kind: "project_set", client_id: "laptop", project_id: "api", field: "mode", value: "read_write" } };
   writeFileSync(proposalFile(rt), JSON.stringify({ proposal_id: "old-1", created_at: "2026-11-20T10:00:00.000Z", base: asLegacy(rt.config.editableView()), items: [item] }));
   assert.equal(rt.proposals.approveItem("old-1", "i1").status, "approved");
-  assert.deepEqual(rt.config.editableView().clients[0]?.projects[1]?.capabilities, { read: true, write: true, execute: false });
+  assert.deepEqual(rt.config.editableView().clients[0]?.projects[1]?.capabilities, { read: true, write: true, execute: false, privileged_execute: false });
   await rt.close();
 });
 

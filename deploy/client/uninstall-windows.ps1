@@ -67,6 +67,7 @@ if ($null -ne $Task) {
   Stop-ScheduledTask -TaskName $R.task_name -ErrorAction SilentlyContinue
   Unregister-ScheduledTask -TaskName $R.task_name -Confirm:$false
   Unregister-ScheduledTask -TaskName 'REACH Client Update' -Confirm:$false -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName 'REACH Client Privileged' -Confirm:$false -ErrorAction SilentlyContinue
 }
 
 # Only Node processes started from the recorded install directory are stopped, then the runtime goes: only a directory that holds the REACH launcher.
@@ -96,9 +97,11 @@ if ($R.owned.root_acl -eq $true -and (Test-Path -LiteralPath $Root -PathType Con
 # A drive root is never removed, whatever the owner record says.
 if ([bool]$R.owned.root -and $Root.Length -gt 3) { Remove-IfEmpty $Root }
 Remove-Item -LiteralPath $LegacyReceipt -Force -ErrorAction SilentlyContinue
+# The privileged hand-off directory holds only transient request/result files.
+Remove-Item -LiteralPath (Join-Path $StateDir 'privileged') -Recurse -Force -ErrorAction SilentlyContinue
 if ([bool]$R.owned.state_dir) { Remove-IfEmpty $StateDir }
 # The privileged half goes last, the owner record after everything it proved: a failure above leaves it for a rerun.
-foreach ($name in @('apply-update-windows.ps1', 'update-control.env', 'install-owner.json')) { Remove-Item -LiteralPath (Join-Path $PrivilegedDir $name) -Force -ErrorAction SilentlyContinue }
+foreach ($name in @('apply-update-windows.ps1', 'update-control.env', 'privileged-ledger.json', 'install-owner.json')) { Remove-Item -LiteralPath (Join-Path $PrivilegedDir $name) -Force -ErrorAction SilentlyContinue }
 if ((Test-Path -LiteralPath $PrivilegedDir) -and -not (Get-ChildItem -LiteralPath $PrivilegedDir -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $PrivilegedDir -Force }
 foreach ($parent in @((Split-Path -Parent $InstallDir), (Split-Path -Parent $StateDir))) {
   if ((Split-Path -Leaf $parent) -eq 'REACH' -and (Test-Path -LiteralPath $parent) -and -not (Get-ChildItem -LiteralPath $parent -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $parent -Force }

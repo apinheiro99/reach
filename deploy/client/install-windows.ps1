@@ -115,5 +115,12 @@ Register-ScheduledTask -TaskName 'REACH Client Update' -Action $UpdateAction -Pr
 $Scheduler = New-Object -ComObject Schedule.Service
 $Scheduler.Connect()
 $Scheduler.GetFolder('\').GetTask('REACH Client Update').SetSecurityDescriptor('D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;LS)', 0)
+# Privileged execution (ADR-0006): the one SYSTEM broker, a separate fixed-purpose one-shot task (no trigger) that the Client runs by name after
+# it wrote a Server-signed request. The broker trusts only the Server trust key pinned in the privileged directory and consumes each request once.
+$PrivilegedArguments = "`"$Launcher`" --privileged-broker --control-dir `"$PrivilegedDir`" --state-dir `"$(Split-Path -Parent $Bootstrap)`""
+$PrivilegedAction = New-ScheduledTaskAction -Execute $NodePath -Argument $PrivilegedArguments -WorkingDirectory $InstallDir
+Register-ScheduledTask -TaskName 'REACH Client Privileged' -Action $PrivilegedAction -Principal $UpdatePrincipal -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1) -MultipleInstances IgnoreNew) -Force | Out-Null
+# LocalService may read and run it, never change or delete it.
+$Scheduler.GetFolder('\').GetTask('REACH Client Privileged').SetSecurityDescriptor('D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;LS)', 0)
 if ($Start -and -not $NoStart) { Start-ScheduledTask -TaskName $TaskName }
 Write-Output "installed $InstallDir, scheduled task '$TaskName'"
