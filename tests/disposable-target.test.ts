@@ -80,7 +80,8 @@ test("lifecycle: fresh and isolated, canonical artifact installs with default pa
     // The installed Client reaches the real Server service plane and registers itself.
     const admin = `http://127.0.0.1:${server.adminPort}`;
     const bearer = "disposable-bearer-" + "Hq48Tz21";
-    assert.equal((await fetch(`${admin}/admin/api/config`, { method: "PUT", body: JSON.stringify({ mcp_bearer: bearer, clients: [] }) })).status, 200);
+    const { revision } = (await (await fetch(`${admin}/admin/api/config`)).json()) as Untrusted;
+    assert.equal((await fetch(`${admin}/admin/api/config`, { method: "PUT", body: JSON.stringify({ revision, mcp_bearer: bearer, clients: [] }) })).status, 200);
     const connected = async (): Promise<number> => ((await (await fetch(`http://127.0.0.1:${server.port}/health`, { headers: { Authorization: `Bearer ${bearer}` } })).json()) as Untrusted).clients.connected;
     const waitFor = async (n: number) => {
       for (let i = 0; i < 160 && (await connected()) !== n; i++) await sleep(50);
