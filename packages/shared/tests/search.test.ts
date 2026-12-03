@@ -47,14 +47,35 @@ test("search: text is the default and regex characters are literal", () => {
   assert.equal(reader.search({ patterns: ["answer\\s*=\\s*\\d+"], mode: "regex" }).matches.length, 1, "regex mode is explicit");
 });
 
-test("search: invalid, unsafe and over-limit patterns are refused", () => {
+test("search: invalid, unsupported and over-limit patterns are refused", () => {
   assert.equal(code(() => reader.search({ patterns: ["("], mode: "regex" })), "INVALID_ARGUMENT");
-  assert.equal(code(() => reader.search({ patterns: ["(a+)+$"], mode: "regex" })), "INVALID_ARGUMENT");
-  assert.equal(code(() => reader.search({ patterns: ["(.*)*x"], mode: "regex" })), "INVALID_ARGUMENT");
+  assert.equal(code(() => reader.search({ patterns: ["^(.).*\\1$"], mode: "regex" })), "INVALID_ARGUMENT", "backreference");
+  assert.equal(code(() => reader.search({ patterns: ["(?=a)b"], mode: "regex" })), "INVALID_ARGUMENT", "lookahead");
+  assert.equal(code(() => reader.search({ patterns: ["(?<!a)b"], mode: "regex" })), "INVALID_ARGUMENT", "lookbehind");
   assert.equal(code(() => reader.search({ patterns: [] })), "INVALID_ARGUMENT");
   assert.equal(code(() => reader.search({ patterns: [""] })), "INVALID_ARGUMENT");
   assert.equal(code(() => reader.search({ patterns: Array.from({ length: 11 }, (_, i) => `p${i}`) })), "INVALID_ARGUMENT");
   assert.equal(code(() => reader.search({ patterns: ["x".repeat(201)] })), "INVALID_ARGUMENT");
+});
+
+test("search: catastrophic-backtracking shapes run in linear time (Issue #283)", () => {
+  const dir = path.join(root, "redos");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "near-miss.txt"), "a".repeat(400) + "b\n");
+  for (const p of ["^(a|aa)+$", "(a+)+$", "(.*)*x"]) {
+    const started = performance.now();
+    const out = reader.search({ patterns: [p], mode: "regex", path: "redos" });
+    assert.equal(out.filesScanned, 1, "the near-miss line is really scanned");
+    assert.equal(out.matches.length, 0, p);
+    assert.ok(performance.now() - started < 2000, `${p} must not backtrack`);
+  }
+});
+
+test("search: useful regex features and case sensitivity still work", () => {
+  const one = (p: string, caseSensitive?: boolean) => reader.search({ patterns: [p], mode: "regex", caseSensitive }).matches.length > 0;
+  assert.ok(one("^export\\s+(const|function)\\b"), "anchor, class, alternation, group");
+  assert.ok(one("ANSWER\\s*=\\s*[0-9]{1,3}"), "case-insensitive by default, bounded repetition");
+  assert.equal(one("ANSWER", true), false, "caseSensitive=true");
 });
 
 test("search: results are bounded, shared between patterns, and truncation is reported", () => {

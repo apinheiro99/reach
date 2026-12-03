@@ -1,7 +1,6 @@
 // Bounded, non-OCR PDF text reading. Path authorisation, the byte ceiling and secret redaction are the shared owners'
-// (FilesystemReader.resolve, maxFileBytes, secret-policy); this module only validates the bytes and extracts the
+// (FilesystemReader.readFileAt, maxFileBytes, secret-policy); this module only validates the bytes and extracts the
 // embedded text layer with a pinned pdfjs-dist. Local bytes in, text out: no OCR, rendering, network or subprocess.
-import { readFileSync, statSync } from "node:fs";
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import { FsError } from "./errors.ts";
 import type { FilesystemReader } from "./reader.ts";
@@ -54,13 +53,11 @@ function parseFailure(err: unknown): FsError {
 }
 
 export async function readPdf(reader: FilesystemReader, input: string, options: PdfReadOptions = {}): Promise<PdfReadResult> {
-  const { rel, abs } = reader.resolve(input);
   const limits = reader.fsLimits;
-  if (!rel.toLowerCase().endsWith(".pdf")) throw new FsError("UNSUPPORTED_FORMAT", "only .pdf files can be read as PDF");
-  const stat = statSync(abs);
-  if (!stat.isFile()) throw new FsError("NOT_FILE", `not a file: ${rel}`);
-  if (stat.size > limits.maxFileBytes) throw new FsError("TOO_LARGE", `PDF is ${stat.size} bytes; the limit is ${limits.maxFileBytes}`);
-  const bytes = readFileSync(abs);
+  if (!input.replace(/[\\/]+$/, "").toLowerCase().endsWith(".pdf")) throw new FsError("UNSUPPORTED_FORMAT", "only .pdf files can be read as PDF");
+  const { rel, data: bytes } = reader.readFileAt(input, (_, size) => {
+    if (size > limits.maxFileBytes) throw new FsError("TOO_LARGE", `PDF is ${size} bytes; the limit is ${limits.maxFileBytes}`);
+  });
   if (!bytes.subarray(0, SIGNATURE_WINDOW).includes("%PDF-")) throw new FsError("UNSUPPORTED_FORMAT", "the file does not carry a PDF signature");
 
   const startPage = options.startPage ?? 1;
