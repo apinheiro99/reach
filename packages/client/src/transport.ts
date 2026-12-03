@@ -8,7 +8,7 @@ import { followTrustRotations, newNonce, verifyServerAuth } from "@reach-mcp/sha
 import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
 import WebSocket from "ws";
 import type { RawData } from "ws";
-import { ClientAuthBegin, ClientHello, HandshakeReply, parseWire, PostWelcomeMessage, type ClientPolicyResult, type PolicySync, type RequestEnvelope, type ResponseEnvelope, type ServerProof, type UpdateApplyResult, type WireError } from "@reach-mcp/shared/wire";
+import { ClientAuthBegin, ClientHello, HandshakeReply, PROTOCOL_VERSION, parseWire, PostWelcomeMessage, type ClientPolicyResult, type PolicySync, type RequestEnvelope, type ResponseEnvelope, type ServerProof, type UpdateApplyResult, type WireError } from "@reach-mcp/shared/wire";
 import type { Bootstrap } from "./bootstrap.ts";
 import type { LogOutbox } from "./client-log.ts";
 import { PolicyRefused } from "./dispatcher.ts";
@@ -41,6 +41,8 @@ export type TransportOptions = {
   receipt?: () => UpdateApplyResult | null;
   /** Opaque build identifier of this Client, sent as-is in the hello. */
   build: string;
+  /** The wire protocol version the hello declares; default the shared PROTOCOL_VERSION. Only fixtures that stand in for another peer set it (null: a pre-protocol hello). */
+  protocolVersion?: number | null;
   /** Called once when the Server's admission answer is terminal (see TERMINAL_REJECTS), so the process owner can surface it; never for transient loss. */
   onTerminal?: (error: WireError) => void;
   /** Called when the Server key was pinned for the first time (a Client from before pinning) or moved by a verified rotation, so the process owner can log it. */
@@ -99,6 +101,7 @@ export class ClientTransport {
   #cancelHandshake: (() => void) | null = null;
   readonly #bootstrap: Bootstrap;
   readonly #build: string;
+  readonly #protocolVersion: number | null;
   #backoff: { initialMs: number; maxMs: number; jitter: number };
   #heartbeat: { intervalMs: number; staleMs: number };
   readonly #handshakeTimeoutMs: number;
@@ -122,6 +125,7 @@ export class ClientTransport {
   constructor(bootstrap: Bootstrap, options: TransportOptions) {
     this.#bootstrap = bootstrap;
     this.#build = options.build;
+    this.#protocolVersion = options.protocolVersion === undefined ? PROTOCOL_VERSION : options.protocolVersion;
     this.#backoff = options.backoff ?? DEFAULT_BACKOFF;
     this.#heartbeat = options.heartbeat ?? DEFAULT_HEARTBEAT;
     this.#handler = options.handler;
@@ -276,7 +280,7 @@ export class ClientTransport {
     this.#answered = true;
     const display = suggestClientDisplayName();
     const suggestedName = display ? { display_name: display } : {};
-    const hello = ClientHello.parse({ kind: "hello", client_id: this.#bootstrap.clientId, client_build: this.#build, public_key: this.#bootstrap.publicKey(), signature: this.#bootstrap.sign(nonces.server, nonces.client), client_nonce: nonces.client, ...suggestedName, ...(this.#bootstrap.machineUuid ? { machine_uuid: this.#bootstrap.machineUuid } : {}), ...(this.#updater ? { update_capable: true } : {}) });
+    const hello = ClientHello.parse({ kind: "hello", client_id: this.#bootstrap.clientId, client_build: this.#build, public_key: this.#bootstrap.publicKey(), signature: this.#bootstrap.sign(nonces.server, nonces.client), client_nonce: nonces.client, ...suggestedName, ...(this.#bootstrap.machineUuid ? { machine_uuid: this.#bootstrap.machineUuid } : {}), ...(this.#updater ? { update_capable: true } : {}), ...(this.#protocolVersion !== null ? { protocol_version: this.#protocolVersion } : {}) });
     socket.send(JSON.stringify(hello));
   }
 

@@ -31,7 +31,7 @@ async function start({ sh = true, ps1 = true, active = true, source }: Options =
   if (sh) writeFileSync(path.join(artifacts, "install.sh"), SH);
   if (ps1) writeFileSync(path.join(artifacts, "install.ps1"), PS1);
   const config = new ServerConfigStore(path.join(dir, "config.json"));
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a" });
   const proposals = new ProposalStore({ path: path.join(dir, "proposal.json"), config, connections });
   const events: AuditEvent[] = [];
   const audit: Audit = { record: (e) => void events.push(e) };

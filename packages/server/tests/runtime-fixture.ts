@@ -28,7 +28,7 @@ export async function startRuntime(extra: Partial<ConnectionOptions> = {}) {
   );
   const config = new ServerConfigStore(file);
   config.loadInitial();
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1", isBuildCompatible: () => true, ...extra });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1", ...extra });
   const proposals = new ProposalStore({ path: path.join(path.dirname(file), "proposal.json"), config, connections });
   const server = createHttpServer({ config, connections, proposals, serverBuild: "srv-1", ...(extra.transcripts ? { transcripts: extra.transcripts } : {}) });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));

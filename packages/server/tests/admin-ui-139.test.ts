@@ -83,7 +83,7 @@ test("System: logging level, size, retention and every runtime knob are controls
 async function start() {
   const dir = mkdtempSync(path.join(tmpdir(), "reach-139-"));
   const config = new ServerConfigStore(path.join(dir, "config.json"));
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1" });
   const proposals = new ProposalStore({ path: path.join(dir, "proposal.json"), config, connections });
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "srv-1" }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));

@@ -57,9 +57,12 @@ export function toWireError(err: unknown): WireError {
   return { code: "INTERNAL", message: "internal error" };
 }
 
-/** The explicit build-gate refusal: just the two opaque identifiers, no negotiation data. */
-export function incompatibleBuildError(clientBuild: string, serverBuild: string): WireError {
-  return { code: "INCOMPATIBLE_BUILD", message: "client and server builds are not compatible", details: { client_build: clientBuild, server_build: serverBuild } };
+/**
+ * The compatibility refusal: the two protocol versions that decided it ("missing" for a pre-protocol Client) and the two builds for diagnosis, no
+ * negotiation data. The code stays INCOMPATIBLE_BUILD because pre-protocol Clients parse a strict code list and treat it as terminal.
+ */
+export function incompatibleError(clientProtocol: number | null, serverProtocol: number, clientBuild: string, serverBuild: string): WireError {
+  return { code: "INCOMPATIBLE_BUILD", message: "client and server protocol versions are not compatible", details: { client_protocol: clientProtocol ?? "missing", server_protocol: serverProtocol, client_build: clientBuild, server_build: serverBuild } };
 }
 
 /** What a caller learns when a mutation may or may not have run: never retried. The one canonical text for every component. */

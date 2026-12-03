@@ -1,6 +1,6 @@
-// Frames of the Server-Client conversation. Compatibility is a gate on the two actual build identifiers carried in
-// the handshake; there is no protocol number, no SemVer parsing and no negotiation: the Server either accepts the
-// client build or rejects it with INCOMPATIBLE_BUILD. Identity is an Ed25519 key owned by the Client: the Server opens
+// Frames of the Server-Client conversation. Wire compatibility is one explicit protocol version (PROTOCOL_VERSION), compared
+// for exact equality only, independent of the opaque build identifiers, which stay release/update identity; there are no
+// ranges, no SemVer parsing and no negotiation. Identity is an Ed25519 key owned by the Client: the Server opens
 // every connection with a fresh challenge, the Client answers once with its public key and a signature, and nothing is
 // signed again after the welcome. A current Client first sends only a fresh nonce (auth_begin) and the Server answers with a signed proof over both nonces (server_auth); only a Client that verified it sends its hello, and the welcome or reject carries the proof again (ADR-0005). A pre-change Client skips the first two frames.
 import { z } from "zod";
@@ -32,8 +32,15 @@ export type ClientAuthBegin = z.infer<typeof ClientAuthBegin>;
 export const ServerAuth = z.strictObject({ kind: z.literal("server_auth"), proof: ServerProof });
 export type ServerAuth = z.infer<typeof ServerAuth>;
 
+/**
+ * The one owner of wire compatibility: a Client and a Server are compatible exactly when they speak the same protocol version, whatever
+ * their builds. Bump it only when a frame changes incompatibly; builds with the same version may roll forward and back freely.
+ */
+export const PROTOCOL_VERSION = 1;
+export const ProtocolVersion = z.number().int().min(1).max(1_000_000);
+
 /** Client -> Server, once per connection: identity, public key and the signature of the challenge. A first valid hello from an unknown client_id registers it as Pending; it gets no access until a human enables it. */
-export const ClientHello = z.strictObject({ kind: z.literal("hello"), client_id: ClientId, client_build: BuildId, public_key: PublicKey, signature: Signature, client_nonce: Nonce.optional(), display_name: z.string().min(1).max(100).optional(), machine_uuid: MachineUuid.optional(), update_capable: z.literal(true).optional() });
+export const ClientHello = z.strictObject({ kind: z.literal("hello"), client_id: ClientId, client_build: BuildId, public_key: PublicKey, signature: Signature, client_nonce: Nonce.optional(), display_name: z.string().min(1).max(100).optional(), machine_uuid: MachineUuid.optional(), update_capable: z.literal(true).optional(), protocol_version: ProtocolVersion.optional() });
 export type ClientHello = z.infer<typeof ClientHello>;
 
 export const ServerWelcome = z.strictObject({ kind: z.literal("welcome"), server_build: BuildId, compatible: z.literal(true), runtime: ClientRuntime.optional(), proof: ServerProof.optional() });
