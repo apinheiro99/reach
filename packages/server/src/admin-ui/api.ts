@@ -45,7 +45,7 @@ async function renderApi(view) {
   }
 
   async function load() {
-    const r = await api("GET", "/admin/api/endpoints");
+    const r = await api("GET", ROUTES.endpoints);
     if (!r.ok) { say("error", "The Server did not answer"); return; }
     draw(r.json);
   }

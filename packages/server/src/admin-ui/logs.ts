@@ -72,10 +72,10 @@ async function renderLogs(view) {
     const content = UI.el("pre", { className: "json-view", textContent: "Select a file to read it." });
     const link = UI.el("a", { className: "hint", target: "_blank", rel: "noopener noreferrer" });
     rawHost.replaceChildren(UI.drawer({ icon: "file", title: "Raw Logs", subtitle: "Retained log files exactly as written. Read-only; a file loads only when you select it.", onClose: () => rawHost.replaceChildren(), children: [list, link, content] }));
-    const r = await api("GET", "/admin/api/logs/raw");
+    const r = await api("GET", ROUTES.rawLogs);
     if (!r.ok) { list.replaceChildren(UI.unavailable("The Server did not answer")); return; }
     const select = async (f) => {
-      const url = "/admin/api/logs/raw/" + encodeURIComponent(f.name);
+      const url = rawLogRoute(f.name);
       content.textContent = "Loading…";
       const t = await apiText(url);
       content.textContent = t.ok ? t.text : "The Server could not read this file.";
@@ -86,7 +86,7 @@ async function renderLogs(view) {
   }
 
   async function load() {
-    const r = await api("GET", "/admin/api/logs");
+    const r = await api("GET", ROUTES.logs);
     if (!r.ok) { say("error", "The Server did not answer"); return; }
     ui.events = r.json.events;
     ui.truncated = r.json.truncated;

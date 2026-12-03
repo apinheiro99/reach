@@ -1,5 +1,6 @@
 // Raw Logs: only canonical retained files under the log directory can be listed or read, always as inert text, and the viewer loads on demand.
 import { test } from "node:test";
+import { ROUTES_JS } from "../src/admin-routes.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -89,7 +90,7 @@ test("Raw Logs viewer: nothing loads until it is opened, a file loads only when 
   };
   const api = async (_m: string, p: string) => { calls.push(p); return { ok: true, json: p.endsWith("/raw") ? { files: [{ name: "reach.log", kind: "server", size: 40, modified: "2026-11-20T10:00:00Z" }], max_bytes: 1000 } : { events: [], truncated: false, window: null } }; };
   const apiText = async (p: string) => { calls.push(p); return { ok: true, status: 200, text: HTML }; };
-  const render = new Function("UI", "api", "apiText", "say", "every", `${LOGS_JS}; return renderLogs;`)(UI, api, apiText, () => {}, () => {});
+  const render = new Function("UI", "api", "apiText", "say", "every", `${ROUTES_JS}${LOGS_JS}; return renderLogs;`)(UI, api, apiText, () => {}, () => {});
   await render(node());
   assert.deepEqual(calls, ["/admin/api/logs"], "the raw list is not requested before Raw Logs is opened");
   await clicks.get("Raw Logs")?.();

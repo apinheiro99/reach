@@ -87,7 +87,7 @@ async function renderProjects(view) {
     const clients = ui.data.clients.map((c) => ({ client_id: c.client_id, ...(c.display_name ? { display_name: c.display_name } : {}), enabled: c.enabled,
       projects: c.projects.filter(sendable).map(({ _draft, ...p }) => p) }));
     say("saving", "Saving…");
-    const r = await api("PUT", "/admin/api/config", { revision: ui.data.revision, clients });
+    const r = await api("PUT", ROUTES.config, { revision: ui.data.revision, clients });
     if (r.status === 409) {
       // Another change came in since this snapshot was read: never replay it; show the Server's state instead.
       await load(true);
@@ -109,7 +109,7 @@ async function renderProjects(view) {
   async function setAccess(c, on) {
     if (ui.dirty) { clearTimeout(ui.timer); await save(); }
     say("saving", "Saving…");
-    const r = await api("POST", "/admin/api/clients/" + encodeURIComponent(c.client_id) + (on ? "/enable" : "/disable"));
+    const r = await api("POST", clientRoute(c.client_id, on ? "enable" : "disable"));
     if (r.ok) say("saved", (on ? "Enabled" : "Disabled") + " · " + clock());
     else say("error", "Not done: " + (r.json.problems || ["unexpected error"]).join("; "));
     await load(true);
@@ -228,7 +228,7 @@ async function renderProjects(view) {
   async function load(force) {
     proposals.refresh();
     if (!force && holdsUnsaved()) return;
-    const r = await api("GET", "/admin/api/config");
+    const r = await api("GET", ROUTES.config);
     if (!r.ok) { say("error", "The Server did not answer"); return; }
     // Checked again: a draft or an edit may have started while the request was in flight.
     if (!force && holdsUnsaved()) return;
