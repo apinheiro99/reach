@@ -32,7 +32,7 @@ export class ServerTrustStore {
     this.#state = existsSync(file) ? ServerTrustStore.#read(file) : { signing_key: generateIdentityKey().privateKey, release_epoch: 0, release_digest: null, rotation_generation: 0, rotations: [] };
     if (!existsSync(file)) {
       mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      this.#persist();
+      this.#persist(this.#state);
     }
   }
 
@@ -48,8 +48,9 @@ export class ServerTrustStore {
     }
   }
 
-  #persist(): void {
-    writeFileDurable(this.#file, `${JSON.stringify(this.#state)}\n`);
+  /** Writes a candidate state durably; callers publish it into #state only after this returns. */
+  #persist(state: TrustState): void {
+    writeFileDurable(this.#file, `${JSON.stringify(state)}\n`);
   }
 
   #key = () => importPrivateKey(this.#state.signing_key);
@@ -71,8 +72,9 @@ export class ServerTrustStore {
   envelope(manifest: Buffer): ReleaseEnvelope {
     const digest = sha256Hex(manifest);
     if (digest !== this.#state.release_digest) {
-      this.#state = { ...this.#state, release_epoch: this.#state.release_epoch + 1, release_digest: digest };
-      this.#persist();
+      const next = { ...this.#state, release_epoch: this.#state.release_epoch + 1, release_digest: digest };
+      this.#persist(next);
+      this.#state = next;
     }
     return { release_epoch: this.#state.release_epoch, manifest: manifest.toString("base64url"), signature: signReleaseEnvelope(this.#key(), this.#state.release_epoch, manifest) };
   }
@@ -82,7 +84,8 @@ export class ServerTrustStore {
     const next = generateIdentityKey();
     const generation = this.#state.rotation_generation + 1;
     const statement = signTrustRotation(this.#key(), generation, next.publicKey);
-    this.#state = { ...this.#state, signing_key: next.privateKey, rotation_generation: generation, rotations: [...this.#state.rotations, statement].slice(-MAX_RETAINED_ROTATIONS) };
-    this.#persist();
+    const candidate = { ...this.#state, signing_key: next.privateKey, rotation_generation: generation, rotations: [...this.#state.rotations, statement].slice(-MAX_RETAINED_ROTATIONS) };
+    this.#persist(candidate);
+    this.#state = candidate;
   }
 }

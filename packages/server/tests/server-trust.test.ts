@@ -1,6 +1,7 @@
 // The Server trust key (ADR-0005): one persistent key and epoch owner, the signed handshake proof on welcome and reject, the signed release
 // envelope and the public trust-key route, and the downgrade guard. The private key never appears in anything observable.
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import fs from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -305,4 +306,45 @@ test("runtime: the Server creates its trust key next to its config on first star
   assert.equal(statSync(path.join(base, "private", "server-trust.json")).mode & 0o077, 0);
   assert.equal(await keyOf(), first, "the same key after a restart");
   void [IDLE, sha];
+});
+
+/** Makes every temp-file creation of the durable writer fail once, then restores it. */
+function failNextPersist(): void {
+  const realOpen = fs.openSync;
+  const spy = mock.method(fs, "openSync", (p: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+    if (String(p).endsWith(".tmp")) {
+      spy.mock.restore();
+      throw Object.assign(new Error("EIO persist"), { code: "EIO" });
+    }
+    return realOpen(p, flags, mode);
+  });
+}
+
+test("a failed envelope persist publishes nothing: epoch, digest and file stay old, a later attempt succeeds", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  const first = store.envelope(Buffer.from("manifest-1"));
+  const onDisk = readFileSync(file, "utf8");
+  failNextPersist();
+  assert.throws(() => store.envelope(Buffer.from("manifest-2")), /EIO persist/);
+  assert.equal(readFileSync(file, "utf8"), onDisk);
+  assert.equal(store.envelope(Buffer.from("manifest-1")).release_epoch, first.release_epoch, "the old release is still current in memory");
+  assert.equal(store.envelope(Buffer.from("manifest-2")).release_epoch, first.release_epoch + 1, "the next successful attempt advances once");
+});
+
+test("a failed rotate persist publishes nothing: key, generation and chain stay old", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  const key = store.publicKey();
+  const onDisk = readFileSync(file, "utf8");
+  failNextPersist();
+  assert.throws(() => store.rotate(), /EIO persist/);
+  assert.equal(store.publicKey(), key);
+  assert.equal(readFileSync(file, "utf8"), onDisk);
+  assert.equal(JSON.parse(onDisk).rotation_generation, 0);
+  const envelope = store.envelope(Buffer.from("m"));
+  assert.equal(verifyReleaseEnvelope(key, envelope.release_epoch, Buffer.from("m"), envelope.signature), true, "signing still uses the old key");
+  store.rotate();
+  assert.notEqual(store.publicKey(), key);
+  assert.equal(new ServerTrustStore(file).publicKey(), store.publicKey(), "a successful rotation is what restarts see");
 });
