@@ -264,3 +264,50 @@ test("a pin that cannot be written leaves the active trust state unchanged", () 
   assert.throws(() => b.pinServerKey(SERVER_PIN, 0));
   assert.equal(b.trust().serverKey, null, "memory never runs ahead of the file");
 });
+
+const SERVER = generateIdentityKey().publicKey;
+
+test("Server trust: impossible persisted combinations are refused as one aggregate", () => {
+  const impossible: Record<string, string>[] = [
+    { REACH_RELEASE_DIGEST: DIGEST },
+    { REACH_RELEASE_EPOCH: "3" },
+    { REACH_ROTATION_GENERATION: "2" },
+    { REACH_RELEASE_EPOCH: "3", REACH_RELEASE_DIGEST: DIGEST, REACH_ROTATION_GENERATION: "1" },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_RELEASE_EPOCH: "3" },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_RELEASE_DIGEST: DIGEST },
+  ];
+  for (const over of impossible) assert.match(problems(file(over)), /Server trust/, JSON.stringify(Object.keys(over)));
+});
+
+test("Server trust: every legitimately produced state round-trips through the file", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "reach-trust-"));
+  const states = [
+    {},
+    { REACH_SERVER_TRUST_KEY: SERVER },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_RELEASE_EPOCH: "2", REACH_RELEASE_DIGEST: DIGEST },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_ROTATION_GENERATION: "4" },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_ROTATION_GENERATION: "4", REACH_RELEASE_EPOCH: "2", REACH_RELEASE_DIGEST: DIGEST },
+  ];
+  for (const [i, over] of states.entries()) {
+    const f = path.join(dir, `b${i}.env`);
+    writeFileSync(f, `${file(over)}\n`, { mode: 0o600 });
+    const loaded = loadBootstrap(f).trust();
+    assert.deepEqual(loadBootstrap(f).trust(), loaded);
+    assert.equal(loaded.serverKey, over.REACH_SERVER_TRUST_KEY ?? null);
+  }
+});
+
+test("Server trust: an invalid change is refused before it is written or published", () => {
+  const f = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "b.env");
+  writeFileSync(f, `${file()}\n`, { mode: 0o600 });
+  const b = loadBootstrap(f);
+  const before = readFileSync(f, "utf8");
+  assert.throws(() => b.acceptRelease(2, DIGEST), BootstrapError, "a release without a pinned key");
+  assert.throws(() => b.pinServerKey("not-a-key", 1), BootstrapError, "an invalid key");
+  assert.equal(readFileSync(f, "utf8"), before);
+  assert.deepEqual(b.trust(), { serverKey: null, releaseEpoch: 0, releaseDigest: null, rotationGeneration: 0 });
+  b.pinServerKey(SERVER, 0);
+  assert.throws(() => b.acceptRelease(0, DIGEST), BootstrapError, "epoch 0 with a digest");
+  b.acceptRelease(2, DIGEST);
+  assert.deepEqual(loadBootstrap(f).trust(), { serverKey: SERVER, releaseEpoch: 2, releaseDigest: DIGEST, rotationGeneration: 0 });
+});
