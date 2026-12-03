@@ -19,8 +19,27 @@ $Staged = $env:REACH_STAGED
 # Root of the privileged update half: its script and control (Server origin and trust key), SYSTEM and Administrators only, never under the state directory.
 $PrivilegedDir = Join-Path $env:ProgramData 'REACH\Privileged'
 $Control = Join-Path $PrivilegedDir 'update-control.env'
+# The install owner record: the one authority over what this installation is and owns, beside the update control, never in the state directory.
+$Owner = Join-Path $PrivilegedDir 'install-owner.json'
 
 function Fail([string]$Message) { throw "install.ps1: $Message" }
+
+# The privileged directory and the owner record must be no link and owned by SYSTEM or Administrators, or the record is not the one an
+# installer wrote. Then strict schema and the plain path grammar, bound to the state directory given now.
+function Read-InstallOwner([string]$Path, [string]$ForStateDir) {
+  foreach ($item in @((Get-Item -LiteralPath (Split-Path -Parent $Path) -Force), (Get-Item -LiteralPath $Path -Force))) {
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Fail "$($item.FullName) is a link: refusing to trust it" }
+    $Sid = $item.GetAccessControl('Owner').GetOwner([Security.Principal.SecurityIdentifier]).Value
+    if ($Sid -ne 'S-1-5-18' -and $Sid -ne 'S-1-5-32-544') { Fail "$($item.FullName) is not owned by SYSTEM or Administrators: refusing to trust it" }
+  }
+  try { $R = [IO.File]::ReadAllText($Path) | ConvertFrom-Json } catch { Fail "the install owner record $Path is not valid JSON" }
+  $Plain = { param($Value, $DriveRoot) $P = if ($DriveRoot) { '^[A-Za-z]:\\[A-Za-z0-9._ \\-]*$' } else { '^[A-Za-z]:\\[A-Za-z0-9._ \\-]+$' }; ($Value -is [string]) -and ($Value -match $P) -and ($Value -notmatch '(^|\\)\.\.?(\\|$)|\\\\') }
+  if ($R.schema_version -ne 1 -or $R.platform -ne 'win32' -or $R.task_name -ne 'REACH Client' -or $null -eq $R.owned) { Fail "the install owner record $Path is not a REACH record" }
+  foreach ($key in @('install_dir', 'state_dir', 'bootstrap', 'root')) { if (-not (& $Plain $R.$key ($key -eq 'root'))) { Fail "the install owner record has a bad $key" } }
+  foreach ($key in @('state_dir', 'root', 'root_acl')) { if ($R.owned.$key -isnot [bool]) { Fail "the install owner record has a bad ownership flag $key" } }
+  if ($R.state_dir.TrimEnd('\') -ne $ForStateDir.TrimEnd('\') -or $R.bootstrap -ne (Join-Path $ForStateDir.TrimEnd('\') 'bootstrap.env')) { Fail "the install owner record $Path belongs to another state directory" }
+  return $R
+}
 
 # A plain http:// authority: host name, IPv4 or bracketed IPv6, an optional port, nothing else.
 if ($Origin -eq '') { Fail 'set $env:REACH_SERVER_ORIGIN to http://<host>[:<port>] first' }
@@ -50,13 +69,15 @@ try { [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey('SOFTWARE', $true).Dis
 
 # Ownership is decided before the first change: what this installer creates is recorded as owned, anything that already existed is never claimed.
 # A rerun keeps the original flags and the root of the first install; a different REACH_ROOT has to wait for an uninstall.
-$Receipt = Join-Path $StateDir 'install-receipt.json'
+$LegacyReceipt = Join-Path $StateDir 'install-receipt.json'
 $Bootstrap = Join-Path $StateDir 'bootstrap.env'
-if (Test-Path -LiteralPath $Receipt -PathType Leaf) {
-  try { $Prior = Get-Content -LiteralPath $Receipt -Raw | ConvertFrom-Json } catch { Fail "the install receipt $Receipt is unreadable" }
-  if ($Prior.schema_version -ne 1 -or $Prior.platform -ne 'win32' -or $Prior.root -isnot [string] -or $null -eq $Prior.owned) { Fail "the install receipt $Receipt is not a REACH receipt" }
-  # The receipt is the identity of one installation: its runtime coordinates cannot be redefined by a rerun.
-  if ($Prior.task_name -ne 'REACH Client' -or $Prior.state_dir -isnot [string] -or $Prior.state_dir.TrimEnd('\') -ne $StateDir.TrimEnd('\') -or $Prior.bootstrap -ne $Bootstrap) { Fail "the install receipt $Receipt does not match this machine's REACH state" }
+# LocalService can rewrite anything in the state directory, so an old receipt there is never imported as authority.
+if (-not (Test-Path -LiteralPath $Owner -PathType Leaf) -and (Test-Path -LiteralPath $LegacyReceipt -PathType Leaf)) {
+  Fail "$LegacyReceipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, `"Older installations`") and install again"
+}
+if (Test-Path -LiteralPath $Owner -PathType Leaf) {
+  $Prior = Read-InstallOwner $Owner $StateDir
+  # The owner record is the identity of one installation: its runtime coordinates cannot be redefined by a rerun.
   if ($Prior.install_dir -isnot [string] -or $Prior.install_dir.TrimEnd('\') -ne $InstallDir.TrimEnd('\')) { Fail "this machine is already installed in $($Prior.install_dir): uninstall first to change REACH_INSTALL_DIR" }
   if ($RootGiven -and $(Format-Root $Prior.root) -ne $Root) { Fail "this machine is already installed with root $($Prior.root): uninstall first to change it" }
   $Root = $Prior.root
@@ -69,7 +90,7 @@ if (Test-Path -LiteralPath $Receipt -PathType Leaf) {
   $OwnRootAcl = $false
 }
 
-# A root rule this attempt creates is provisional until the receipt that records it is written.
+# A root rule this attempt creates is provisional until the owner record that records it is written.
 $AddedRootAcl = $false
 $Committed = $false
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("reach-install-" + [Guid]::NewGuid().ToString('N'))
@@ -162,7 +183,7 @@ try {
   # An older install without a receipt keeps its bootstrap and its root untouched: no new path is created for it.
   # A drive root (C:\ after confirmation) exists already and cannot be created: only the state directory is.
   $Create = @($StateDir)
-  if ((-not (Test-Path -LiteralPath $Bootstrap -PathType Leaf) -or (Test-Path -LiteralPath $Receipt -PathType Leaf)) -and $Root -ne [IO.Path]::GetPathRoot($Root)) { $Create += $Root }
+  if ((-not (Test-Path -LiteralPath $Bootstrap -PathType Leaf) -or (Test-Path -LiteralPath $Owner -PathType Leaf)) -and $Root -ne [IO.Path]::GetPathRoot($Root)) { $Create += $Root }
   New-Item -ItemType Directory -Path $Create -Force | Out-Null
   # The Client (LocalService, S-1-5-19) reads and writes its bootstrap and update files here; it cannot change permissions or ownership.
   & icacls.exe $StateDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' | Out-Null
@@ -221,10 +242,16 @@ try {
   $Shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
   & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -AllowInsecureWs -Start
   if ($LASTEXITCODE -ne 0) { Fail 'the machine installer failed; see its message above' }
-  # The receipt is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts.
-  $ReceiptBody = [ordered]@{ schema_version = 1; platform = 'win32'; install_dir = $InstallDir; state_dir = $StateDir; bootstrap = $Bootstrap; root = $Root; task_name = 'REACH Client'; owned = [ordered]@{ state_dir = $OwnState; root = $OwnRoot; root_acl = [bool]$OwnRootAcl } }
-  [IO.File]::WriteAllText("$Receipt.tmp", ($ReceiptBody | ConvertTo-Json -Depth 4), $Utf8)
-  Move-Item -LiteralPath "$Receipt.tmp" -Destination $Receipt -Force
+  # The owner record is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts. It is
+  # written to a new file inside the privileged directory secured above (SYSTEM and Administrators only, links refused), flushed, then moved
+  # over the record, so no partial authority is ever visible. PowerShell has no handle-relative open: the guarantee is the directory's ACL.
+  $OwnerBody = [ordered]@{ schema_version = 1; platform = 'win32'; install_dir = $InstallDir; state_dir = $StateDir; bootstrap = $Bootstrap; root = $Root; task_name = 'REACH Client'; owned = [ordered]@{ state_dir = [bool]$OwnState; root = [bool]$OwnRoot; root_acl = [bool]$OwnRootAcl } }
+  $OwnerTmp = "$Owner.tmp"
+  Remove-Item -LiteralPath $OwnerTmp -Force -ErrorAction SilentlyContinue
+  $Bytes = $Utf8.GetBytes(($OwnerBody | ConvertTo-Json -Depth 4))
+  $Stream = New-Object IO.FileStream($OwnerTmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+  try { $Stream.Write($Bytes, 0, $Bytes.Length); $Stream.Flush($true) } finally { $Stream.Dispose() }
+  Move-Item -LiteralPath $OwnerTmp -Destination $Owner -Force
   $Committed = $true
   Write-Output "To remove it later (elevated): powershell -NoProfile -ExecutionPolicy Bypass -File `"$InstallDir\deploy\uninstall-windows.ps1`" -StateDir `"$StateDir`""
   Write-Output "REACH Client installed. It registers with $Origin as Pending; an administrator must Enable it in the Admin UI."
