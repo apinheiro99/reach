@@ -696,6 +696,44 @@ test("live runtime from the Server: the welcome and a later policy snapshot repl
   }
 });
 
+test("log forwarding under overflow: one batch until its delayed ACK, a lost connection replays that exact batch first (Issue #294)", async () => {
+  const outbox = new LogOutbox(Array.from({ length: 200 }, (_, i) => `old ${i}`));
+  const received: string[][][] = [];
+  const sockets: import("ws").WebSocket[] = [];
+  const logging = { level: "RUNNING", max_bytes: 4096, retention_days: 2 };
+  const srv = await server((s) => {
+    const mine: string[][] = [];
+    received.push(mine);
+    sockets.push(s);
+    s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), logging })); });
+    s.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as { kind: string; lines?: string[] };
+      if (frame.kind === "log_events") mine.push(frame.lines!);
+    });
+  });
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher(), outbox }));
+  try {
+    t.start();
+    await until(() => received[0]?.length === 1, "batch A");
+    const a = received[0]![0]!;
+    for (let i = 0; i < 120; i++) outbox.push(`new ${i}`);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(received[0]!.length, 1, "no second batch while A is unacknowledged");
+    sockets[0]!.terminate();
+    await until(() => t.snapshot().state === "backoff", "backoff after loss");
+    c.advance(1_000);
+    await until(() => received[1]?.length === 1, "replay on the new connection");
+    assert.deepEqual(received[1]![0], a, "the unacknowledged batch goes first, unchanged");
+    sockets[1]!.send(JSON.stringify({ kind: "log_ack" }));
+    await until(() => received[1]!.length === 2, "the next batch after the ACK");
+    assert.deepEqual([received[1]![1]![0], received[1]![1]!.length], ["old 170", 50], "the ACK removed A only; overflow had evicted the oldest unsent lines");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
 test("log lines are forwarded only after a snapshot with a logging policy, and the next batch waits for the acknowledgement", async () => {
   const outbox = new LogOutbox(["earlier line"]);
   const received: unknown[] = [];
