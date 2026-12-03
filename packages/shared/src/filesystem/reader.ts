@@ -4,13 +4,14 @@
 // Symlinks are never followed. A direct operation that meets one refuses (SYMLINK_REFUSED); list, find and search
 // skip symlink entries without traversing them. On Windows, Node reports junctions as symbolic links, so the same
 // rule covers junctions and reparse points that Node can see.
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import { PinnedDir } from "./confine.ts";
 import { FsError } from "./errors.ts";
 import { IMAGE_EXT, imageDimensions, sniffImage, type ImageMime } from "./image.ts";
 import { type FsLimits, resolveLimits } from "./limits.ts";
 import { RE2JS } from "re2js";
-import { buildPathPolicy, globToRegExp, HOST_PLATFORM, isInsideRoot, normalizeRelativePath, SKIP_DIRS, type PathPlatform, type PathPolicy } from "./path-policy.ts";
+import { buildPathPolicy, globToRegExp, HOST_PLATFORM, normalizeRelativePath, SKIP_DIRS, type PathPlatform, type PathPolicy } from "./path-policy.ts";
 import { hasPrivateKey, redactText } from "./secret-policy.ts";
 
 export type FsReaderOptions = {
@@ -40,6 +41,9 @@ export type SearchMatch = { pattern: string; path: string; line: number; text: s
 export type Entry = { path: string; type: "file" | "dir"; size?: number };
 
 export const BINARY_SNIFF_BYTES = 8192;
+/** Non-blocking so a FIFO swapped in for a file cannot hang the open; fstat then refuses anything that is not a regular file. */
+const FILE_READ = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
+const SYMLINK_MESSAGE = "path is or passes through a symlink; access through symlinks is not permitted. Expose the real target as its own project root instead";
 
 export class FilesystemReader {
   readonly root: string;
@@ -68,45 +72,85 @@ export class FilesystemReader {
   }
 
   /**
-   * Resolves a user path to a real absolute path inside the root. The deny policy runs on the lexical path BEFORE any
-   * filesystem access (so denied paths look the same whether or not they exist); then every component is checked
-   * with lstat so a symlink anywhere on the way is refused rather than followed; finally the realpath must still be
-   * inside the root and not denied (explicit mount points are allowed, redirection by symlink is not).
+   * Opens a user path below the root: the deny policy runs on the lexical path BEFORE any filesystem access (so denied
+   * paths look the same whether or not they exist); then the path is reached through pinned directory handles (see
+   * confine.ts), so a symlink anywhere on the way is refused and a component swapped after the check cannot redirect
+   * the use. Returns a pinned directory or the fd of the opened entry; the caller closes it.
    */
-  resolve(input: string): { rel: string; abs: string } {
+  private open(input: string): { rel: string; dir: PinnedDir } | { rel: string; fd: number } {
     const rel = normalizeRelativePath(input, this.platform);
     if (rel && this.policy.isDenied(rel)) throw new FsError("DENIED", "path is blocked by the filesystem security policy");
-    let current = this.root;
-    for (const segment of rel === "" ? [] : rel.split("/")) {
-      current = path.join(current, segment);
-      let stat;
-      try {
-        stat = lstatSync(current, { throwIfNoEntry: false });
-      } catch {
-        stat = undefined;
-      }
-      if (!stat) throw new FsError("NOT_FOUND", `no such path: ${rel || "."}`);
-      if (stat.isSymbolicLink()) {
-        throw new FsError("SYMLINK_REFUSED", "path is or passes through a symlink; access through symlinks is not permitted. Expose the real target as its own project root instead");
-      }
-    }
-    let real: string;
+    const segments = rel === "" ? [] : rel.split("/");
+    const name = segments.pop();
+    const parent = PinnedDir.open(this.root, segments, this.platform);
+    if (name === undefined) return { rel, dir: parent };
     try {
-      real = realpathSync(current);
-    } catch {
-      throw new FsError("NOT_FOUND", `no such path: ${rel || "."}`);
+      const st = lstatSync(parent.at(name), { throwIfNoEntry: false });
+      if (!st) throw new FsError("NOT_FOUND", `no such path: ${rel}`);
+      if (st.isSymbolicLink()) throw new FsError("SYMLINK_REFUSED", SYMLINK_MESSAGE);
+      if (st.isDirectory()) return { rel, dir: parent.child(name) };
+      return { rel, fd: parent.openFile(name, FILE_READ) };
+    } finally {
+      parent.close();
     }
-    if (!isInsideRoot(this.root, real, this.platform)) throw new FsError("OUTSIDE_ROOT", "path resolves outside the project root");
-    const realRel = path.relative(this.root, real).split(path.sep).join("/");
-    if (realRel && this.policy.isDenied(realRel)) throw new FsError("DENIED", "path is blocked by the filesystem security policy");
-    return { rel, abs: real };
+  }
+
+  /**
+   * Validates a user path through the same pinned walk and returns its pathname, for consumers that must hand a PATH to
+   * another process (command cwd, Git). That process resolves the path again, so this is NOT race-free; the reads of
+   * this module never use it.
+   */
+  resolve(input: string): { rel: string; abs: string } {
+    const target = this.open(input);
+    if ("fd" in target) closeSync(target.fd);
+    else target.dir.close();
+    return { rel: target.rel, abs: target.rel ? path.join(this.root, ...target.rel.split("/")) : this.root };
+  }
+
+  /** Runs `fn` on the pinned directory a user path names, and closes it. */
+  private inDirectory<T>(input: string, fn: (rel: string, dir: PinnedDir) => T): T {
+    const target = this.open(input);
+    if ("fd" in target) {
+      closeSync(target.fd);
+      throw new FsError("NOT_DIRECTORY", `not a directory: ${target.rel}`);
+    }
+    try {
+      return fn(target.rel, target.dir);
+    } finally {
+      target.dir.close();
+    }
+  }
+
+  /**
+   * Reads one regular file through the descriptor that was checked: `check` sees its real size before any byte is read
+   * and throws to refuse it. The single read path for text, image and PDF.
+   */
+  readFileAt(input: string, check: (rel: string, size: number) => void): { rel: string; data: Buffer } {
+    const target = this.open(input);
+    if ("dir" in target) {
+      target.dir.close();
+      throw new FsError("NOT_FILE", target.rel ? `not a regular file: ${target.rel}` : "a file path is required");
+    }
+    try {
+      const st = fstatSync(target.fd);
+      if (!st.isFile()) throw new FsError("NOT_FILE", `not a regular file: ${target.rel}`);
+      check(target.rel, st.size);
+      return { rel: target.rel, data: readFileSync(target.fd) };
+    } finally {
+      closeSync(target.fd);
+    }
+  }
+
+  /** The pinned sub-directory `rel` (already deny-checked by the walk that found it). */
+  private reopen(rel: string): PinnedDir {
+    return PinnedDir.open(this.root, rel === "" ? [] : rel.split("/"), this.platform);
   }
 
   /** A listing entry, or null when the entry is denied, is a symlink-like entry (skipped, never traversed) or is neither file nor directory. */
-  private entryFor(parentRel: string, name: string, parentAbs: string): Entry | null {
+  private entryFor(parentRel: string, name: string, parent: PinnedDir): Entry | null {
     const rel = parentRel ? `${parentRel}/${name}` : name;
     if (this.policy.isDenied(rel)) return null;
-    const stat = lstatSync(path.join(parentAbs, name), { throwIfNoEntry: false });
+    const stat = lstatSync(parent.at(name), { throwIfNoEntry: false });
     if (!stat || stat.isSymbolicLink()) return null;
     if (stat.isDirectory()) return { path: rel, type: "dir" };
     if (stat.isFile()) return { path: rel, type: "file", size: stat.size };
@@ -114,58 +158,68 @@ export class FilesystemReader {
   }
 
   list(input = "", depth = 1): { path: string; entries: Entry[]; truncated: boolean } {
-    const { rel, abs } = this.resolve(input);
-    if (!statSync(abs).isDirectory()) throw new FsError("NOT_DIRECTORY", `not a directory: ${rel || "."}`);
-    const entries: Entry[] = [];
-    let truncated = false;
-    const walk = (dirRel: string, dirAbs: string, level: number): void => {
-      for (const name of readdirSync(dirAbs).sort()) {
-        if (entries.length >= this.limits.maxDirEntries) {
-          truncated = true;
-          return;
+    return this.inDirectory(input, (rel, root) => {
+      const entries: Entry[] = [];
+      let truncated = false;
+      const walk = (dirRel: string, dir: PinnedDir, level: number): void => {
+        for (const name of readdirSync(dir.at()).sort()) {
+          if (entries.length >= this.limits.maxDirEntries) {
+            truncated = true;
+            return;
+          }
+          const entry = this.entryFor(dirRel, name, dir);
+          if (!entry) continue;
+          entries.push(entry);
+          if (entry.type !== "dir" || level >= depth || SKIP_DIRS.has(name)) continue;
+          const sub = dir.child(name);
+          try {
+            walk(entry.path, sub, level + 1);
+          } finally {
+            sub.close();
+          }
         }
-        const entry = this.entryFor(dirRel, name, dirAbs);
-        if (!entry) continue;
-        entries.push(entry);
-        if (entry.type === "dir" && level < depth && !SKIP_DIRS.has(name)) walk(entry.path, path.join(dirAbs, name), level + 1);
-      }
-    };
-    walk(rel, abs, 1);
-    return { path: rel || ".", entries, truncated };
+      };
+      walk(rel, root, 1);
+      return { path: rel || ".", entries, truncated };
+    });
   }
 
   /** Files whose path matches `pattern`: a glob if it has glob characters, else a case-insensitive substring. */
   find(pattern: string, input = "", limit?: number): { path: string; pattern: string; matches: Entry[]; truncated: boolean; scanned: number } {
     if (!pattern.trim()) throw new FsError("INVALID_ARGUMENT", "pattern must not be empty");
-    const { rel, abs } = this.resolve(input);
-    if (!statSync(abs).isDirectory()) throw new FsError("NOT_DIRECTORY", `not a directory: ${rel || "."}`);
+    const rel = this.inDirectory(input, (r) => r);
     const max = Math.min(limit ?? this.limits.maxSearchResults, this.limits.maxSearchResults);
     const re = /[*?]/.test(pattern) ? globToRegExp(pattern.includes("/") ? pattern : `**/${pattern}`) : null;
     const needle = pattern.toLowerCase();
     const matches: Entry[] = [];
     let scanned = 0;
     let truncated = false;
-    const stack: [string, string][] = [[rel, abs]];
+    const stack: string[] = [rel];
     while (stack.length > 0 && !truncated) {
-      const [dirRel, dirAbs] = stack.pop() as [string, string];
-      for (const name of readdirSync(dirAbs).sort()) {
-        const entry = this.entryFor(dirRel, name, dirAbs);
-        if (!entry) continue;
-        if (++scanned > this.limits.maxScanEntries) {
-          truncated = true;
-          break;
-        }
-        if (entry.type === "dir") {
-          if (!SKIP_DIRS.has(name)) stack.push([entry.path, path.join(dirAbs, name)]);
-          continue;
-        }
-        if (re ? re.test(entry.path) : entry.path.toLowerCase().includes(needle)) {
-          if (matches.length >= max) {
+      const dirRel = stack.pop() as string;
+      const dir = this.reopen(dirRel);
+      try {
+        for (const name of readdirSync(dir.at()).sort()) {
+          const entry = this.entryFor(dirRel, name, dir);
+          if (!entry) continue;
+          if (++scanned > this.limits.maxScanEntries) {
             truncated = true;
             break;
           }
-          matches.push(entry);
+          if (entry.type === "dir") {
+            if (!SKIP_DIRS.has(name)) stack.push(entry.path);
+            continue;
+          }
+          if (re ? re.test(entry.path) : entry.path.toLowerCase().includes(needle)) {
+            if (matches.length >= max) {
+              truncated = true;
+              break;
+            }
+            matches.push(entry);
+          }
         }
+      } finally {
+        dir.close();
       }
     }
     matches.sort((a, b) => a.path.localeCompare(b.path));
@@ -174,14 +228,12 @@ export class FilesystemReader {
 
   /** Reads a PNG/JPEG/WebP file as original bytes; extension AND magic bytes must agree. */
   readImage(input: string): { path: string; mimeType: ImageMime; bytes: number; width?: number; height?: number; data: Buffer } {
-    const { rel, abs } = this.resolve(input);
-    if (!rel) throw new FsError("NOT_FILE", "a file path is required");
-    const stat = statSync(abs);
-    if (!stat.isFile()) throw new FsError("NOT_FILE", `not a regular file: ${rel}`);
-    const byExt = IMAGE_EXT[path.extname(rel).toLowerCase()];
-    if (!byExt) throw new FsError("UNSUPPORTED_FORMAT", "only PNG, JPEG and WebP images are supported");
-    if (stat.size > this.limits.maxImageBytes) throw new FsError("TOO_LARGE", `image is ${stat.size} bytes, above the ${this.limits.maxImageBytes}-byte limit`);
-    const data = readFileSync(abs);
+    let byExt: ImageMime | undefined;
+    const { rel, data } = this.readFileAt(input, (r, size) => {
+      byExt = IMAGE_EXT[path.extname(r).toLowerCase()];
+      if (!byExt) throw new FsError("UNSUPPORTED_FORMAT", "only PNG, JPEG and WebP images are supported");
+      if (size > this.limits.maxImageBytes) throw new FsError("TOO_LARGE", `image is ${size} bytes, above the ${this.limits.maxImageBytes}-byte limit`);
+    });
     const byMagic = sniffImage(data);
     if (byMagic !== byExt) throw new FsError("UNSUPPORTED_FORMAT", byMagic ? "file extension does not match the image content" : "file content is not a PNG, JPEG or WebP image");
     const dim = imageDimensions(data, byMagic);
@@ -194,15 +246,11 @@ export class FilesystemReader {
 
   /** Reads a text file by 1-based inclusive line range, bounded by the configured limits. */
   read(input: string, startLine = 1, endLine?: number): { path: string; startLine: number; endLine: number; totalLines: number; truncated: boolean; nextStartLine: number | null; redactions: number; content: string } {
-    const { rel, abs } = this.resolve(input);
-    if (!rel) throw new FsError("NOT_FILE", "a file path is required");
-    const stat = statSync(abs);
-    if (!stat.isFile()) throw new FsError("NOT_FILE", `not a regular file: ${rel}`);
-    if (stat.size > this.limits.maxFileBytes) throw new FsError("TOO_LARGE", `file is ${stat.size} bytes, above the ${this.limits.maxFileBytes}-byte limit`);
-    if (!Number.isInteger(startLine) || startLine < 1) throw new FsError("INVALID_ARGUMENT", "startLine must be an integer >= 1");
-    if (endLine !== undefined && (!Number.isInteger(endLine) || endLine < startLine)) throw new FsError("INVALID_ARGUMENT", "endLine must be an integer >= startLine");
-
-    const buf = readFileSync(abs);
+    const { rel, data: buf } = this.readFileAt(input, (_, size) => {
+      if (size > this.limits.maxFileBytes) throw new FsError("TOO_LARGE", `file is ${size} bytes, above the ${this.limits.maxFileBytes}-byte limit`);
+      if (!Number.isInteger(startLine) || startLine < 1) throw new FsError("INVALID_ARGUMENT", "startLine must be an integer >= 1");
+      if (endLine !== undefined && (!Number.isInteger(endLine) || endLine < startLine)) throw new FsError("INVALID_ARGUMENT", "endLine must be an integer >= startLine");
+    });
     if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) throw new FsError("BINARY", `binary file, content not returned: ${rel}`);
     const raw = buf.toString("utf8");
     // A file holding a private key is refused whole: never return the text around a key block.
@@ -271,8 +319,6 @@ export class FilesystemReader {
     const includes = (opts.include ?? []).map((g) => globToRegExp(g.includes("/") ? g : `**/${g}`));
     const excludes = (opts.exclude ?? []).map((g) => globToRegExp(g.includes("/") ? g : `**/${g}`));
 
-    const { rel, abs } = this.resolve(opts.path ?? "");
-    const rootStat = statSync(abs);
     const counts = patterns.map(() => 0);
     const matches: SearchMatch[] = [];
     const skipped = { tooLarge: 0, binary: 0, secretContent: 0 };
@@ -282,7 +328,10 @@ export class FilesystemReader {
     const clip = (l: string) => (l.length > maxLineChars ? l.slice(0, maxLineChars) + "…" : l);
 
     /** Scans one candidate. Returns the budget that forbids reading it, or null once it was handled. */
-    const scanFile = (fileRel: string, fileAbs: string, size: number): "files" | "bytes" | null => {
+    const scanFile = (fileRel: string, fd: number): "files" | "bytes" | null => {
+      const st = fstatSync(fd);
+      if (!st.isFile()) return null;
+      const size = st.size;
       if (size > this.limits.maxFileBytes) {
         skipped.tooLarge++;
         return null;
@@ -291,7 +340,7 @@ export class FilesystemReader {
       if (bytesScanned + size > maxSearchBytes) return "bytes";
       filesScanned++;
       bytesScanned += size;
-      const buf = readFileSync(fileAbs);
+      const buf = readFileSync(fd);
       if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
         skipped.binary++;
         return null;
@@ -322,23 +371,45 @@ export class FilesystemReader {
       return null;
     };
 
-    if (rootStat.isFile()) {
-      stoppedBy = scanFile(rel, abs, rootStat.size);
+    /** Opens one file of a pinned directory, scans it through that descriptor and closes it. */
+    const scanEntry = (fileRel: string, dir: PinnedDir, name: string): "files" | "bytes" | null => {
+      const fd = dir.openFile(name, FILE_READ);
+      try {
+        return scanFile(fileRel, fd);
+      } finally {
+        closeSync(fd);
+      }
+    };
+
+    const target = this.open(opts.path ?? "");
+    const rel = target.rel;
+    if ("fd" in target) {
+      try {
+        stoppedBy = scanFile(rel, target.fd);
+      } finally {
+        closeSync(target.fd);
+      }
     } else {
-      const stack: [string, string][] = [[rel, abs]];
+      target.dir.close();
+      const stack: string[] = [rel];
       walk: while (stack.length > 0) {
-        const [dirRel, dirAbs] = stack.pop() as [string, string];
-        for (const name of readdirSync(dirAbs).sort()) {
-          const entry = this.entryFor(dirRel, name, dirAbs);
-          if (!entry) continue;
-          if (entry.type === "dir") {
-            if (!SKIP_DIRS.has(name)) stack.push([entry.path, path.join(dirAbs, name)]);
-            continue;
+        const dirRel = stack.pop() as string;
+        const dir = this.reopen(dirRel);
+        try {
+          for (const name of readdirSync(dir.at()).sort()) {
+            const entry = this.entryFor(dirRel, name, dir);
+            if (!entry) continue;
+            if (entry.type === "dir") {
+              if (!SKIP_DIRS.has(name)) stack.push(entry.path);
+              continue;
+            }
+            if (includes.length > 0 && !includes.some((re) => re.test(entry.path))) continue;
+            if (excludes.some((re) => re.test(entry.path))) continue;
+            stoppedBy = scanEntry(entry.path, dir, name);
+            if (stoppedBy) break walk;
           }
-          if (includes.length > 0 && !includes.some((re) => re.test(entry.path))) continue;
-          if (excludes.some((re) => re.test(entry.path))) continue;
-          stoppedBy = scanFile(entry.path, path.join(dirAbs, name), entry.size ?? 0);
-          if (stoppedBy) break walk;
+        } finally {
+          dir.close();
         }
       }
     }

@@ -3,8 +3,9 @@
 // <root>/.lixeira/YYYY-MM-DD/. A full overwrite of an existing file is refused when normal read policy would refuse or
 // redact its current content, so a caller cannot round-trip redacted text over the original. Targeted edit stays allowed.
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync, type Stats } from "node:fs";
 import path from "node:path";
+import { PinnedDir, withPinnedDir } from "./confine.ts";
 import { FsError } from "./errors.ts";
 import { type FsLimits, resolveLimits } from "./limits.ts";
 import { buildPathPolicy, globToRegExp, HOST_PLATFORM, isInsideRoot, normalizeRelativePath, type PathPlatform, type PathPolicy } from "./path-policy.ts";
@@ -17,6 +18,8 @@ const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const MS_PER_DAY = 86_400_000;
 /** Cross-filesystem copy reads and writes in bounded chunks: no whole-file buffer and no copy_file_range, which can stall on nested NFS mounts. */
 const COPY_CHUNK_BYTES = 64 * 1024;
+/** Non-blocking so a FIFO swapped in for a file cannot hang the open; fstat then refuses anything that is not a regular file. */
+const FILE_READ = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0);
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 const dayName = (ms: number): string => {
@@ -158,8 +161,12 @@ export class FilesystemWriter {
     return r === TRASH_DIR || r.startsWith(`${TRASH_DIR}/`);
   }
 
-  /** Validates a mutation target: lexical rules, trash, allow list, deny policy, then no symlink on any existing component. */
-  private target(input: string): { rel: string; abs: string } {
+  /**
+   * Validates a mutation target lexically (rules, trash, allow list, deny policy). The filesystem is only reached later,
+   * through pinned directory handles (confine.ts): a symlink on the way is refused there, and a component swapped after
+   * the check cannot redirect the mutation. `parent` are the directory segments, `name` the entry.
+   */
+  private target(input: string): { rel: string; parent: string[]; name: string } {
     // Any `..` segment is refused outright, even one that cancels out: it is never a legitimate write path.
     if (input.replaceAll("\\", "/").split("/").includes("..")) throw new FsError("OUTSIDE_ROOT", "path must not contain .. segments");
     const rel = normalizeRelativePath(input, this.platform);
@@ -170,14 +177,9 @@ export class FilesystemWriter {
     const parts = projectRel.split("/");
     // Every prefix is tested: a rule naming a directory must deny its children too.
     if (parts.some((_, i) => this.policy.isDenied(parts.slice(0, i + 1).join("/")))) throw new FsError("DENIED", "path is blocked by the filesystem security policy");
-    let current = this.root;
-    for (const segment of rel.split("/")) {
-      current = path.join(current, segment);
-      const stat = lstatSync(current, { throwIfNoEntry: false });
-      if (!stat) break;
-      if (stat.isSymbolicLink()) throw new FsError("SYMLINK_REFUSED", "path is or passes through a symlink; writes through symlinks are not permitted");
-    }
-    return { rel, abs: path.join(this.root, rel) };
+    const parent = rel.split("/");
+    const name = parent.pop() as string;
+    return { rel, parent, name };
   }
 
   /** Content-level classification of an existing file with the read policy's own functions; nothing is returned. */
@@ -189,24 +191,34 @@ export class FilesystemWriter {
     return null;
   }
 
-  private store(rel: string, abs: string, data: Buffer, guardOverwrite: boolean): WriteResult {
+  /** Reads the regular file `name` of a pinned directory through the descriptor that is checked; `check` sees its size first. */
+  private readPinned(dir: PinnedDir, name: string, rel: string, check: (size: number) => boolean): Buffer | null {
+    const fd = dir.openFile(name, FILE_READ);
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) throw new FsError("NOT_FILE", `not a regular file: ${rel}`);
+      return check(st.size) ? readFileSync(fd) : null;
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  /** Atomic replace of `name` inside the pinned parent: temp file and rename both stay under that same directory handle. */
+  private store(rel: string, dir: PinnedDir, name: string, data: Buffer, guardOverwrite: boolean): WriteResult {
     if (data.length > this.limits.maxWriteFileBytes) throw new FsError("TOO_LARGE", `content is ${data.length} bytes; the per-file limit is ${this.limits.maxWriteFileBytes}`);
-    const existing = lstatSync(abs, { throwIfNoEntry: false });
+    const existing = lstatSync(dir.at(name), { throwIfNoEntry: false });
     if (existing?.isSymbolicLink()) throw new FsError("SYMLINK_REFUSED", "refusing to write through a symlink");
     if (existing && !existing.isFile()) throw new FsError("NOT_FILE", `not a regular file: ${rel}`);
-    mkdirSync(path.dirname(abs), { recursive: true });
-    // Re-check after creating parents: nothing created along the way may resolve outside the root.
-    if (!isInsideRoot(this.root, realpathSync(path.dirname(abs)), this.platform)) throw new FsError("OUTSIDE_ROOT", "path resolves outside the write root");
-    const tmp = path.join(path.dirname(abs), `.${path.basename(abs)}.${randomBytes(4).toString("hex")}.tmp`);
+    const tmp = dir.at(`.${name}.${randomBytes(4).toString("hex")}.tmp`);
     try {
       writeFileSync(tmp, data, { flag: "wx" });
-      // The overwrite guard runs here, immediately before the replacing rename, on the file as it is NOW.
+      // The overwrite guard runs here, immediately before the replacing rename, on the file as it is NOW, read through one descriptor.
       if (guardOverwrite && existing) {
-        const current = statSync(abs).size <= this.limits.maxFileBytes ? readFileSync(abs) : null;
+        const current = this.readPinned(dir, name, rel, (size) => size <= this.limits.maxFileBytes);
         const reason = current ? this.protectedReason(current) : "the existing file is larger than a normal read allows";
         if (reason) throw new FsError("DENIED", `full overwrite refused: ${reason}; use a targeted edit`);
       }
-      renameSync(tmp, abs);
+      renameSync(tmp, dir.at(name));
     } catch (err) {
       try {
         unlinkSync(tmp);
@@ -250,42 +262,49 @@ export class FilesystemWriter {
   /** Full-file write. Creating a file is always allowed; replacing one is refused when its content is protected. */
   write(input: string, content: string, encoding: "utf8" | "base64" = "utf8"): WriteResult {
     this.purgeTrash();
-    const { rel, abs } = this.target(input);
-    return this.store(rel, abs, Buffer.from(content, encoding), true);
+    const { rel, parent, name } = this.target(input);
+    return withPinnedDir(this.root, parent, this.platform, (dir) => this.store(rel, dir, name, Buffer.from(content, encoding), true), true);
   }
 
   /** Replaces `oldText` with `newText` in the raw file; `oldText` must occur exactly once unless replaceAll. Never returns file content. */
   edit(input: string, oldText: string, newText: string, replaceAll = false): WriteResult & { replacements: number } {
     if (oldText === "") throw new FsError("INVALID_ARGUMENT", "oldText must not be empty");
     this.purgeTrash();
-    const { rel, abs } = this.target(input);
-    const st = lstatSync(abs, { throwIfNoEntry: false });
-    if (!st) throw new FsError("NOT_FOUND", `no such file: ${rel}`);
-    if (!st.isFile()) throw new FsError("NOT_FILE", `not a regular file: ${rel}`);
-    if (st.size > this.limits.maxWriteFileBytes) throw new FsError("TOO_LARGE", `file is ${st.size} bytes; the per-file limit is ${this.limits.maxWriteFileBytes}`);
-    const buf = readFileSync(abs);
-    if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) throw new FsError("BINARY", "binary files cannot be edited as text");
-    const parts = buf.toString("utf8").split(oldText);
-    const count = parts.length - 1;
-    if (count === 0) throw new FsError("NOT_FOUND", "oldText does not occur in the file");
-    if (count > 1 && !replaceAll) throw new FsError("NOT_UNIQUE", `oldText occurs ${count} times; make it unique or set replaceAll`);
-    return { ...this.store(rel, abs, Buffer.from(parts.join(newText), "utf8"), false), replacements: count };
+    const { rel, parent, name } = this.target(input);
+    return withPinnedDir(this.root, parent, this.platform, (dir) => {
+      if (lstatSync(dir.at(name), { throwIfNoEntry: false })?.isSymbolicLink()) throw new FsError("SYMLINK_REFUSED", "refusing to write through a symlink");
+      const buf = this.readPinned(dir, name, rel, (size) => {
+        if (size > this.limits.maxWriteFileBytes) throw new FsError("TOO_LARGE", `file is ${size} bytes; the per-file limit is ${this.limits.maxWriteFileBytes}`);
+        return true;
+      }) as Buffer;
+      if (buf.subarray(0, BINARY_SNIFF_BYTES).includes(0)) throw new FsError("BINARY", "binary files cannot be edited as text");
+      const parts = buf.toString("utf8").split(oldText);
+      const count = parts.length - 1;
+      if (count === 0) throw new FsError("NOT_FOUND", "oldText does not occur in the file");
+      if (count > 1 && !replaceAll) throw new FsError("NOT_UNIQUE", `oldText occurs ${count} times; make it unique or set replaceAll`);
+      return { ...this.store(rel, dir, name, Buffer.from(parts.join(newText), "utf8"), false), replacements: count };
+    });
   }
 
   /** "Delete" = move into <root>/.lixeira/YYYY-MM-DD/<path>. Nothing is ever unlinked. */
   remove(input: string): RemoveResult {
     this.purgeTrash();
-    const { rel, abs } = this.target(input);
-    const st = lstatSync(abs, { throwIfNoEntry: false });
-    if (!st) throw new FsError("NOT_FOUND", `no such path: ${rel}`);
-    let dest = path.join(this.root, TRASH_DIR, dayName(this.now()), rel);
-    mkdirSync(path.dirname(dest), { recursive: true });
-    if (!isInsideRoot(this.root, realpathSync(path.dirname(dest)), this.platform)) throw new FsError("OUTSIDE_ROOT", "trash resolves outside the write root");
-    // The same path deleted twice in one day must not overwrite the earlier copy: name-2.ext, name-3.ext, ...
-    const ext = st.isFile() ? path.extname(dest) : "";
-    const stem = dest.slice(0, dest.length - ext.length);
-    for (let n = 2; lstatSync(dest, { throwIfNoEntry: false }); n++) dest = `${stem}-${n}${ext}`;
-    moveIntoTrash(abs, dest);
-    return { path: rel, movedTo: `${TRASH_DIR}/${path.relative(path.join(this.root, TRASH_DIR), dest).split(path.sep).join("/")}` };
+    const { rel, parent, name } = this.target(input);
+    const day = dayName(this.now());
+    // Source entry and trash destination are both reached through pinned directory handles; the move is a rename between them.
+    return withPinnedDir(this.root, parent, this.platform, (source) => {
+      const st = lstatSync(source.at(name), { throwIfNoEntry: false });
+      if (!st) throw new FsError("NOT_FOUND", `no such path: ${rel}`);
+      if (st.isSymbolicLink()) throw new FsError("SYMLINK_REFUSED", "path is a symlink; removing through symlinks is not permitted");
+      return withPinnedDir(this.root, [TRASH_DIR, day, ...parent], this.platform, (trash) => {
+        // The same path deleted twice in one day must not overwrite the earlier copy: name-2.ext, name-3.ext, ...
+        const ext = st.isFile() ? path.extname(name) : "";
+        const stem = name.slice(0, name.length - ext.length);
+        let dest = name;
+        for (let n = 2; lstatSync(trash.at(dest), { throwIfNoEntry: false }); n++) dest = `${stem}-${n}${ext}`;
+        moveIntoTrash(source.at(name), trash.at(dest));
+        return { path: rel, movedTo: [TRASH_DIR, day, ...parent, dest].join("/") };
+      }, true);
+    });
   }
 }
