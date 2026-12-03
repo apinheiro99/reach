@@ -72,8 +72,8 @@ export type ClientRotated = z.infer<typeof ClientRotated>;
 export const ServerUpdate = z.strictObject({ kind: z.literal("update"), update_id: RequestId });
 export type ServerUpdate = z.infer<typeof ServerUpdate>;
 
-/** Why an update stopped: a closed set, so a state can never carry a path, URL or secret. `apply` is the only reason after the handoff and is written by the privileged apply wrapper alone; the others stop the update before it. */
-export const UPDATE_FAILURES = ["unsupported", "current", "manifest", "artifact", "verification", "staging", "handoff", "apply"] as const;
+/** Why an update stopped: a closed set, so a state can never carry a path, URL or secret. `apply` is the only reason after the handoff and is written by the privileged apply wrapper alone; the others stop the update before it. `busy`: another update_id was already running on the Client, so this one never started. */
+export const UPDATE_FAILURES = ["unsupported", "current", "manifest", "artifact", "verification", "staging", "handoff", "busy", "apply"] as const;
 export const UpdateFailure = z.enum(UPDATE_FAILURES);
 export type UpdateFailure = z.infer<typeof UpdateFailure>;
 /** The reasons the Client itself may report: everything before the handoff. */

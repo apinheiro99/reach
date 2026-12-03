@@ -886,6 +886,20 @@ test("update view: a failure reported before the handoff is also kept, and a req
   await t.done();
 });
 
+test("update lifecycle: a Client busy with an older updater answers the new attempt failed/busy, which ends it and leaves no ghost attempt (Issue #286)", async () => {
+  const t = await setup();
+  const c = await t.connect({ extra: { update_capable: true } });
+  await until(() => c.frames.length === 3, "admitted");
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted");
+  await until(() => updateFrames(c).length === 1, "the command");
+  const id = updateIdOf(c);
+  updateState(c, id, { state: "failed", reason: "busy" });
+  await until(() => t.registry.updateView("laptop").last?.reason === "busy", "busy kept as the result of this attempt");
+  assert.deepEqual([t.registry.updateView("laptop").current, t.registry.updateView("laptop").last?.update_id], [null, id]);
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted", "the slot is free for a later retry");
+  await t.done();
+});
+
 test("update lifecycle: progress only moves forward (no staging after restarting, a duplicate changes nothing), restarting may still fail as handoff from the original session", async () => {
   const t = await setup();
   const c = await t.connect({ extra: { update_capable: true } });

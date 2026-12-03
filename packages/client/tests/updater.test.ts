@@ -177,12 +177,74 @@ test("transport: the hello says update_capable with an updater, and the command 
     },
   });
   transport.start();
-  for (let i = 0; i < 400 && !frames.some((f) => f.state === "failed"); i++) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 400 && !frames.some((f) => f.reason === "verification"); i++) await new Promise((r) => setTimeout(r, 5));
   transport.stop();
   await new Promise<void>((r) => wss.close(() => r()));
   assert.equal(frames.find((f) => f.kind === "hello")!.update_capable, true);
-  assert.deepEqual(frames.filter((f) => f.kind === "update_state"), [{ kind: "update_state", update_id: "update-1", state: "staging" }, { kind: "update_state", update_id: "update-1", state: "failed", reason: "verification" }], "every state carries the id the Server minted");
-  assert.equal(runs, 1, "the second command while one runs is ignored");
+  const states = frames.filter((f) => f.kind === "update_state");
+  assert.deepEqual(states.filter((f) => f.update_id === "update-1"), [{ kind: "update_state", update_id: "update-1", state: "staging" }, { kind: "update_state", update_id: "update-1", state: "failed", reason: "verification" }], "every state carries the id the Server minted");
+  assert.deepEqual(states.filter((f) => f.update_id === "update-2"), [{ kind: "update_state", update_id: "update-2", state: "failed", reason: "busy" }], "a second command while one runs is refused as busy, not dropped");
+  assert.equal(runs, 1, "one physical updater only");
+});
+
+test("transport: across a reconnect a fresh update id is refused as busy while the old updater runs, a same-id repeat is ignored, and a later one starts (Issue #286)", async () => {
+  const key = generateIdentityKey();
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  const frames: Record<string, unknown>[][] = [];
+  const sockets: import("ws").WebSocket[] = [];
+  wss.on("connection", (s) => {
+    const mine: Record<string, unknown>[] = [];
+    frames.push(mine);
+    sockets.push(s);
+    const challenge = newNonce();
+    s.send(JSON.stringify({ kind: "challenge", nonce: challenge }));
+    s.on("message", (d) => {
+      const f = JSON.parse(d.toString()) as Record<string, unknown>;
+      mine.push(f);
+      if (f.kind === "auth_begin") return void s.send(JSON.stringify({ kind: "server_auth", proof: serverProof("auth", String(f.client_nonce), challenge) }));
+      if (f.kind !== "hello") return;
+      s.send(JSON.stringify({ kind: "welcome", server_build: "srv", compatible: true, proof: serverProof("welcome", String(f.client_nonce), challenge) }));
+      if (frames.length === 1) s.send(JSON.stringify({ kind: "update", update_id: "update-a" }));
+      else {
+        s.send(JSON.stringify({ kind: "update", update_id: "update-a" }));
+        s.send(JSON.stringify({ kind: "update", update_id: "update-b" }));
+      }
+    });
+  });
+  await new Promise<void>((r) => wss.once("listening", () => r()));
+  const port = (wss.address() as { port: number }).port;
+  const bootstrap = parseBootstrap(`REACH_SERVER_URL=ws://127.0.0.1:${port}/ws\nREACH_CLIENT_ID=laptop-1\nREACH_CLIENT_IDENTITY_KEY=${key.privateKey}\nREACH_SERVER_TRUST_KEY=${SERVER_KEY.publicKey}\nREACH_ROOTS=${JSON.stringify([tmpdir()])}`, { allowInsecureWs: true });
+  const started: string[] = [];
+  let releaseA!: () => void;
+  const until = async (ok: () => boolean, what: string) => {
+    for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(ok(), what);
+  };
+  const transport = new ClientTransport(bootstrap, {
+    build: "build-1",
+    backoff: { initialMs: 10, maxMs: 20, jitter: 0 },
+    handler: { applyPolicy: () => undefined, handle: () => Promise.reject(new Error("unused")) },
+    updater: async (updateId) => {
+      started.push(updateId);
+      if (updateId === "update-a") await new Promise<void>((r) => (releaseA = r));
+      throw new UpdateError("verification");
+    },
+  });
+  transport.start();
+  await until(() => started.length === 1, "update A started");
+  sockets[0]!.terminate();
+  await until(() => (frames[1] ?? []).some((f) => f.update_id === "update-b"), "B answered on the new connection");
+  const second = () => (frames[1] ?? []).filter((f) => f.kind === "update_state");
+  assert.deepEqual(second(), [{ kind: "update_state", update_id: "update-b", state: "failed", reason: "busy" }], "B gets its own busy outcome; the same-id repeat of A gets nothing");
+  assert.deepEqual(started, ["update-a"], "no second physical updater");
+  releaseA();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(second().some((f) => f.update_id === "update-a"), false, "A's late outcome is never sent on B's connection");
+  sockets[1]!.send(JSON.stringify({ kind: "update", update_id: "update-c" }));
+  await until(() => started.length === 2, "C starts once A settled");
+  assert.deepEqual(started, ["update-a", "update-c"]);
+  transport.stop();
+  await new Promise<void>((r) => wss.close(() => r()));
 });
 
 test("transport: the latest terminal apply receipt is reported after the welcome, as read; with none, nothing is reported and nothing is invented", async () => {
