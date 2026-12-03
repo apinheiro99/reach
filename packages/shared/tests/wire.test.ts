@@ -331,6 +331,7 @@ test("update frames: the command carries only the Server-minted id, a state is o
   for (const state of ["staging", "restarting"]) assert.equal(ClientUpdateState.safeParse({ kind: "update_state", update_id: "u", state }).success, true);
   for (const reason of PreHandoffFailure.options) assert.equal(ClientUpdateState.safeParse({ kind: "update_state", update_id: "u", state: "failed", reason }).success, true);
   assert.deepEqual(PreHandoffFailure.options, UPDATE_FAILURES.filter((r) => r !== "apply"), "`apply` is the wrapper's reason and the Client never reports it as a state");
+  assert.ok(PreHandoffFailure.options.includes("busy"), "busy is a Client refusal before any handoff (Issue #286)");
   for (const bad of [{ kind: "update_state", state: "staging" }, { kind: "update_state", update_id: "u", state: "failed" }, { kind: "update_state", update_id: "u", state: "failed", reason: "apply" }, { kind: "update_state", update_id: "u", state: "failed", reason: "C:\\some\\path" }, { kind: "update_state", update_id: "u", state: "restarting", reason: "manifest" }, { kind: "update_state", update_id: "u", state: "applied" }, { kind: "update_state", update_id: "u", state: "done" }]) assert.equal(ClientUpdateState.safeParse(bad).success, false);
   assert.equal(SessionMessage.safeParse({ kind: "update_state", update_id: "u", state: "staging" }).success, true);
   assert.equal(SessionMessage.safeParse({ kind: "update_state", state: "staging" }).success, false);
@@ -346,7 +347,7 @@ test("update apply request and receipt: one closed logical schema for Linux and 
   assert.equal(UpdateApplyRequest.safeParse({ ...base, state: "applied" }).success, false, "the request is intent only: it has no outcome");
   assert.equal(UpdateApplyResult.safeParse({ ...base, state: "applied" }).success, true);
   assert.equal(UpdateApplyResult.safeParse({ ...base, state: "failed", reason: "apply" }).success, true);
-  for (const bad of [{ ...base, state: "failed" }, { ...base, state: "failed", reason: "staging" }, { ...base, state: "applied", reason: "apply" }, { ...base, state: "restarting" }, { ...base, state: "applied", at: "2026-11-24T00:00:00Z" }, { ...base, state: "applied", path: "/opt/x" }, { ...base, artifact_sha256: "A".repeat(64), state: "applied" }, { ...base, schema_version: 2, state: "applied" }]) assert.equal(UpdateApplyResult.safeParse(bad).success, false, JSON.stringify(bad));
+  for (const bad of [{ ...base, state: "failed" }, { ...base, state: "failed", reason: "staging" }, { ...base, state: "failed", reason: "busy" }, { ...base, state: "applied", reason: "apply" }, { ...base, state: "restarting" }, { ...base, state: "applied", at: "2026-11-24T00:00:00Z" }, { ...base, state: "applied", path: "/opt/x" }, { ...base, artifact_sha256: "A".repeat(64), state: "applied" }, { ...base, schema_version: 2, state: "applied" }]) assert.equal(UpdateApplyResult.safeParse(bad).success, false, JSON.stringify(bad));
   assert.equal(ClientUpdateReceipt.safeParse({ kind: "update_receipt", receipt: { ...base, state: "applied" } }).success, true);
   assert.equal(SessionMessage.safeParse({ kind: "update_receipt", receipt: { ...base, state: "applied" } }).success, true);
   assert.deepEqual([UPDATE_APPLY_REQUEST_FILE, UPDATE_APPLY_RESULT_FILE], ["update/apply-request.json", "update/apply-result.json"]);

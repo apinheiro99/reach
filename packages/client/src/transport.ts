@@ -105,7 +105,8 @@ export class ClientTransport {
   readonly #handler: FrameHandler | undefined;
   readonly #updater: UpdateRunner | undefined;
   readonly #receipt: (() => UpdateApplyResult | null) | undefined;
-  #updating = false;
+  /** The update_id of the one physical updater running, kept across reconnects because that updater keeps running; null when none. */
+  #updating: string | null = null;
   readonly #onTerminal: ((error: WireError) => void) | undefined;
   readonly #onPin: ((event: "first" | "rotated") => void) | undefined;
   readonly #onLogging: ((settings: LoggingSettings) => void) | undefined;
@@ -328,12 +329,20 @@ export class ClientTransport {
     this.#sendPolicyResult(socket, { kind: "policy_result", state: "refused", ...refusal }, () => socket.terminate());
   }
 
-  /** The explicit update: one at a time, states reported on the asking connection, a failure reported with its closed reason and never dropping the socket. A Client that did not say it can update treats the frame as a violation. */
+  /**
+   * The explicit update: one at a time, states reported on the asking connection, a failure reported with its closed reason and never dropping the socket.
+   * A repeat of the running update_id is ignored; a different update_id while one runs (also after a reconnect) is refused as `busy` under its own id.
+   * A Client that did not say it can update treats the frame as a violation.
+   */
   #update(socket: WebSocket, updateId: string): void {
     if (!this.#updater) return this.#failClosed(socket, "update not supported");
-    if (this.#updating) return;
-    this.#updating = true;
     const send = (frame: object) => socket === this.#socket && this.#state === "connected" && socket.send(JSON.stringify(frame));
+    if (this.#updating === updateId) return;
+    if (this.#updating !== null) {
+      this.#log("WARNING", `update refused reason=busy update_id=${updateId} running=${this.#updating}`);
+      return void send({ kind: "update_state", update_id: updateId, state: "failed", reason: "busy" });
+    }
+    this.#updating = updateId;
     this.#log("RUNNING", `update requested update_id=${updateId}`);
     this.#updater(updateId, (state) => {
       this.#log("RUNNING", `update ${state} update_id=${updateId}`);
@@ -346,7 +355,7 @@ export class ClientTransport {
         send({ kind: "update_state", update_id: updateId, state: "failed", reason });
       },
     ).finally(() => {
-      this.#updating = false;
+      this.#updating = null;
     });
   }
 
