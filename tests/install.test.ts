@@ -143,7 +143,11 @@ test("Windows (structural only, no PowerShell runs here): defaults, explicit ove
   assert.doesNotMatch(ps, /credential|secret|REACH_CLIENT|Get-Content|\.env\b/i, "the script never reads the bootstrap or mentions a credential");
   assert.doesNotMatch(ps, /packages\\client|packages\/client|reach-private|\/reach\//, "no source checkout and no PO-private path");
   assert.doesNotMatch(ps, /Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer/, "no download and no self-update");
-  assert.equal([...ps.matchAll(/Register-ScheduledTask/g)].length, 2, "one Client per machine: the Client task and the one machine-level update task, never one per project");
+  assert.equal([...ps.matchAll(/Register-ScheduledTask/g)].length, 3, "one Client per machine: the Client task, the one machine-level update task and the one privileged broker task, never one per project");
+  // The privileged broker (ADR-0006 amendment): a SYSTEM one-shot task with no trigger, LocalService may only read and run it.
+  assert.match(ps, /Register-ScheduledTask -TaskName 'REACH Client Privileged' -Action \$PrivilegedAction -Principal \$UpdatePrincipal /);
+  assert.match(ps, /GetTask\('REACH Client Privileged'\)\.SetSecurityDescriptor\('D:P\(A;;FA;;;SY\)\(A;;FA;;;BA\)\(A;;GRGX;;;LS\)', 0\)/);
+  assert.match(ps, /--privileged-broker --control-dir `"\$PrivilegedDir`" --state-dir/);
   assert.match(ps, /-TaskName 'REACH Client Update'/, "the second task is the one-shot update task (no trigger)");
 });
 
@@ -334,8 +338,17 @@ test("Linux update: the installer registers the privileged half (a path unit on 
   assert.doesNotMatch(service, /^User=/m, "the update half runs as root: the Client's own account cannot replace its install");
   assert.ok(service.includes(`ExecStart=/bin/sh "${d.install}/deploy/apply-update-linux.sh" --bootstrap "${d.bootstrap}" --install-dir "${d.install}" --unit-dir "${d.units}" --control "/etc/reach-mcp-client/update-control.env"`));
   assert.doesNotMatch(pathUnit + service, /curl|wget|http|credential|secret/i, "the units carry no URL and no secret");
+  // The privileged broker (ADR-0006 amendment) is its own fixed-purpose root pair, never the update script.
+  const privPath = readFileSync(path.join(d.units, "reach-mcp-client-privileged.path"), "utf8");
+  assert.match(privPath, new RegExp(`^PathExists=${state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/privileged/run$`, "m"));
+  assert.match(privPath, /^Unit=reach-mcp-client-privileged\.service$/m);
+  const privService = readFileSync(path.join(d.units, "reach-mcp-client-privileged.service"), "utf8");
+  assert.match(privService, /^Type=oneshot$/m);
+  assert.doesNotMatch(privService, /^User=/m, "the broker runs as root");
+  assert.ok(privService.includes(`"${d.install}/reach-client.mjs" --privileged-broker --control-dir "/etc/reach-mcp-client" --state-dir "${state}"`));
+  assert.doesNotMatch(privPath + privService, /curl|wget|http|credential|secret/i, "the broker units carry no URL and no secret");
   const script = readFileSync(SCRIPT, "utf8");
-  assert.match(script, /systemctl enable "\$UNIT_NAME" "\$UPDATE_PATH"\n\s+\[ "\$\{REACH_NO_START:-\}" = 1 \] \|\| systemctl restart "\$UNIT_NAME"/, "enabling restarts the Client so a rerun runs the new files, unless the update wrapper owns the final start");
+  assert.match(script, /systemctl enable "\$UNIT_NAME" "\$UPDATE_PATH" "\$PRIVILEGED_PATH"\n\s+\[ "\$\{REACH_NO_START:-\}" = 1 \] \|\| systemctl restart "\$UNIT_NAME"/, "enabling restarts the Client so a rerun runs the new files, unless the update wrapper owns the final start");
 });
 
 /** A systemctl that records, at the moment the Client is (re)started, whether the terminal result already exists: the order the update must keep. */
@@ -473,7 +486,7 @@ test("Linux update: when the Client cannot be started after a committed swap, th
 
 test("Linux install: REACH_NO_START skips only the Client restart; a normal install still restarts it", () => {
   const script = readFileSync(SCRIPT, "utf8");
-  assert.match(script, /systemctl enable "\$UNIT_NAME" "\$UPDATE_PATH"\n\s+\[ "\$\{REACH_NO_START:-\}" = 1 \] \|\| systemctl restart "\$UNIT_NAME"\n\s+systemctl start "\$UPDATE_PATH"/);
+  assert.match(script, /systemctl enable "\$UNIT_NAME" "\$UPDATE_PATH" "\$PRIVILEGED_PATH"\n\s+\[ "\$\{REACH_NO_START:-\}" = 1 \] \|\| systemctl restart "\$UNIT_NAME"\n\s+systemctl start "\$UPDATE_PATH" "\$PRIVILEGED_PATH"/);
 });
 
 test("Linux update: a missing, linked or malformed privileged control stops before the installer, with no fallback to the bootstrap", () => {

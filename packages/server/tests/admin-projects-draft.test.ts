@@ -66,7 +66,7 @@ test("a first-project draft survives the periodic refresh, is withheld while inc
   await view.refresh();
   view.type("/absolute/path/on/the/client", "C:/work/docs");
   await view.autosave();
-  assert.deepEqual(view.puts.at(-1)!.clients[0]!.projects, [{ project_id: "docs", physical_root: "C:/work/docs", capabilities: { read: true, write: false, execute: false } }]);
+  assert.deepEqual(view.puts.at(-1)!.clients[0]!.projects, [{ project_id: "docs", physical_root: "C:/work/docs", capabilities: { read: true, write: false, execute: false, privileged_execute: false } }]);
 });
 
 test("removing a draft sends nothing and lets the refresh show the Server state again", async () => {
@@ -87,9 +87,9 @@ const stored = (): Config => ({ clients: [{ client_id: "windows", enabled: true,
 
 test("policy pills: each click changes only its own capability, autosaves and survives a refresh", async () => {
   const view = await openProjects(stored());
-  assert.deepEqual([...view.pressed], [["Read", true], ["Write", false], ["Execute", false]], "all three are always shown");
-  const expected = { read: true, write: false, execute: false };
-  for (const [label, name] of [["Write", "write"], ["Execute", "execute"], ["Read", "read"]] as const) {
+  assert.deepEqual([...view.pressed], [["Read", true], ["Write", false], ["Execute", false], ["Privileged", false]], "all four are always shown; a stored policy without Privileged shows it off");
+  const expected: Record<string, boolean> = { read: true, write: false, execute: false };
+  for (const [label, name] of [["Write", "write"], ["Execute", "execute"], ["Privileged", "privileged_execute"], ["Read", "read"]] as const) {
     expected[name] = !expected[name];
     view.click(label);
     await view.autosave();

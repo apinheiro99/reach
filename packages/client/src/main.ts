@@ -2,12 +2,15 @@
 import { CliError } from "@reach-mcp/shared/cli";
 import { BootstrapError } from "./bootstrap.ts";
 import { clientLogDir } from "./client-log.ts";
+import { brokerMain } from "./privileged-broker.ts";
 import { CLIENT_USAGE, createClientLog, parseClientArgs, startClient, type RunningClient } from "./runtime.ts";
 
 // Distinct from 1 (crash) and 2 (usage): the Linux unit lists it in RestartPreventExitStatus so a refused Client never restarts in a loop.
 const REFUSED_EXIT_CODE = 3;
 
 const argv = process.argv.slice(2);
+// The installer-owned privileged broker runs from the same install, as root/SYSTEM, for one request; it never starts a Client.
+if (argv[0] === "--privileged-broker") process.exit(await brokerMain(argv.slice(1)));
 const log = createClientLog(clientLogDir(argv));
 // A monitor only records: the default crash behavior (and the unit's restart) is unchanged.
 process.on("uncaughtExceptionMonitor", (error) => log.log("CRITICAL", "main", `unexpected fatal error: ${error.name}: ${error.message}`));

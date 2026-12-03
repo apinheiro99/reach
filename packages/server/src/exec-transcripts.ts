@@ -10,7 +10,8 @@ import { redact } from "@reach-mcp/shared/logging";
 import type { LogSettings, RotatingTextWriter } from "@reach-mcp/shared/logging";
 
 export type ExecKey = { request_id: string; client_id: string; project_id: string };
-export type ExecStart = ExecKey & { timeout_ms: number; command: string; cwd: string };
+/** `privileged` marks an exec_run_privileged (root/SYSTEM through the broker); absent on ordinary commands and older records. */
+export type ExecStart = ExecKey & { timeout_ms: number; command: string; cwd: string; privileged?: boolean };
 export type ExecTranscript = ExecStart & {
   started_at: string;
   /** `running` until a terminal record exists; then `ok` or an error code; `EXEC_INDETERMINATE` when the Server stopped waiting or the command's processes outlived their cleanup. */
@@ -53,13 +54,13 @@ export class ExecTranscriptStore implements ExecTranscripts {
     this.#deps = deps;
   }
 
-  start({ command, cwd, timeout_ms, ...key }: ExecStart): void {
-    this.#record(key, { event: "start", timeout_ms, cwd: redact(cwd) });
+  start({ command, cwd, timeout_ms, privileged, ...key }: ExecStart): void {
+    this.#record(key, { event: "start", timeout_ms, cwd: redact(cwd), ...(privileged ? { privileged } : {}) });
     this.#text(key, "command", command);
   }
 
   finish(key: ExecKey, status: string, response: ResponseEnvelope): void {
-    if (response.ok && response.result.op === "exec_run") {
+    if (response.ok && (response.result.op === "exec_run" || response.result.op === "exec_run_privileged")) {
       const { exit_code, signal, timed_out, stdout, stderr, stdout_truncated, stderr_truncated } = response.result;
       this.#text(key, "stdout", stdout);
       this.#text(key, "stderr", stderr);
@@ -126,7 +127,7 @@ function parse(text: string): StoredRecord[] {
 function assemble(start: StoredRecord, records: StoredRecord[]): ExecTranscript {
   const joined = (field: TextField) => records.flatMap((r) => (r.event === "chunk" && r.field === field ? [r.text ?? ""] : [])).join("");
   const end = records.find((r) => r.event === "end");
-  const { request_id, client_id, project_id, timeout_ms, cwd } = start;
+  const { request_id, client_id, project_id, timeout_ms, cwd, privileged } = start;
   const outcome = end && { ended_at: end.time, exit_code: end.exit_code, signal: end.signal, timed_out: end.timed_out, stdout_truncated: end.stdout_truncated, stderr_truncated: end.stderr_truncated, error: end.error };
   return {
     request_id,
@@ -135,6 +136,7 @@ function assemble(start: StoredRecord, records: StoredRecord[]): ExecTranscript 
     started_at: start.time,
     timeout_ms: timeout_ms as number,
     cwd: cwd as string,
+    ...(privileged ? { privileged } : {}),
     status: end?.status ?? "running",
     // Only what the terminal record holds.
     ...(outcome && (Object.fromEntries(Object.entries(outcome).filter(([, value]) => value !== undefined)) as Partial<ExecTranscript>)),

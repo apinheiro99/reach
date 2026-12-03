@@ -24,6 +24,8 @@ const DESCRIPTIONS: Record<Op, string> = {
   fs_edit: "Replace text inside an existing file.",
   fs_remove: "Move a file to the project's trash folder.",
   exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Linux (/bin/sh) and Windows (cmd.exe); one command per project at a time (BUSY).",
+  exec_run_privileged:
+    "Run one non-interactive command as root (Linux) or SYSTEM (Windows) in a project that grants Privileged Execute, through the installer-owned broker. Administrative authority: the project root sets the starting directory only and is no sandbox. One privileged command per Client at a time (BUSY).",
   git_read: "Read-only Git inspection of a project that grants Read (Execute not needed): git.action is status, diff, log or show, with typed arguments only; nothing can change the repository. Optional repo selects a project-relative nested repository when the project root holds several; omitted, the root itself must be a repository.",
 };
 
@@ -40,6 +42,7 @@ const ANNOTATIONS: Record<Op, typeof READ | { readOnlyHint: false; destructiveHi
   fs_edit: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   fs_remove: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   exec_run: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  exec_run_privileged: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
 };
 
 const TARGET = { client_id: ClientId, project_id: ProjectId };
@@ -99,17 +102,19 @@ export function buildMcpServer({ config, connections, proposals, serverBuild, tr
   server.registerTool(
     "reach_exec_log_get",
     {
-      description: "Read the transcript of an exec_run (command, directory, output and outcome): the one with request_id, or the latest of the project. Needs the project's Execute capability; secrets are redacted.",
+      description: "Read the transcript of an exec_run or exec_run_privileged (command, directory, output, outcome; privileged=true marks an elevated one): the one with request_id, or the latest of the project. Needs the capability of the operation that produced it; secrets are redacted.",
       inputSchema: z.strictObject({ ...TARGET, request_id: RequestId.optional() }),
       annotations: { ...READ, title: "Read a command transcript" },
     },
     ({ client_id, project_id, request_id }: { client_id: string; project_id: string; request_id?: string | undefined }): CallToolResult => {
       const project = config.effectivePoliciesFor(client_id)?.find((p) => p.project_id === project_id);
       if (!project) return toolError({ code: "NOT_FOUND", message: "unknown client or project" });
-      const denial = capabilityDenial(project.capabilities, "exec_run");
-      if (denial) return toolError(denial);
+      if (!project.capabilities.execute && !project.capabilities.privileged_execute) return toolError({ code: "DENIED", message: "project does not grant execute" });
       const transcript = transcripts.read(client_id, project_id, request_id);
       if (!transcript) return toolError({ code: "NOT_FOUND", message: "no transcript found" });
+      // A transcript is readable only under the grant of the operation that produced it.
+      const denial = capabilityDenial(project.capabilities, transcript.privileged ? "exec_run_privileged" : "exec_run");
+      if (denial) return toolError(denial);
       return { content: [{ type: "text", text: JSON.stringify(transcript) }], structuredContent: transcript };
     },
   );
