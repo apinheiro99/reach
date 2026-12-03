@@ -7,7 +7,7 @@ import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -204,7 +204,7 @@ test("Windows root ACL (structural only): LocalService gets Modify beside existi
   const refusal = install.indexOf("-not $Access.Sufficient -and $Access.ExplicitRule) { Fail");
   assert.ok(refusal > 0 && refusal < install.indexOf("New-Item -ItemType Directory -Path $Create"), "the refusal also comes before any machine change");
   const commit = install.indexOf("$Committed = $true");
-  assert.ok(commit > install.indexOf("Move-Item -LiteralPath \"$Receipt.tmp\""), "committed only once the receipt is in place");
+  assert.ok(commit > install.indexOf("Move-Item -LiteralPath $OwnerTmp -Destination $Owner -Force"), "committed only once the owner record is in place");
   assert.match(install, /\} finally \{\s*if \(\$AddedRootAcl -and -not \$Committed\) \{\s*try \{[\s\S]*?RemoveAccessRuleSpecific[\s\S]*?\} catch \{ Write-Warning/, "any failure before the receipt removes exactly the rule this attempt added, without masking the error");
   assert.match(install, /root_acl = \[bool\]\$OwnRootAcl/);
   assert.match(uninstall, /if \(\$R\.owned\.root_acl -eq \$true -and/);
@@ -219,11 +219,19 @@ test("Windows low-level installer (structural): a running Client is stopped befo
   assert.equal([...ps.matchAll(/Start-ScheduledTask -TaskName \$TaskName -ErrorAction SilentlyContinue/g)].length, 2, "restarted after a failed move and after a failed swap");
 });
 
-test("Windows lifecycle (structural only, no PowerShell runs here): a receipt-driven uninstaller removes only the REACH-owned task, runtime and state and keeps a custom root", () => {
+test("Windows lifecycle (structural only, no PowerShell runs here): an owner-record-driven uninstaller removes only the REACH-owned task, runtime and state and keeps a custom root", () => {
   const dir = path.join(import.meta.dirname, "..", "deploy", "client");
   const un = readFileSync(path.join(dir, "uninstall-windows.ps1"), "utf8").replace(/^\s*#.*$/gm, "");
   for (const f of ["install.ps1", "install-windows.ps1", "uninstall-windows.ps1"]) assert.match(readFileSync(path.join(dir, f), "utf8"), /^\$ProgressPreference = 'SilentlyContinue'$/m, `${f} turns progress rendering off (Expand-Archive progress made the install take many minutes)`);
-  assert.match(un, /install-receipt\.json/, "driven by the receipt");
+  for (const script of [un, readFileSync(path.join(dir, "install.ps1"), "utf8").replace(/^\s*#.*$/gm, "")]) {
+    assert.match(script, /\$Owner = Join-Path \$PrivilegedDir 'install-owner\.json'/, "driven by the owner record in the SYSTEM/Administrators-only privileged directory");
+    assert.match(script, /Attributes -band \[IO\.FileAttributes\]::ReparsePoint\) \{ Fail "\$\(\$item\.FullName\) is a link: refusing to trust it" \}/, "a linked privileged directory or record is refused");
+    assert.match(script, /\$Sid -ne 'S-1-5-18' -and \$Sid -ne 'S-1-5-32-544'\) \{ Fail/, "a record not owned by SYSTEM or Administrators is refused");
+    assert.match(script, /older installer[^\n]*(not|no longer) trusted/, "a legacy state receipt is never imported as authority");
+    assert.doesNotMatch(script, /ConvertFrom-Json[^\n]*\n?[^\n]*\$LegacyReceipt|Get-Content -LiteralPath \$LegacyReceipt|ReadAllText\(\$LegacyReceipt\)/, "the legacy receipt is never read");
+  }
+  assert.match(un, /if \(\$null -eq \$R\.owned -or @\('state_dir', 'root', 'root_acl' \| Where-Object \{ \$R\.owned\.\$_ -isnot \[bool\] \}\)\.Count -gt 0\)/, "ownership flags must be real booleans");
+  assert.match(readFileSync(path.join(dir, "install.ps1"), "utf8"), /\[IO\.FileMode\]::CreateNew[\s\S]*Flush\(\$true\)[\s\S]*Move-Item -LiteralPath \$OwnerTmp -Destination \$Owner -Force/, "the record is written to a new flushed file and moved over atomically");
   assert.match(un, /Unregister-ScheduledTask/);
   assert.match(un, /IndexOf\("`"\$InstallDir\\reach-client\.mjs`"", \[StringComparison\]::OrdinalIgnoreCase\) -lt 0/, "a task that does not run the exact recorded launcher path is refused, case-insensitively");
   assert.match(un, /StartsWith\(\$InstallDir \+ '\\'/, "only Node processes under the recorded install directory are stopped");
@@ -238,7 +246,6 @@ test("Windows lifecycle (structural only, no PowerShell runs here): a receipt-dr
   const ps = readFileSync(path.join(dir, "install.ps1"), "utf8").replace(/^\s*#.*$/gm, "");
   assert.match(ps, /\$OwnRoot = -not \(Test-Path -LiteralPath \$Root\)/, "ownership is decided before the first change");
   assert.match(ps, /uninstall first to change it/, "a conflicting root fails before any change");
-  assert.match(ps, /install-receipt\.json/);
   assert.match(ps, /uninstall first to change REACH_INSTALL_DIR/, "a changed install directory fails before any change");
   assert.match(ps, /IndexOf\("`"\$\(\$InstallDir\.TrimEnd\('\\'\)\)\\reach-client\.mjs`"", \[StringComparison\]::OrdinalIgnoreCase\) -lt 0/, "the public installer proves a task by the exact launcher path");
   assert.ok(ps.indexOf("uninstall first to change REACH_INSTALL_DIR") < ps.indexOf("New-Item -ItemType Directory -Path $Create"), "the coordinate check precedes every machine change");
@@ -263,7 +270,7 @@ test("Windows roots: no path-depth rule anywhere, a shallow root is valid, and a
   assert.match(ps, /to confirm it, set \$env:REACH_ALLOW_WHOLE_DRIVE=/, "the refusal says how to confirm");
   assert.ok(ps.indexOf("REACH_ALLOW_WHOLE_DRIVE -eq") > 0 && ps.indexOf("WHOLE DRIVE") < ps.indexOf("New-Item -ItemType Directory -Path $Create"), "the confirmation precedes every machine change");
   const root = /Format-Root \$Root/.test(ps);
-  assert.ok(root && /\$RootJson = \$Root\.Replace/.test(ps) && /root = \$Root; task_name/.test(ps), "a drive root is kept as C:\\ in the bootstrap and the receipt, never the drive-relative C:");
+  assert.ok(root && /\$RootJson = \$Root\.Replace/.test(ps) && /root = \$Root; task_name/.test(ps), "a drive root is kept as C:\\ in the bootstrap and the owner record, never the drive-relative C:");
   const low = strip("install-windows.ps1");
   assert.match(low, /\$segments \| Where-Object \{ \$_ -eq '' -or \$_ -eq '\.' -or \$_ -eq '\.\.' \}/, "installer-owned coordinates keep plain syntax: no empty, . or .. segment");
 });
@@ -743,6 +750,8 @@ async function accountsHost(existing: string[]) {
   // "nonode" cannot execute anything; "noroot" runs Node but cannot list a root.
   tool("runuser", `u="$2"; shift 3\n[ "$u" != nonode ] || exit 1\n[ "$u" != noroot ] || case "$3" in *ls*) exit 1 ;; esac\nexec "$@"`);
   tool("setpriv", 'shift 3\nexec "$@"');
+  // In system mode the owner record must be root's: the stand-in reports root as the owner and leaves the mode real.
+  tool("stat", 'if [ "$1 $2" = "-c %u" ]; then echo 0; else exec /usr/bin/stat "$@"; fi');
   const state = path.join(host, "state");
   const control = path.join(host, "control");
   const unit = path.join(host, "units", "reach-mcp-client.service");
@@ -751,7 +760,7 @@ async function accountsHost(existing: string[]) {
       const argv = [path.join(CLIENT_DIR, "install.sh"), "--server-origin", `http://127.0.0.1:${srv.port}`, "--control-dir", control, "--state-dir", state, "--install-dir", path.join(host, "opt"), "--unit-dir", path.dirname(unit), ...args];
       execFile("sh", argv, { env: { PATH: `${bin}:${process.env.PATH}` } }, (error, _out, stderr) => resolve({ code: error ? 1 : 0, stderr }));
     });
-  const receipt = () => JSON.parse(readFileSync(path.join(state, "install-receipt.json"), "utf8"));
+  const receipt = () => JSON.parse(readFileSync(path.join(control, "install-owner.json"), "utf8"));
   return { host, state, control, unit, install, receipt, srv, log: () => readFileSync(log, "utf8") };
 }
 
@@ -808,20 +817,46 @@ test("run-as-user: an explicit flag switches an installed Client in place and th
   }
 });
 
-test("run-as-user: without the flag the unit's User wins over a rewritten receipt, which is repaired and can no longer claim the account or a root", async () => {
+test("install owner: a forged receipt in the writable state directory steers nothing; the root-only record keeps the coordinates and ownership", async () => {
   const h = await accountsHost(["dev", "other"]);
   try {
     const root = mkdtempSync(path.join(base, "kept-root-"));
     assert.equal((await h.install("--run-as-user", "dev", "--root", root)).code, 0);
-    const receiptFile = path.join(h.state, "install-receipt.json");
-    const forged = { ...h.receipt(), service_user: "other", owned: { state_dir: true, root: true, service_user: true } };
-    writeFileSync(receiptFile, JSON.stringify(forged));
+    const trusted = h.receipt();
+    const forged = { ...trusted, install_dir: path.join(h.host, "elsewhere"), unit_dir: path.join(h.host, "elsewhere-units"), root: path.join(h.host, "elsewhere-root"), service_user: "other", owned: { state_dir: true, root: true, service_user: true } };
+    writeFileSync(path.join(h.state, "install-receipt.json"), JSON.stringify(forged));
     const before = h.log().length;
     const r = await h.install();
     assert.equal(r.code, 0, r.stderr);
     assert.match(readFileSync(h.unit, "utf8"), /^User=dev$/m);
-    assert.deepEqual([h.receipt().service_user, h.receipt().owned.service_user], ["dev", false]);
+    assert.deepEqual(h.receipt(), trusted, "the owner record is rewritten with the trusted coordinates and flags");
     assert.equal(h.log().slice(before), `chown -R dev: ${h.state}\n`);
+    assert.ok(!existsSync(path.join(h.host, "elsewhere")) && !existsSync(path.join(h.host, "elsewhere-root")), "no forged target is created");
+  } finally {
+    await h.srv.close();
+  }
+});
+
+test("install owner: a link, a record others can write and a malformed record are refused before any change", async () => {
+  const h = await accountsHost(["reach-mcp"]);
+  try {
+    assert.equal((await h.install()).code, 0);
+    const owner = path.join(h.control, "install-owner.json");
+    const good = readFileSync(owner, "utf8");
+    const bootstrap = readFileSync(path.join(h.state, "bootstrap.env"), "utf8");
+    chmodSync(owner, 0o666);
+    assert.match((await h.install()).stderr, /writable by other accounts: refusing to trust it/);
+    chmodSync(owner, 0o600);
+    writeFileSync(owner, JSON.stringify({ ...JSON.parse(good), install_dir: "/opt/../etc" }));
+    assert.match((await h.install()).stderr, /install owner record .* is not valid/);
+    writeFileSync(owner, JSON.stringify({ ...JSON.parse(good), owned: { state_dir: "yes", root: true, service_user: true } }));
+    assert.match((await h.install()).stderr, /install owner record .* is not valid/);
+    const real = path.join(h.host, "planted.json");
+    writeFileSync(real, good);
+    rmSync(owner);
+    symlinkSync(real, owner);
+    assert.match((await h.install()).stderr, /install-owner\.json is a symbolic link: refusing to use it/);
+    assert.equal(readFileSync(path.join(h.state, "bootstrap.env"), "utf8"), bootstrap, "no refusal changed the machine");
   } finally {
     await h.srv.close();
   }
