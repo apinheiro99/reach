@@ -2,7 +2,7 @@
 // complete candidate first and swaps it in only when everything validated, so an invalid file never replaces the last
 // good configuration. The file format is an implementation detail. Each Client is stored with its Ed25519 PUBLIC key
 // only; the private key never reaches the Server. Physical roots belong to the remote Client host and are never checked against this machine's filesystem.
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
@@ -158,6 +158,8 @@ const omitPending = (client: ServerConfig["clients"][number]): ServerConfig["cli
 const statusOf = (client: ServerConfig["clients"][number]): ClientStatus => (client.enabled ? "enabled" : client.pending ? "pending" : "disabled");
 
 const problemsOf = (error: z.ZodError): string[] => error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`);
+/** Config revision token: 128 random bits, its own primitive (randomUUID stays the request-id generator in connections.ts). */
+const newRevision = (): string => randomBytes(16).toString("hex");
 
 function parseConfig(text: string): ServerConfig {
   let json: unknown;
@@ -181,7 +183,7 @@ export class StaleRevisionError extends Error {
 export class ServerConfigStore {
   #active: ServerConfig | null = null;
   /** Opaque equality token of the active snapshot, renewed on every load and every successful write; callers only compare it. */
-  #revision: string = randomUUID();
+  #revision: string = newRevision();
   readonly #path: string;
 
   constructor(configPath: string) {
@@ -351,7 +353,7 @@ export class ServerConfigStore {
 
   #setActive(config: ServerConfig): void {
     this.#active = config;
-    this.#revision = randomUUID();
+    this.#revision = newRevision();
   }
 
   #requireRegistered(clientId: string): void {
