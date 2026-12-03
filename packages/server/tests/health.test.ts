@@ -44,7 +44,7 @@ test("/health uses the same bearer owner: missing or wrong is 401; only GET; oth
 
 test("inactive config: /health is a controlled 503 with no body, with or without a bearer", async () => {
   const config = new ServerConfigStore("/nonexistent/config.json");
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9" });
   const server = createHttpServer({ config, connections, proposals: new ProposalStore({ path: "/nonexistent/p.json", config, connections }), serverBuild: "srv-9", repositoryCommit: "abc1234", uptimeSeconds: () => 42.9 });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.address() as import("node:net").AddressInfo).port;

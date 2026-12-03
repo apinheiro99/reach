@@ -25,7 +25,7 @@ async function start(options: { artifacts?: boolean; deploymentStatus?: unknown 
   const logs = path.join(base, "logs");
   const file = path.join(base, "config.json");
   const config = new ServerConfigStore(file);
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "v2026.11.000042", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "v2026.11.000042" });
   const proposals = new ProposalStore({ path: path.join(base, "proposal.json"), config, connections });
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "v2026.11.000042", repositoryCommit: "abcdef1234567890", uptimeSeconds: () => 90, logsDir: logs, privateDir: base, ...(options.deploymentStatus === undefined ? {} : { deploymentStatusFile: statusFile(base, options.deploymentStatus) }), ...(options.artifacts ? { artifactsDir: base } : {}) }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));

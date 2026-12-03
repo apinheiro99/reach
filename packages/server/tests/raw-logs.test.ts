@@ -46,7 +46,7 @@ test("Raw Logs read: a canonical file returns its exact text, and every other id
 async function start() {
   const { dir } = logDir();
   const config = new ServerConfigStore(path.join(path.dirname(dir), "config.json"));
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "v1", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "v1" });
   const proposals = new ProposalStore({ path: path.join(path.dirname(dir), "proposal.json"), config, connections });
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "v1", repositoryCommit: "abc", uptimeSeconds: () => 1, logsDir: dir }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));

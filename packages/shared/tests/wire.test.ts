@@ -17,7 +17,8 @@ import {
   FS_ERROR_CODES,
   MUTATION_INDETERMINATE_ERROR,
   HandshakeReply,
-  incompatibleBuildError,
+  incompatibleError,
+  PROTOCOL_VERSION,
   capabilityDenial,
   isMutation,
   requiredCapability,
@@ -59,14 +60,22 @@ test("handshake: a valid hello parses; empty identity or build, malformed key or
   for (const bad of [{ kind: "challenge" }, { kind: "challenge", nonce: "short" }, { kind: "challenge", nonce: "N".repeat(43), extra: 1 }]) assert.equal(ServerChallenge.safeParse(bad).success, false);
 });
 
-test("there is no protocol field or version negotiation anywhere in the contract", () => {
+test("one protocol version axis: an optional positive integer on the hello, exact value only, and no ranges or negotiation anywhere in the contract", () => {
+  assert.equal(PROTOCOL_VERSION, 1);
+  assert.ok(ClientHello.safeParse({ ...hello, protocol_version: PROTOCOL_VERSION }).success);
+  assert.ok(ClientHello.safeParse(hello).success, "a pre-protocol hello still parses, so the Server can keep it management-only for Update Client");
+  for (const bad of ["1", "1.0.0", 0, -1, 1.5, null, { min: 1 }]) assert.equal(ClientHello.safeParse({ ...hello, protocol_version: bad }).success, false, JSON.stringify(bad));
   assert.equal(ClientHello.safeParse({ ...hello, protocol: 1 }).success, false);
-  assert.equal(ClientHello.safeParse({ ...hello, protocol_version: "1.0.0" }).success, false);
+  // One-way migration boundary: a pre-protocol Server's hello schema is this strict schema without protocol_version, so it rejects a protocol-aware hello.
+  const PreProtocolClientHello = ClientHello.omit({ protocol_version: true });
+  assert.ok(PreProtocolClientHello.safeParse(hello).success, "the legacy schema still accepts a pre-protocol hello");
+  assert.equal(PreProtocolClientHello.safeParse({ ...hello, protocol_version: PROTOCOL_VERSION }).success, false, "a pre-protocol Server refuses a protocol-aware Client before admission");
+  assert.equal(HandshakeReply.safeParse({ kind: "welcome", server_build: "b", compatible: true, protocol_version: 1 }).success, false, "the welcome stays the frame pre-protocol Clients parse");
   assert.equal(RequestEnvelope.safeParse(request({ op: "git_read", git: { action: "status" } }, { protocol: 1 })).success, false);
   const dir = path.join(import.meta.dirname, "../src/wire");
   for (const file of readdirSync(dir)) {
     const text = readFileSync(path.join(dir, file), "utf8");
-    assert.ok(!/protocol_version|protocolVersion|semver|negotiat.*\(/i.test(text.replace(/\/\/.*$/gm, "")), `${file} must not define version negotiation`);
+    assert.ok(!/semver|min_protocol|max_protocol|protocol_range|negotiat.*\(/i.test(text.replace(/\/\/.*$/gm, "")), `${file} must not define version ranges or negotiation`);
   }
 });
 
@@ -83,13 +92,13 @@ test("a submitted value is never echoed: validation errors name paths and codes 
   assert.ok(!JSON.stringify(stripped).includes("cred-marker"));
 });
 
-test("handshake replies: welcome or a compact rejection carrying the build identifiers", () => {
+test("handshake replies: welcome or a compact rejection carrying the protocol versions and build identifiers", () => {
   assert.ok(HandshakeReply.safeParse({ kind: "welcome", server_build: "build-2026.11.0001", compatible: true }).success);
   assert.equal(HandshakeReply.safeParse({ kind: "welcome", server_build: "b", compatible: false }).success, false, "a welcome is always compatible");
-  const reject = { kind: "reject", server_build: "build-2026.11.0009", error: incompatibleBuildError("build-2026.11.0001", "build-2026.11.0009") };
+  const reject = { kind: "reject", server_build: "build-2026.11.0009", error: incompatibleError(null, PROTOCOL_VERSION, "build-2026.11.0001", "build-2026.11.0009") };
   assert.ok(HandshakeReply.safeParse(reject).success);
   assert.equal(reject.error.code, "INCOMPATIBLE_BUILD");
-  assert.deepEqual(reject.error.details, { client_build: "build-2026.11.0001", server_build: "build-2026.11.0009" });
+  assert.deepEqual(reject.error.details, { client_protocol: "missing", server_protocol: PROTOCOL_VERSION, client_build: "build-2026.11.0001", server_build: "build-2026.11.0009" });
   assert.ok(BuildCompatibility.safeParse({ compatible: false, error: reject.error }).success);
   assert.equal(BuildCompatibility.safeParse({ compatible: false }).success, false);
   assert.equal(BuildCompatibility.safeParse({ compatible: true, range: ">=1" }).success, false, "no ranges or negotiation data");

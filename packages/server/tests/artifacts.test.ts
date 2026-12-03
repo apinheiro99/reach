@@ -31,7 +31,7 @@ async function start(options: { artifacts?: boolean; active?: boolean } = {}) {
   writeFileSync(path.join(source, "empty.bin"), "");
   const file = path.join(dir, "config.json");
   const config = new ServerConfigStore(file);
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a" });
   const proposals = new ProposalStore({ path: path.join(dir, "proposal.json"), config, connections });
   const events: AuditEvent[] = [];
   const audit: Audit = { record: (e) => void events.push(e) };

@@ -38,7 +38,7 @@ export type TestClient = {
 /** The Client WebSocket endpoint of a service origin: plain ws:// is the V1 transport. */
 export const clientEndpoint = (serviceUrl: string): string => `${serviceUrl.replace(/^http/, "ws")}/client`;
 
-export function startTestClient(options: { serviceUrl: string; runId: string; name: string; build: string; identity?: { privateKey: string } }): TestClient {
+export function startTestClient(options: { serviceUrl: string; runId: string; name: string; build: string; protocolVersion?: number | null; identity?: { privateKey: string } }): TestClient {
   const base = realpathSync(mkdtempSync(path.join(tmpdir(), "reach-e2e-client-")));
   const anchor = path.join(base, "anchor");
   const parent = path.join(base, "outside");
@@ -49,7 +49,7 @@ export function startTestClient(options: { serviceUrl: string; runId: string; na
   const bootstrap = parseBootstrap(`REACH_SERVER_URL=${clientEndpoint(options.serviceUrl)}\nREACH_CLIENT_ID=${id}\nREACH_CLIENT_IDENTITY_KEY=${key.privateKey}\nREACH_ROOTS=${JSON.stringify([anchor])}\n`, { allowInsecureWs: true });
   const dispatcher = new ClientDispatcher();
   const log = createClientLog(path.join(base, "logs"));
-  const transport = new ClientTransport(bootstrap, { build: options.build, handler: dispatcher, logger: log, onLogging: log.apply, outbox: log.outbox });
+  const transport = new ClientTransport(bootstrap, { build: options.build, ...(options.protocolVersion !== undefined ? { protocolVersion: options.protocolVersion } : {}), handler: dispatcher, logger: log, onLogging: log.apply, outbox: log.outbox });
   transport.start();
   const stop = () => transport.stop();
   return {

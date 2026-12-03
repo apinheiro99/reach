@@ -7,7 +7,7 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { importPrivateKey } from "@reach-mcp/shared/identity";
 import { generateIdentityKey, newNonce, verifyClientAuth } from "@reach-mcp/shared/identity";
-import { ClientHello } from "@reach-mcp/shared/wire";
+import { ClientHello, PROTOCOL_VERSION } from "@reach-mcp/shared/wire";
 import { clientNonceOf, SERVER_KEY, serverProof } from "./proof-fixture.ts";
 import { signTrustRotation } from "@reach-mcp/shared/identity";
 import { ClientDispatcher, ClientTransport, loadBootstrap, parseBootstrap, type FrameHandler, type TransportOptions } from "../src/index.ts";
@@ -133,6 +133,7 @@ test("auth: no credential on the upgrade or in the URL, one hello signed over th
   assert.equal(seen.headers["sec-websocket-protocol"], undefined, "no subprotocol");
   const hello = ClientHello.parse(seen.frames[0]);
   assert.deepEqual([hello.client_id, hello.client_build, hello.public_key], ["laptop-1", "build-1", KEY.publicKey]);
+  assert.equal(hello.protocol_version, PROTOCOL_VERSION, "the hello declares the shared protocol version, independent of the build");
   assert.equal(verifyClientAuth(hello.public_key, seen.nonce, hello.client_nonce!, "laptop-1", hello.signature), true, "the signature proves possession over this connection's challenge");
   assert.equal(hello.display_name, suggestClientDisplayName(), "the hello carries the hostname suggestion, never part of the signed identity");
   assert.ok(!JSON.stringify(seen.frames).includes(CRED), "the private key never travels");

@@ -18,7 +18,8 @@ import {
   type ClientUpdateState,
   type PolicyRefusalReason,
   failureResponse,
-  incompatibleBuildError,
+  incompatibleError,
+  PROTOCOL_VERSION,
   isCommand,
   isMutation,
   MUTATION_INDETERMINATE_ERROR,
@@ -46,10 +47,8 @@ import { UpdateLifecycle, type UpdateStatus, type UpdateView } from "./update-li
 
 export type ConnectionOptions = {
   config: ServerConfigStore;
-  /** This Server's own opaque build identifier, sent in the welcome and in build refusals. */
+  /** This Server's own opaque build identifier: release/update identity, sent in the welcome and in refusals, never a compatibility input. */
   serverBuild: string;
-  /** The whole compatibility rule: true or false for a Client's opaque build identifier. */
-  isBuildCompatible: (clientBuild: string) => boolean;
   /** The live runtime knobs; default: the Server config's. Read at the moment each value is needed, so a config change applies without a restart. */
   settings?: () => RuntimeSettings;
   /** Time a new socket has to deliver its hello. Overrides the setting (tests). */
@@ -78,7 +77,7 @@ export type ConnectionOptions = {
 /** Recent forwarded lines kept per Client to drop replays; larger than the Client's own unacknowledged tail. */
 const CLIENT_LINES_REMEMBERED = 1000;
 
-type Session = { clientId: string; socket: WebSocket; build: string; compatible: boolean; updateCapable: boolean; connectedSince: number; lastSeen: number; repeatedRefusal: boolean };
+type Session = { clientId: string; socket: WebSocket; build: string; protocolVersion: number | null; compatible: boolean; updateCapable: boolean; connectedSince: number; lastSeen: number; repeatedRefusal: boolean };
 type Handshake = { nonce: string; clientNonce: string | null };
 type Rotation = { id: string; session: Session; settle: (result: RotationResult) => void; cancel: () => void };
 export type { UpdateStatus, UpdateView } from "./update-lifecycle.ts";
@@ -89,7 +88,7 @@ type Pending = { session: Session; op: Operation["op"]; settle: (response: Respo
 /** The policy refusal a Client has standing: its latest cause, when it was last reported (Server time) and how many times in a row. */
 export type PolicyRefusal = { reason: PolicyRefusalReason; project_id?: string; refused_at: number; occurrences: number };
 
-export type SessionStatus = { client_id: string; client_build: string; compatible: boolean; update_capable: boolean; update: UpdateStatus | null; connected_since: number; last_seen: number; online: boolean };
+export type SessionStatus = { client_id: string; client_build: string; protocol_version: number | null; compatible: boolean; update_capable: boolean; update: UpdateStatus | null; connected_since: number; last_seen: number; online: boolean };
 
 const withProof = (proof: ServerProof | undefined) => (proof ? { proof } : {});
 const AUTH_FAILED: WireError = { code: "AUTH_FAILED", message: "authentication failed" };
@@ -353,7 +352,7 @@ export class ClientConnectionRegistry {
   }
 
   status(): SessionStatus[] {
-    return [...this.#sessions.values()].map((s) => ({ client_id: s.clientId, client_build: s.build, compatible: s.compatible, update_capable: s.updateCapable, update: this.#updates.status(s.clientId), connected_since: s.connectedSince, last_seen: s.lastSeen, online: !this.#isStale(s) }));
+    return [...this.#sessions.values()].map((s) => ({ client_id: s.clientId, client_build: s.build, protocol_version: s.protocolVersion, compatible: s.compatible, update_capable: s.updateCapable, update: this.#updates.status(s.clientId), connected_since: s.connectedSince, last_seen: s.lastSeen, online: !this.#isStale(s) }));
   }
 
   /** Terminates every stale session. */
@@ -380,7 +379,7 @@ export class ClientConnectionRegistry {
     if (denial) return refuse(denial);
     const session = this.#sessions.get(clientId);
     if (!session || this.#isStale(session) || session.socket.readyState !== WebSocket.OPEN) return refuse({ code: "NOT_FOUND", message: "client is offline" });
-    if (!session.compatible) return refuse(incompatibleBuildError(session.build, this.#options.serverBuild));
+    if (!session.compatible) return refuse(this.#incompatible(session.protocolVersion, session.build));
     if (this.#pending.size >= this.#maxPending) return refuse({ code: "INTERNAL", message: "too many pending requests" });
     if (this.#pending.has(requestId)) return refuse({ code: "BAD_REQUEST", message: "request id already in flight" });
     const commandMs = this.#commandMs(operation);
@@ -507,7 +506,8 @@ export class ClientConnectionRegistry {
     const nonce = handshake.nonce;
     const hello = parseWire(ClientHello, frame);
     if (!hello.ok) return this.#reject(socket, hello.error);
-    const { client_id: clientId, client_build: build, public_key: publicKey, signature, client_nonce: clientNonce, display_name: displayName, machine_uuid: machineUuid, update_capable: updateCapable } = hello.data;
+    const { client_id: clientId, client_build: build, public_key: publicKey, signature, client_nonce: clientNonce, display_name: displayName, machine_uuid: machineUuid, update_capable: updateCapable, protocol_version: protocol } = hello.data;
+    const protocolVersion = protocol ?? null;
     // The Server proves itself over the Client's own nonce, so a recorded answer cannot be replayed to another connection.
     const proofFor = (outcome: string): ServerProof | undefined => (clientNonce !== undefined ? this.#options.trust?.proof(outcome, clientNonce, nonce) : undefined);
     const reject = (error: WireError, serverBuild?: string): null => this.#reject(socket, error, serverBuild, proofFor(`reject:${error.code}`));
@@ -518,11 +518,12 @@ export class ClientConnectionRegistry {
     if ((clientNonce !== undefined || handshake.clientNonce !== null) && clientNonce !== (handshake.clientNonce ?? undefined)) return reject(AUTH_FAILED);
     const proven = key !== undefined && key !== null && (clientNonce !== undefined ? verifyClientAuth(key, nonce, clientNonce, clientId, signature) : verifyChallenge(key, nonce, clientId, signature));
     if (!proven) return reject(AUTH_FAILED);
-    // Only a known, Enabled Client may stay connected with an incompatible build (management only); everyone else is refused as before.
-    const compatible = this.#options.isBuildCompatible(build);
+    // Compatibility is exact protocol-version equality, never the build. A pre-protocol Client (no version) is incompatible.
+    // Only a known, Enabled Client may stay connected while incompatible (management only, so Update Client can recover it); everyone else is refused.
+    const compatible = protocolVersion === PROTOCOL_VERSION;
     // A compatible Client that never contributed a nonce would be a downgrade of the mutual handshake: refused when the Server has a trust key.
     if (compatible && clientNonce === undefined && this.#options.trust) return reject(AUTH_FAILED);
-    if (!compatible && known?.status !== "enabled") return reject(incompatibleBuildError(build, this.#options.serverBuild), this.#options.serverBuild);
+    if (!compatible && known?.status !== "enabled") return reject(this.#incompatible(protocolVersion, build), this.#options.serverBuild);
     if (!known) return reject(this.#register(clientId, publicKey, displayName, machineUuid) ? PENDING_APPROVAL : AUTH_FAILED);
     if (!this.#reconcileMachine(clientId, known.machineUuid, machineUuid)) return reject(AUTH_FAILED);
     if (known.status !== "enabled") return reject(known.status === "pending" ? PENDING_APPROVAL : CLIENT_DISABLED);
@@ -534,7 +535,7 @@ export class ClientConnectionRegistry {
       existing.socket.terminate();
     }
     const now = this.#now();
-    const session: Session = { clientId, socket, build, compatible, updateCapable: updateCapable === true, connectedSince: now, lastSeen: now, repeatedRefusal: false };
+    const session: Session = { clientId, socket, build, protocolVersion, compatible, updateCapable: updateCapable === true, connectedSince: now, lastSeen: now, repeatedRefusal: false };
     this.#sessions.set(clientId, session);
     this.#lastBuild.set(clientId, build);
     // A retry of an already logged refusal adds nothing; its outcome is logged by #onPolicyResult when it changes.
@@ -546,6 +547,11 @@ export class ClientConnectionRegistry {
     // No Auto Update decision here: the Client replays its durable receipt only after it handles this welcome, so deciding now could retry a
     // failed build. #onUpdateReceipt (or the next heartbeat, for a Client with no receipt) reconciles once that state has been observed.
     return session;
+  }
+
+  /** The one compatibility refusal of this Server for a Client's protocol version and build. */
+  #incompatible(clientProtocol: number | null, clientBuild: string): WireError {
+    return incompatibleError(clientProtocol, PROTOCOL_VERSION, clientBuild, this.#options.serverBuild);
   }
 
   /** The registered Client's status and stored key; with no active configuration it reads as registered and keyless, so nobody is registered or admitted. */

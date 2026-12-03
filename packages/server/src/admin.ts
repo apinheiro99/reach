@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { NO_AUDIT, type Audit } from "./audit.ts";
 import { ConfigError, parseClientAutoUpdateUpdate, parseClientDisplayNameUpdate } from "./config.ts";
 import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
+import { PROTOCOL_VERSION } from "@reach-mcp/shared/wire";
 import { renderAdminPage } from "./admin-page.ts";
 import { LOGO_PNG } from "./admin-ui/assets.ts";
 import { endpointCatalog } from "./endpoint-catalog.ts";
@@ -99,14 +100,14 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       const session = sessions.find((s) => s.client_id === c.client_id);
       const online = c.status === "enabled" && session?.online === true;
       // connected_since belongs to a live session only (last_seen is the heartbeat and belongs to Offline); update_available is the Server's own build comparison, so the browser compares nothing; the update facts come from the lifecycle by client id, so a terminal result survives a disconnect.
-      return { ...c, online, compatible: session?.compatible ?? null, update_capable: session?.update_capable ?? null, current_update: connections.updateView(c.client_id).current, last_update_result: connections.updateView(c.client_id).last, connected_since: online ? session.connected_since : null, update_available: online ? session.client_build !== deps.serverBuild : null, last_seen: connections.lastSeen(c.client_id), client_build: connections.lastBuild(c.client_id) ?? null, policy_refusal: connections.policyRefusal(c.client_id) };
+      return { ...c, online, compatible: session?.compatible ?? null, protocol_version: online ? session.protocol_version : null, update_capable: session?.update_capable ?? null, current_update: connections.updateView(c.client_id).current, last_update_result: connections.updateView(c.client_id).last, connected_since: online ? session.connected_since : null, update_available: online ? session.client_build !== deps.serverBuild : null, last_seen: connections.lastSeen(c.client_id), client_build: connections.lastBuild(c.client_id) ?? null, policy_refusal: connections.policyRefusal(c.client_id) };
     });
     const count = (status: string) => clients.filter((c) => c.status === status).length;
     // Operational state is one partition: a live compatible session is Online, a live incompatible (management-only) one is Incompatible, no live session is Offline.
     // The Enabled summary leaves out the Incompatible ones: each row's Access (c.status) is unchanged, and an Offline enabled Client still counts.
     const incompatible = clients.filter((c) => c.online && c.compatible === false).length;
     const live = clients.filter((c) => c.online).length;
-    return { server_build: deps.serverBuild, clients, counts: { total: clients.length, enabled: count("enabled") - incompatible, pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
+    return { server_build: deps.serverBuild, server_protocol: PROTOCOL_VERSION, clients, counts: { total: clients.length, enabled: count("enabled") - incompatible, pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
   };
 
   /** The log events with each Client's current display name beside its stable id; the stored lines are never rewritten. `window` describes

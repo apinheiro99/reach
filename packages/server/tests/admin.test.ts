@@ -16,7 +16,7 @@ const PRIVATE_ROOT = "/srv/admin-private-root";
 async function start(initialConfig = false) {
   const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-admin-")), "config.json");
   const config = new ServerConfigStore(file);
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a" });
   let syncs = 0;
   const realSync = connections.syncAllPolicies.bind(connections);
   connections.syncAllPolicies = () => (syncs++, realSync());

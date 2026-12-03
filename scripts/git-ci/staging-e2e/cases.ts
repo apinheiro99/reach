@@ -208,7 +208,7 @@ export const cases: Case[] = [
   },
   {
     id: "clients-summary-partition",
-    regression: "Task #261: a live build-incompatible Client is Incompatible, not Enabled or Online, while its Access stays ON; an offline enabled Client still counts Enabled; the browser never recomputes",
+    regression: "Task #261: a live protocol-incompatible Client is Incompatible, not Enabled or Online, while its Access stays ON; an offline enabled Client still counts Enabled; the browser never recomputes",
     async run(ctx) {
       const client = await enrol(ctx, "summary");
       const compatible = await clientsView(ctx);
@@ -224,9 +224,9 @@ export const cases: Case[] = [
       partition(offline);
       assert.equal(offline.counts.enabled, compatible.counts.enabled, "an offline enabled Client still counts Enabled");
       assert.equal(offline.counts.offline, compatible.counts.offline + 1, "and separately counts Offline");
-      const old = await ctx.startClient({ name: "summary", build: `e2e-old-${ctx.runId}`, identity: client.identity });
+      const old = await ctx.startClient({ name: "summary", build: `e2e-old-${ctx.runId}`, protocolVersion: null, identity: client.identity });
       ctx.onCleanup(async () => old.stop());
-      const incompatible = await ctx.until("the same Client live with an incompatible build", async () => {
+      const incompatible = await ctx.until("the same Client live with a pre-protocol hello", async () => {
         const row = await clientRow(ctx, client.id);
         return row?.online === true && row.compatible === false ? await clientsView(ctx) : null;
       });
@@ -240,19 +240,28 @@ export const cases: Case[] = [
   },
   {
     id: "incompatible-build-lifecycle",
-    regression: "Task #221: an incompatible Client is refused with INCOMPATIBLE_BUILD naming both exact builds when unknown, and a known enabled one stays live management-only; Admin reports the same two builds, never a browser inference",
+    regression: "Task #221 / #334: a pre-protocol Client is refused with INCOMPATIBLE_BUILD naming both protocol versions and both exact builds when unknown, and a known enabled one stays live management-only; a different build on the same protocol is compatible and still updatable; Admin reports the Server's facts, never a browser inference",
     async run(ctx) {
       const oldBuild = `e2e-old-${ctx.runId}`;
-      const refused = await ctx.startClient({ name: "refused", build: oldBuild });
+      const refused = await ctx.startClient({ name: "refused", build: oldBuild, protocolVersion: null });
       ctx.onCleanup(() => refused.retire(ctx.admin));
       await ctx.until("the unknown incompatible Client terminally refused", async () => refused.refusal()?.code === "INCOMPATIBLE_BUILD");
-      assert.deepEqual(refused.refusal()?.details, { client_build: oldBuild, server_build: ctx.build }, "the refusal names the Client build and the Server build");
+      const serverProtocol = (await clientsView(ctx)).server_protocol;
+      assert.deepEqual(refused.refusal()?.details, { client_protocol: "missing", server_protocol: serverProtocol, client_build: oldBuild, server_build: ctx.build }, "the refusal names both protocol versions and both builds");
       assert.equal(await clientRow(ctx, refused.id), undefined, "a refused unknown Client is never enrolled");
 
       const client = await enrol(ctx, "lifecycle");
       client.stop();
       await ctx.until("the stopped Client Offline", async () => (await clientRow(ctx, client.id))?.online === false);
-      const old = await ctx.startClient({ name: "lifecycle", build: oldBuild, identity: client.identity });
+      const mixed = await ctx.startClient({ name: "lifecycle", build: `e2e-mixed-${ctx.runId}`, identity: client.identity });
+      const compatibleRow = await ctx.until("a different build on the same protocol live and compatible", async () => {
+        const row = await clientRow(ctx, client.id);
+        return row?.online === true && row.compatible === true ? row : null;
+      });
+      assert.deepEqual([compatibleRow.protocol_version, compatibleRow.update_available], [serverProtocol, true], "mixed builds on one protocol are compatible and the build difference still offers Update");
+      mixed.stop();
+      await ctx.until("the mixed-build Client Offline", async () => (await clientRow(ctx, client.id))?.online === false);
+      const old = await ctx.startClient({ name: "lifecycle", build: oldBuild, protocolVersion: null, identity: client.identity });
       ctx.onCleanup(async () => old.stop());
       const view = await ctx.until("the enabled Client live and incompatible", async () => {
         const row = await clientRow(ctx, client.id);
