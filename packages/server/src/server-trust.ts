@@ -2,17 +2,27 @@
 // release envelope, together with the release epoch and the rotation chain. It lives in ONE file next to the Server config in the private
 // persistent root and is written atomically (mode 0600). The private key is never logged, returned or serialized anywhere else; a file that
 // exists but cannot be read is an error, never a reason to generate a new key (that would silently orphan every pinned Client).
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import path from "node:path";
-import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signReleaseEnvelope, signServerAuth, signTrustRotation, type TrustRotation } from "@reach-mcp/shared/identity";
-import type { ServerProof } from "@reach-mcp/shared/wire";
+import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signReleaseEnvelope, signServerAuth, signTrustRotation, verifyTrustRotation } from "@reach-mcp/shared/identity";
+import { TrustRotationStatement, type ServerProof } from "@reach-mcp/shared/wire";
+import { z } from "zod";
 import { sha256Hex } from "./auth.ts";
 
 /** Most rotation statements retained; a Client further behind than this must be re-bootstrapped. Equals the wire schema bound. */
 export const MAX_RETAINED_ROTATIONS = 32;
 
-type TrustState = { signing_key: string; release_epoch: number; release_digest: string | null; rotation_generation: number; rotations: TrustRotation[] };
+const Counter = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+/** The persisted aggregate. Each rotation reuses the canonical wire statement; the cross-field rules are checked in #read. */
+const TrustState = z.strictObject({
+  signing_key: z.string(),
+  release_epoch: Counter,
+  release_digest: z.string().regex(/^[0-9a-f]{64}$/).nullable(),
+  rotation_generation: Counter,
+  rotations: z.array(TrustRotationStatement).max(MAX_RETAINED_ROTATIONS),
+});
+type TrustState = z.infer<typeof TrustState>;
 
 export type ReleaseEnvelope = { release_epoch: number; manifest: string; signature: string };
 
@@ -29,27 +39,56 @@ export class ServerTrustStore {
   /** Loads the state, or creates it once when the file does not exist. */
   constructor(file: string) {
     this.#file = file;
-    this.#state = existsSync(file) ? ServerTrustStore.#read(file) : { signing_key: generateIdentityKey().privateKey, release_epoch: 0, release_digest: null, rotation_generation: 0, rotations: [] };
-    if (!existsSync(file)) {
+    const exists = lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+    this.#state = exists ? ServerTrustStore.#read(file) : { signing_key: generateIdentityKey().privateKey, release_epoch: 0, release_digest: null, rotation_generation: 0, rotations: [] };
+    if (!exists) {
       mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      this.#persist();
+      this.#persist(this.#state);
     }
+  }
+
+  /**
+   * The trust file holds the private key, so before it is read the PATH itself must be a regular file (a symlink is refused, never followed) and,
+   * on POSIX, carry no group/other permission bit. Windows mode bits do not reflect ACLs, so there the check is the regular-file/symlink part only
+   * and confidentiality rests on the private-state directory ACLs of the deployment; no ACL verification is claimed. Nothing is ever repaired.
+   */
+  static #isSafeFile(file: string): boolean {
+    const stat = lstatSync(file);
+    return stat.isFile() && (process.platform === "win32" || (stat.mode & 0o077) === 0);
   }
 
   static #read(file: string): TrustState {
     try {
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as TrustState;
-      importPrivateKey(parsed.signing_key);
-      const counters = [parsed.release_epoch, parsed.rotation_generation];
-      if (!counters.every((n) => Number.isSafeInteger(n) && n >= 0) || !Array.isArray(parsed.rotations) || (parsed.release_digest !== null && !/^[0-9a-f]{64}$/.test(parsed.release_digest))) throw new Error("shape");
+      if (!ServerTrustStore.#isSafeFile(file)) throw new Error("unsafe");
+      const parsed = TrustState.parse(JSON.parse(readFileSync(file, "utf8")));
+      const currentKey = publicKeyFromPrivate(importPrivateKey(parsed.signing_key));
+      if (!ServerTrustStore.#chainIsConsistent(parsed.rotations, parsed.rotation_generation, currentKey)) throw new Error("rotations");
       return parsed;
     } catch {
       throw new ServerTrustError();
     }
   }
 
-  #persist(): void {
-    writeFileDurable(this.#file, `${JSON.stringify(this.#state)}\n`);
+  /** Writes a candidate state durably; callers publish it into #state only after this returns. */
+  /**
+   * The retained rotations are in order, contiguous, end at the current generation and at the current key, and every link whose previous key is
+   * retained verifies. The oldest retained statement cannot be verified here when its predecessor was truncated away (its signing key is gone);
+   * that boundary is by design, since only MAX_RETAINED_ROTATIONS statements are kept.
+   */
+  static #chainIsConsistent(rotations: TrustState["rotations"], generation: number, currentKey: string): boolean {
+    if (rotations.length === 0) return generation === 0;
+    if (rotations.at(-1)?.new_public_key !== currentKey) return false;
+    let previous: string | null = null;
+    for (const [i, step] of rotations.entries()) {
+      if (step.generation !== generation - (rotations.length - 1 - i)) return false;
+      if (previous !== null && !verifyTrustRotation(previous, step)) return false;
+      previous = step.new_public_key;
+    }
+    return true;
+  }
+
+  #persist(state: TrustState): void {
+    writeFileDurable(this.#file, `${JSON.stringify(state)}\n`);
   }
 
   #key = () => importPrivateKey(this.#state.signing_key);
@@ -71,8 +110,9 @@ export class ServerTrustStore {
   envelope(manifest: Buffer): ReleaseEnvelope {
     const digest = sha256Hex(manifest);
     if (digest !== this.#state.release_digest) {
-      this.#state = { ...this.#state, release_epoch: this.#state.release_epoch + 1, release_digest: digest };
-      this.#persist();
+      const next = { ...this.#state, release_epoch: this.#state.release_epoch + 1, release_digest: digest };
+      this.#persist(next);
+      this.#state = next;
     }
     return { release_epoch: this.#state.release_epoch, manifest: manifest.toString("base64url"), signature: signReleaseEnvelope(this.#key(), this.#state.release_epoch, manifest) };
   }
@@ -82,7 +122,8 @@ export class ServerTrustStore {
     const next = generateIdentityKey();
     const generation = this.#state.rotation_generation + 1;
     const statement = signTrustRotation(this.#key(), generation, next.publicKey);
-    this.#state = { ...this.#state, signing_key: next.privateKey, rotation_generation: generation, rotations: [...this.#state.rotations, statement].slice(-MAX_RETAINED_ROTATIONS) };
-    this.#persist();
+    const candidate = { ...this.#state, signing_key: next.privateKey, rotation_generation: generation, rotations: [...this.#state.rotations, statement].slice(-MAX_RETAINED_ROTATIONS) };
+    this.#persist(candidate);
+    this.#state = candidate;
   }
 }

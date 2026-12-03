@@ -1,6 +1,7 @@
 // The Server trust key (ADR-0005): one persistent key and epoch owner, the signed handshake proof on welcome and reject, the signed release
 // envelope and the public trust-key route, and the downgrade guard. The private key never appears in anything observable.
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import fs from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -305,4 +306,126 @@ test("runtime: the Server creates its trust key next to its config on first star
   assert.equal(statSync(path.join(base, "private", "server-trust.json")).mode & 0o077, 0);
   assert.equal(await keyOf(), first, "the same key after a restart");
   void [IDLE, sha];
+});
+
+/** Makes every temp-file creation of the durable writer fail once, then restores it. */
+function failNextPersist(): void {
+  const realOpen = fs.openSync;
+  const spy = mock.method(fs, "openSync", (p: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+    if (String(p).endsWith(".tmp")) {
+      spy.mock.restore();
+      throw Object.assign(new Error("EIO persist"), { code: "EIO" });
+    }
+    return realOpen(p, flags, mode);
+  });
+}
+
+test("a failed envelope persist publishes nothing: epoch, digest and file stay old, a later attempt succeeds", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  const first = store.envelope(Buffer.from("manifest-1"));
+  const onDisk = readFileSync(file, "utf8");
+  failNextPersist();
+  assert.throws(() => store.envelope(Buffer.from("manifest-2")), /EIO persist/);
+  assert.equal(readFileSync(file, "utf8"), onDisk);
+  assert.equal(store.envelope(Buffer.from("manifest-1")).release_epoch, first.release_epoch, "the old release is still current in memory");
+  assert.equal(store.envelope(Buffer.from("manifest-2")).release_epoch, first.release_epoch + 1, "the next successful attempt advances once");
+});
+
+test("a failed rotate persist publishes nothing: key, generation and chain stay old", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  const key = store.publicKey();
+  const onDisk = readFileSync(file, "utf8");
+  failNextPersist();
+  assert.throws(() => store.rotate(), /EIO persist/);
+  assert.equal(store.publicKey(), key);
+  assert.equal(readFileSync(file, "utf8"), onDisk);
+  assert.equal(JSON.parse(onDisk).rotation_generation, 0);
+  const envelope = store.envelope(Buffer.from("m"));
+  assert.equal(verifyReleaseEnvelope(key, envelope.release_epoch, Buffer.from("m"), envelope.signature), true, "signing still uses the old key");
+  store.rotate();
+  assert.notEqual(store.publicKey(), key);
+  assert.equal(new ServerTrustStore(file).publicKey(), store.publicKey(), "a successful rotation is what restarts see");
+});
+
+/** A trust file after `rotations` real rotations, plus a helper that rewrites it and expects startup to refuse it. */
+function rotatedTrust(rotations: number): { file: string; state: { rotation_generation: number; rotations: { generation: number; new_public_key: string; signature: string }[]; [k: string]: unknown } } {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  for (let i = 0; i < rotations; i++) store.rotate();
+  return { file, state: JSON.parse(readFileSync(file, "utf8")) };
+}
+function refusesAtStartup(file: string, state: unknown): void {
+  writeFileSync(file, JSON.stringify(state));
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError);
+}
+
+test("persisted rotation chains that are valid load: none, full, and truncated to the retained bound", () => {
+  for (const n of [0, 3, MAX_RETAINED_ROTATIONS + 2]) {
+    const { file, state } = rotatedTrust(n);
+    assert.equal(state.rotations.length, Math.min(n, MAX_RETAINED_ROTATIONS));
+    assert.equal(new ServerTrustStore(file).publicKey(), new ServerTrustStore(file).publicKey());
+  }
+});
+
+test("a truncated chain still verifies every link after the oldest retained one", () => {
+  const { file, state } = rotatedTrust(MAX_RETAINED_ROTATIONS + 2);
+  assert.equal(state.rotations[0]?.generation, 3, "generations 1-2 were truncated; statement 3 has no retained predecessor key");
+  const forgedOldest = structuredClone(state);
+  forgedOldest.rotations[0]!.signature = state.rotations[1]!.signature;
+  writeFileSync(file, JSON.stringify(forgedOldest));
+  assert.doesNotThrow(() => new ServerTrustStore(file), "the oldest retained signature is unverifiable by design");
+  const forgedLater = structuredClone(state);
+  forgedLater.rotations[5]!.signature = state.rotations[6]!.signature;
+  refusesAtStartup(file, forgedLater);
+});
+
+test("malformed or inconsistent persisted rotations make startup fail closed", () => {
+  const { file, state } = rotatedTrust(3);
+  const variants: Array<(s: typeof state) => unknown> = [
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], extra: 1 }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], new_public_key: "not-a-key" }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], signature: "@@" }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: Array.from({ length: MAX_RETAINED_ROTATIONS + 1 }, () => s.rotations[0]) }),
+    (s) => ({ ...s, rotations: [s.rotations[1], s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotations: [s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotations: [s.rotations[0], s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotation_generation: 4 }),
+    (s) => ({ ...s, rotations: s.rotations.slice(0, 2) }),
+    (s) => ({ ...s, rotations: [s.rotations[0], { ...s.rotations[1], signature: s.rotations[2]!.signature }, s.rotations[2]] }),
+    (s) => ({ ...s, unknown_field: true }),
+    (s) => ({ ...s, rotations: [] }),
+  ];
+  for (const variant of variants) refusesAtStartup(file, variant(state));
+});
+
+test("an unsafe trust path fails closed before the key is read, and nothing is repaired or regenerated", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "reach-trust-"));
+  const file = path.join(dir, "trust.json");
+  const key = new ServerTrustStore(file).publicKey();
+  const original = readFileSync(file, "utf8");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+
+  fs.chmodSync(file, 0o644);
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError, "group/other readable");
+  fs.chmodSync(file, 0o640);
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError, "group readable");
+  assert.equal(statSync(file).mode & 0o777, 0o640, "never chmodded back");
+  assert.equal(readFileSync(file, "utf8"), original, "never rewritten");
+  fs.chmodSync(file, 0o600);
+  assert.equal(new ServerTrustStore(file).publicKey(), key, "the same file loads once it is private");
+
+  const link = path.join(dir, "link.json");
+  fs.symlinkSync(file, link);
+  assert.throws(() => new ServerTrustStore(link), ServerTrustError, "a symlink to a valid private file");
+  const dangling = path.join(dir, "dangling.json");
+  fs.symlinkSync(path.join(dir, "missing.json"), dangling);
+  assert.throws(() => new ServerTrustStore(dangling), ServerTrustError, "a dangling symlink is not a missing file");
+  assert.equal(fs.lstatSync(dangling).isSymbolicLink(), true, "never replaced");
+  assert.equal(fs.existsSync(path.join(dir, "missing.json")), false, "never created through the link");
+
+  const directory = path.join(dir, "dir.json");
+  fs.mkdirSync(directory, { mode: 0o700 });
+  assert.throws(() => new ServerTrustStore(directory), ServerTrustError, "a non-regular path");
 });

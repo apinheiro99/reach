@@ -80,3 +80,22 @@ test("a directory fsync failure after the rename is surfaced, with no rollback c
   assert.throws(() => writeFileDurable(file, "new\n"), /EIO dir/);
   assert.equal(fs.readFileSync(file, "utf8"), "new\n");
 });
+
+test("a stale permissive temp file is never reused: the private target is a fresh 0600 inode", { skip: process.platform === "win32" }, () => {
+  const dir = tempDir();
+  const file = path.join(dir, "trust.json");
+  const stale = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(stale, "stale");
+  fs.chmodSync(stale, 0o666);
+  const flags: string[] = [];
+  const realOpen = fs.openSync;
+  mock.method(fs, "openSync", (p: string, flag: string, ...rest: [number?]) => {
+    if (p !== dir) flags.push(flag);
+    return realOpen(p, flag, ...rest);
+  });
+  writeFileDurable(file, "private\n");
+  assert.deepEqual(flags, ["wx"]);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(stale, "utf8"), "stale");
+  assert.deepEqual(fs.readdirSync(dir).sort(), [path.basename(stale), "trust.json"].sort());
+});
