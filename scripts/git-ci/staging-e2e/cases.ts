@@ -51,7 +51,7 @@ async function editConfig(ctx: Ctx, change: (clients: Untrusted[]) => void, runt
     return edit;
   });
   change(clients);
-  const res = await ctx.admin.put("/admin/api/config", { clients, ...(runtime ? { runtime } : {}) });
+  const res = await ctx.admin.put("/admin/api/config", { revision: view.revision, clients, ...(runtime ? { runtime } : {}) });
   assert.equal(res.status, 200, `config edit accepted: ${res.text.slice(0, 300)}`);
   return res.json.config;
 }
