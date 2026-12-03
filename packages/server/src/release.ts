@@ -19,11 +19,22 @@ export const isReleasePath = (pathname: string): boolean => [RELEASE_MANIFEST_RO
 
 const SAFE_HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
 
-/** The one way an artifact leaves the Server: audited, never cached, exactly `size` bytes. Callers choose only the type headers. */
+/**
+ * The one way an artifact leaves the Server: never cached, exactly `size` bytes. Callers choose only the type headers.
+ * Audited once, at the terminal outcome: `ok` only when the whole transfer completed, `failed` when the stream could not be
+ * opened or the transfer broke (the error itself is never recorded).
+ */
 export function sendArtifact(res: ServerResponse, artifact: { size: number; stream(): Readable }, name: string, audit: Audit, typeHeaders: Record<string, string>): void {
-  audit.record({ actor: "admin", action: "artifact_download", target: name, result: "ok" });
+  const outcome = (result: "ok" | "failed"): void => audit.record({ actor: "admin", action: "artifact_download", target: name, result });
+  let source: Readable;
+  try {
+    source = artifact.stream();
+  } catch {
+    outcome("failed");
+    return void res.writeHead(500, SAFE_HEADERS).end();
+  }
   res.writeHead(200, { ...SAFE_HEADERS, ...typeHeaders, "content-length": artifact.size });
-  pipeline(artifact.stream(), res, () => undefined);
+  pipeline(source, res, (error) => outcome(error ? "failed" : "ok")); // pipeline calls back exactly once
 }
 
 /** The signed envelope of the manifest the source holds, or null when there is no manifest or no trust key. */
