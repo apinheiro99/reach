@@ -9,6 +9,7 @@ import path from "node:path";
 import { FsError } from "./errors.ts";
 import { IMAGE_EXT, imageDimensions, sniffImage, type ImageMime } from "./image.ts";
 import { type FsLimits, resolveLimits } from "./limits.ts";
+import { RE2JS } from "re2js";
 import { buildPathPolicy, globToRegExp, HOST_PLATFORM, isInsideRoot, normalizeRelativePath, SKIP_DIRS, type PathPlatform, type PathPolicy } from "./path-policy.ts";
 import { hasPrivateKey, redactText } from "./secret-policy.ts";
 
@@ -39,8 +40,6 @@ export type SearchMatch = { pattern: string; path: string; line: number; text: s
 export type Entry = { path: string; type: "file" | "dir"; size?: number };
 
 export const BINARY_SNIFF_BYTES = 8192;
-/** A quantified group that is itself quantified, e.g. (a+)+ or (.*)*: the classic catastrophic-backtracking shape. */
-const NESTED_QUANTIFIER = /\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]/;
 
 export class FilesystemReader {
   readonly root: string;
@@ -255,13 +254,13 @@ export class FilesystemReader {
     if (patterns.some((p) => p.length > maxPatternLength)) throw new FsError("INVALID_ARGUMENT", `a pattern is longer than ${maxPatternLength} characters`);
     const mode = opts.mode ?? "text";
     const flags = opts.caseSensitive ? "" : "i";
-    const matchers = patterns.map((p) => {
+    // Caller regexes run on RE2 (linear time, no backtracking); syntax it does not support (backreferences, lookaround) is refused.
+    const matchers: { test(line: string): boolean }[] = patterns.map((p) => {
       if (mode === "text") return new RegExp(p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), flags);
-      if (NESTED_QUANTIFIER.test(p)) throw new FsError("INVALID_ARGUMENT", `regex rejected as unsafe (nested quantifier): ${p}`);
       try {
-        return new RegExp(p, flags);
+        return RE2JS.compile(p, opts.caseSensitive ? 0 : RE2JS.CASE_INSENSITIVE);
       } catch {
-        throw new FsError("INVALID_ARGUMENT", `invalid regular expression: ${p}`);
+        throw new FsError("INVALID_ARGUMENT", `invalid or unsupported regular expression: ${p}`);
       }
     });
     const context = Math.min(Math.max(opts.contextLines ?? 0, 0), 3);
@@ -307,7 +306,7 @@ export class FilesystemReader {
       for (let i = 0; i < lines.length; i++) {
         const line = (lines[i] as string).slice(0, maxLineChars);
         for (let p = 0; p < matchers.length; p++) {
-          if (!(matchers[p] as RegExp).test(line)) continue;
+          if (!matchers[p]?.test(line)) continue;
           counts[p] = (counts[p] as number) + 1;
           if ((counts[p] as number) > (quota[p] as number) || inFile >= maxMatchesPerFile) continue;
           inFile++;
