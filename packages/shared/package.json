@@ -28,6 +28,7 @@
   },
   "dependencies": {
     "pdfjs-dist": "6.5.438",
+    "re2js": "2.10.0",
     "zod": "4.6.7"
   }
 }
