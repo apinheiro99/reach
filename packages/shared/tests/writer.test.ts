@@ -179,7 +179,8 @@ const CLOCK = new Date(2026, 9, 1, 12, 0, 0).getTime();
 function failTrashRename<T>(errno: string, body: () => T): T {
   const original = fs.renameSync;
   const stub = mock.method(fs, "renameSync", (from: string, to: string) => {
-    if (to.split(path.sep).includes(TRASH_DIR)) throw Object.assign(new Error(`${errno}: simulated`), { code: errno });
+    // The trash move is the only rename whose source is not a write's temp file (paths may be pinned /proc/self/fd forms).
+    if (!path.basename(from).endsWith(".tmp")) throw Object.assign(new Error(`${errno}: simulated`), { code: errno });
     return original(from, to);
   });
   syncBuiltinESMExports();
