@@ -4,6 +4,7 @@
 // redact its current content, so a caller cannot round-trip redacted text over the original. Targeted edit stays allowed.
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync, type Stats } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { PinnedDir, withPinnedDir } from "./confine.ts";
 import { FsError } from "./errors.ts";
@@ -142,6 +143,9 @@ export class FilesystemWriter {
   private readonly platform: PathPlatform;
   private readonly allow: RegExp[] | undefined;
   private readonly now: () => number;
+  /** Background trash cleanup state: one run in flight, one attempt per local day. */
+  private cleaning = false;
+  private cleanedDay: number | null = null;
 
   constructor(options: FsWriterOptions) {
     this.platform = options.platform ?? HOST_PLATFORM;
@@ -230,7 +234,23 @@ export class FilesystemWriter {
     return { path: rel, bytes: data.length };
   }
 
-  /** Removes trash folders whose STAMP date (not mtime) is older than the retention. Returns what was purged. */
+  /** Trash folder names whose STAMP date (not mtime) is older than the retention, oldest first. Only exact YYYY-MM-DD names of real dates qualify. */
+  private expiredTrashDays(names: string[], today: number): string[] {
+    return names
+      .filter((name) => {
+        const m = DAY.exec(name);
+        if (!m) return false;
+        const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+        const folderDay = Date.UTC(year, month - 1, day) / MS_PER_DAY;
+        // An impossible date (month 13, 31 February...) is not a folder this module wrote: leave it alone.
+        const d = new Date(folderDay * MS_PER_DAY);
+        if (d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return false;
+        return today - folderDay > this.limits.trashRetentionDays;
+      })
+      .sort();
+  }
+
+  /** Removes every expired trash folder now, synchronously. Returns what was purged. Explicit use only: mutations never call it. */
   purgeTrash(): string[] {
     const trash = path.join(this.root, TRASH_DIR);
     let names: string[];
@@ -240,18 +260,10 @@ export class FilesystemWriter {
       return [];
     }
     const purged: string[] = [];
-    const today = dayNumber(this.now());
-    for (const name of names) {
-      const m = DAY.exec(name);
-      if (!m) continue;
-      const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
-      const folderDay = Date.UTC(year, month - 1, day) / MS_PER_DAY;
-      // An impossible date (month 13, 31 February...) is not a folder this module wrote: leave it alone.
-      const d = new Date(folderDay * MS_PER_DAY);
-      if (d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) continue;
+    for (const name of this.expiredTrashDays(names, dayNumber(this.now()))) {
       const dir = path.join(trash, name);
       // lstat, not stat: a symlink named like a date is never followed or purged.
-      if (today - folderDay > this.limits.trashRetentionDays && lstatSync(dir).isDirectory()) {
+      if (lstatSync(dir).isDirectory()) {
         rmSync(dir, { recursive: true, force: true });
         purged.push(name);
       }
@@ -259,9 +271,43 @@ export class FilesystemWriter {
     return purged;
   }
 
+  /**
+   * Background retention for the mutations (Issue #292): never awaited by them. At most one run in flight and one attempt
+   * per local day per writer; each run removes at most ONE expired day folder with async fs calls, so the backlog drains
+   * one day per active day. A failure is swallowed: maintenance never fails a mutation.
+   */
+  private scheduleTrashCleanup(): void {
+    const today = dayNumber(this.now());
+    if (this.cleaning || this.cleanedDay === today) return;
+    this.cleanedDay = today;
+    this.cleaning = true;
+    void this.purgeOneExpiredDay(today)
+      .catch(() => undefined)
+      .finally(() => {
+        this.cleaning = false;
+      });
+  }
+
+  private async purgeOneExpiredDay(today: number): Promise<void> {
+    const trash = path.join(this.root, TRASH_DIR);
+    let names: string[];
+    try {
+      names = await readdir(trash);
+    } catch {
+      return;
+    }
+    for (const name of this.expiredTrashDays(names, today)) {
+      const dir = path.join(trash, name);
+      // lstat, not stat: a symlink named like a date is never followed or purged.
+      if (!(await lstat(dir)).isDirectory()) continue;
+      await rm(dir, { recursive: true, force: true });
+      return;
+    }
+  }
+
   /** Full-file write. Creating a file is always allowed; replacing one is refused when its content is protected. */
   write(input: string, content: string, encoding: "utf8" | "base64" = "utf8"): WriteResult {
-    this.purgeTrash();
+    this.scheduleTrashCleanup();
     const { rel, parent, name } = this.target(input);
     return withPinnedDir(this.root, parent, this.platform, (dir) => this.store(rel, dir, name, Buffer.from(content, encoding), true), true);
   }
@@ -269,7 +315,7 @@ export class FilesystemWriter {
   /** Replaces `oldText` with `newText` in the raw file; `oldText` must occur exactly once unless replaceAll. Never returns file content. */
   edit(input: string, oldText: string, newText: string, replaceAll = false): WriteResult & { replacements: number } {
     if (oldText === "") throw new FsError("INVALID_ARGUMENT", "oldText must not be empty");
-    this.purgeTrash();
+    this.scheduleTrashCleanup();
     const { rel, parent, name } = this.target(input);
     return withPinnedDir(this.root, parent, this.platform, (dir) => {
       if (lstatSync(dir.at(name), { throwIfNoEntry: false })?.isSymbolicLink()) throw new FsError("SYMLINK_REFUSED", "refusing to write through a symlink");
@@ -288,7 +334,7 @@ export class FilesystemWriter {
 
   /** "Delete" = move into <root>/.lixeira/YYYY-MM-DD/<path>. Nothing is ever unlinked. */
   remove(input: string): RemoveResult {
-    this.purgeTrash();
+    this.scheduleTrashCleanup();
     const { rel, parent, name } = this.target(input);
     const day = dayName(this.now());
     // Source entry and trash destination are both reached through pinned directory handles; the move is a rename between them.
