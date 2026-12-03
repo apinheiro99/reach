@@ -2,7 +2,7 @@
 // release envelope, together with the release epoch and the rotation chain. It lives in ONE file next to the Server config in the private
 // persistent root and is written atomically (mode 0600). The private key is never logged, returned or serialized anywhere else; a file that
 // exists but cannot be read is an error, never a reason to generate a new key (that would silently orphan every pinned Client).
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import path from "node:path";
 import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signReleaseEnvelope, signServerAuth, signTrustRotation, verifyTrustRotation } from "@reach-mcp/shared/identity";
@@ -39,15 +39,27 @@ export class ServerTrustStore {
   /** Loads the state, or creates it once when the file does not exist. */
   constructor(file: string) {
     this.#file = file;
-    this.#state = existsSync(file) ? ServerTrustStore.#read(file) : { signing_key: generateIdentityKey().privateKey, release_epoch: 0, release_digest: null, rotation_generation: 0, rotations: [] };
-    if (!existsSync(file)) {
+    const exists = lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+    this.#state = exists ? ServerTrustStore.#read(file) : { signing_key: generateIdentityKey().privateKey, release_epoch: 0, release_digest: null, rotation_generation: 0, rotations: [] };
+    if (!exists) {
       mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       this.#persist(this.#state);
     }
   }
 
+  /**
+   * The trust file holds the private key, so before it is read the PATH itself must be a regular file (a symlink is refused, never followed) and,
+   * on POSIX, carry no group/other permission bit. Windows mode bits do not reflect ACLs, so there the check is the regular-file/symlink part only
+   * and confidentiality rests on the private-state directory ACLs of the deployment; no ACL verification is claimed. Nothing is ever repaired.
+   */
+  static #isSafeFile(file: string): boolean {
+    const stat = lstatSync(file);
+    return stat.isFile() && (process.platform === "win32" || (stat.mode & 0o077) === 0);
+  }
+
   static #read(file: string): TrustState {
     try {
+      if (!ServerTrustStore.#isSafeFile(file)) throw new Error("unsafe");
       const parsed = TrustState.parse(JSON.parse(readFileSync(file, "utf8")));
       const currentKey = publicKeyFromPrivate(importPrivateKey(parsed.signing_key));
       if (!ServerTrustStore.#chainIsConsistent(parsed.rotations, parsed.rotation_generation, currentKey)) throw new Error("rotations");

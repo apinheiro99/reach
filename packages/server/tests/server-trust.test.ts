@@ -399,3 +399,33 @@ test("malformed or inconsistent persisted rotations make startup fail closed", (
   ];
   for (const variant of variants) refusesAtStartup(file, variant(state));
 });
+
+test("an unsafe trust path fails closed before the key is read, and nothing is repaired or regenerated", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "reach-trust-"));
+  const file = path.join(dir, "trust.json");
+  const key = new ServerTrustStore(file).publicKey();
+  const original = readFileSync(file, "utf8");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+
+  fs.chmodSync(file, 0o644);
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError, "group/other readable");
+  fs.chmodSync(file, 0o640);
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError, "group readable");
+  assert.equal(statSync(file).mode & 0o777, 0o640, "never chmodded back");
+  assert.equal(readFileSync(file, "utf8"), original, "never rewritten");
+  fs.chmodSync(file, 0o600);
+  assert.equal(new ServerTrustStore(file).publicKey(), key, "the same file loads once it is private");
+
+  const link = path.join(dir, "link.json");
+  fs.symlinkSync(file, link);
+  assert.throws(() => new ServerTrustStore(link), ServerTrustError, "a symlink to a valid private file");
+  const dangling = path.join(dir, "dangling.json");
+  fs.symlinkSync(path.join(dir, "missing.json"), dangling);
+  assert.throws(() => new ServerTrustStore(dangling), ServerTrustError, "a dangling symlink is not a missing file");
+  assert.equal(fs.lstatSync(dangling).isSymbolicLink(), true, "never replaced");
+  assert.equal(fs.existsSync(path.join(dir, "missing.json")), false, "never created through the link");
+
+  const directory = path.join(dir, "dir.json");
+  fs.mkdirSync(directory, { mode: 0o700 });
+  assert.throws(() => new ServerTrustStore(directory), ServerTrustError, "a non-regular path");
+});
