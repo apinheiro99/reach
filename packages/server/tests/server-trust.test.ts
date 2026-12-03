@@ -10,11 +10,12 @@ import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { followTrustRotations, newNonce, signClientAuth, verifyReleaseEnvelope, verifyServerAuth } from "@reach-mcp/shared/identity";
+import { followTrustRotations, newNonce, signClientAuth, verifyPrivilegedExec, verifyReleaseEnvelope, verifyServerAuth } from "@reach-mcp/shared/identity";
 import { ClientConnectionRegistry, createReleaseHandler, hashCredential, ServerConfigStore, ServerTrustStore, type ArtifactSource } from "../src/index.ts";
 import { MAX_RETAINED_ROTATIONS, ServerTrustError } from "../src/server-trust.ts";
 import { parseServerArgs, startServer } from "../src/runtime.ts";
 import { IDLE, LAPTOP, signedHello } from "./identity-fixture.ts";
+import { RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
 
 const tmp = () => mkdtempSync(path.join(tmpdir(), "reach-trust-"));
 const MANIFEST = Buffer.from('{"schema_version":2,"release":{"build_id":"b-1"}}\n');
@@ -127,10 +128,11 @@ test("release routes: the envelope wraps the exact manifest bytes, the manifest 
 
 // ---- the handshake (ADR-0005 §3: challenge, then the Client's nonce only, then the Server proof, then the hello) ----
 type Frame = { kind: string; nonce?: string; compatible?: boolean; error?: { code: string }; proof?: { server_public_key: string; server_signature: string } };
-async function handshake(options: { trust: boolean; status?: "enabled" | "disabled" }) {
+async function handshake(options: { trust: boolean; status?: "enabled" | "disabled"; privileged?: { granted: boolean; machine_uuid?: string } }) {
   const dir = tmp();
   const file = path.join(dir, "config.json");
-  writeFileSync(file, JSON.stringify({ mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"), clients: [{ client_id: "laptop", enabled: options.status !== "disabled", public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: false } }] }] }));
+  const machine = options.privileged?.machine_uuid ? { machine_uuid: options.privileged.machine_uuid } : {};
+  writeFileSync(file, JSON.stringify({ mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"), clients: [{ client_id: "laptop", enabled: options.status !== "disabled", public_key: LAPTOP.publicKey, ...machine, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: true, privileged_execute: options.privileged?.granted === true } }] }] }));
   const config = new ServerConfigStore(file);
   config.loadInitial();
   const trust = new ServerTrustStore(path.join(dir, "server-trust.json"));
@@ -171,7 +173,7 @@ async function handshake(options: { trust: boolean; status?: "enabled" | "disabl
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>((r) => wss.close(() => r()));
   };
-  return { connect, trust, stop };
+  return { connect, trust, stop, registry };
 }
 /** A current Client's hello: its own nonce, and the signature over both nonces. */
 const mutualHello = (nonce: string, clientNonce: string, extra: Record<string, unknown> = {}) => ({ ...signedHello(LAPTOP, "laptop", nonce, { client_build: "ok-1", client_nonce: clientNonce, ...extra }), signature: signClientAuth(LAPTOP.key, nonce, clientNonce, "laptop") });
@@ -428,4 +430,44 @@ test("an unsafe trust path fails closed before the key is read, and nothing is r
   const directory = path.join(dir, "dir.json");
   fs.mkdirSync(directory, { mode: 0o700 });
   assert.throws(() => new ServerTrustStore(directory), ServerTrustError, "a non-regular path");
+});
+
+// ---- privileged execution (ADR-0006): the Server is the only signer, only after the separate grant ----
+const MACHINE = "3eb1bd43-9947-eb76-2998-e566ccc2e099";
+type PrivilegedFrame = Frame & { request_id?: string; operation?: { op: string; command: string; timeout_ms?: number; cwd?: string }; privileged_authorization?: { expires_at_ms: number; signature: string } };
+
+test("privileged: the routed request carries a Server signature over the exact tuple, bound to the Client's Machine UUID and the pinned timeout", async () => {
+  const h = await handshake({ trust: true, privileged: { granted: true, machine_uuid: MACHINE } });
+  try {
+    const frames = (await h.connect(current(newNonce()))) as PrivilegedFrame[];
+    void h.registry.route("laptop", "web", { op: "exec_run_privileged", command: "id -u" });
+    for (let i = 0; i < 100 && !frames.some((f) => f.kind === "request"); i++) await new Promise((r) => setTimeout(r, 10));
+    const request = frames.find((f) => f.kind === "request")!;
+    const auth = request.privileged_authorization!;
+    assert.equal(request.operation!.timeout_ms, RUNTIME_DEFAULTS.exec_default_timeout_ms, "the effective timeout is pinned into the operation");
+    const claims = { request_id: request.request_id!, client_id: "laptop", machine_uuid: MACHINE, project_id: "web", physical_root: "/srv/web", command: "id -u", cwd: "", timeout_ms: request.operation!.timeout_ms!, expires_at_ms: auth.expires_at_ms };
+    assert.equal(verifyPrivilegedExec(h.trust.publicKey(), claims, auth.signature), true);
+    assert.ok(auth.expires_at_ms - Date.now() <= claims.timeout_ms + 60_000 + 1_000, "the authorization is short-lived");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privileged: no grant, or no bound Machine UUID, is DENIED before anything is signed or sent; exec_run never carries an authorization", async () => {
+  for (const privileged of [{ granted: false, machine_uuid: MACHINE }, { granted: true }]) {
+    const h = await handshake({ trust: true, privileged });
+    try {
+      const frames = (await h.connect(current(newNonce()))) as PrivilegedFrame[];
+      const refused = await h.registry.route("laptop", "web", { op: "exec_run_privileged", command: "id -u" });
+      assert.equal(refused.ok ? "OK" : refused.error.code, "DENIED", JSON.stringify(privileged));
+      void h.registry.route("laptop", "web", { op: "exec_run", command: "id -u" });
+      for (let i = 0; i < 100 && !frames.some((f) => f.kind === "request"); i++) await new Promise((r) => setTimeout(r, 10));
+      const sent = frames.filter((f) => f.kind === "request");
+      assert.equal(sent.length, 1, "only the ordinary command was sent");
+      assert.equal(sent[0]!.operation!.op, "exec_run");
+      assert.equal(sent[0]!.privileged_authorization, undefined);
+    } finally {
+      await h.stop();
+    }
+  }
 });

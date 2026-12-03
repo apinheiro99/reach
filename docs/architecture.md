@@ -21,6 +21,7 @@ REACH gives **ChatGPT Web** controlled access to explicitly authorized files and
 - bounded image reads;
 - policy-restricted write/edit/delete-as-trash;
 - explicitly authorized Client-local command execution for Execute-enabled projects (ADR-0006; Linux and Windows Clients);
+- separately granted root/SYSTEM execution (`exec_run_privileged`) for projects with Privileged Execute, authorized per request by a Server trust-key signature and run only by the installer-owned broker (ADR-0006 amendment);
 - filesystem confinement and safety invariants;
 - Web UI configuration and operational visibility;
 - health/status;
@@ -631,6 +632,7 @@ Requests operate inside an explicitly configured project root.
 - reject absolute-path escape from the requested root;
 - never permit deletion of the configured project root itself;
 - Execute is explicit per project and disabled by default; there is no SSH, PTY, persistent shell session or implicit command authority;
+- Privileged Execute is a separate grant, disabled by default and never implied by Execute; each elevated command needs a short-lived, single-use Server signature bound to the Client's Machine UUID, verified by the root/SYSTEM broker against the installer's pinned key;
 - typed operations only;
 - bounded reads/writes/search/results;
 - delete uses trash behavior rather than immediate unlink where applicable.

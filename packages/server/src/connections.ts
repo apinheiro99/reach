@@ -7,7 +7,7 @@
 // A request is never sent twice.
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import { newNonce, verifyChallenge, verifyClientAuth } from "@reach-mcp/shared/identity";
+import { newNonce, verifyChallenge, verifyClientAuth, type PrivilegedExecClaims } from "@reach-mcp/shared/identity";
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 import {
   ClientAuthBegin,
@@ -19,6 +19,7 @@ import {
   type PolicyRefusalReason,
   failureResponse,
   incompatibleBuildError,
+  isCommand,
   isMutation,
   MUTATION_INDETERMINATE_ERROR,
   parseWire,
@@ -26,7 +27,11 @@ import {
   requiredCapability,
   ResponseEnvelope,
   SessionMessage,
+  type CommandOperation,
   type Operation,
+  PRIVILEGED_BROKER_OVERHEAD_MS,
+  PRIVILEGED_EXPIRY_ALLOWANCE_MS,
+  type PrivilegedAuthorization,
   type ServerProof,
   type UpdateApplyResult,
   type WireError,
@@ -60,7 +65,7 @@ export type ConnectionOptions = {
    * WITHOUT that nonce (a pre-change Client) is admitted only as an incompatible, management-only session, which is how it gets updated. Without it
    * (tests, setup) no proof is sent and the one-way handshake of ADR-0004 applies.
    */
-  trust?: { proof(outcome: string, clientNonce: string, serverNonce: string): ServerProof };
+  trust?: { proof(outcome: string, clientNonce: string, serverNonce: string): ServerProof; authorizePrivileged?(claims: PrivilegedExecClaims): string };
   now?: () => number;
   schedule?: Schedule;
   /** Operational log and audit trail; the registry emits its own lifecycle events directly. Default: none. */
@@ -140,7 +145,7 @@ export class ClientConnectionRegistry {
   #staleMs = (): number => this.#options.staleMs ?? this.#settings().stale_ms;
   #requestTimeoutMs = (): number => this.#options.requestTimeoutMs ?? this.#settings().request_timeout_ms;
   /** The Client's own deadline for a command; zero for anything else. */
-  #commandMs = (operation: Operation): number => (operation.op === "exec_run" ? (operation.timeout_ms ?? this.#settings().exec_default_timeout_ms) : 0);
+  #commandMs = (operation: Operation): number => (isCommand(operation.op) ? ((operation as CommandOperation).timeout_ms ?? this.#settings().exec_default_timeout_ms) : 0);
 
   /** Starts the periodic stale check; stop() ends it. */
   start(): void {
@@ -378,11 +383,25 @@ export class ClientConnectionRegistry {
     if (!session.compatible) return refuse(incompatibleBuildError(session.build, this.#options.serverBuild));
     if (this.#pending.size >= this.#maxPending) return refuse({ code: "INTERNAL", message: "too many pending requests" });
     if (this.#pending.has(requestId)) return refuse({ code: "BAD_REQUEST", message: "request id already in flight" });
-    const envelope = parseWire(RequestEnvelope, { kind: "request", request_id: requestId, project_id: projectId, operation });
-    if (!envelope.ok) return refuse(envelope.error);
     const commandMs = this.#commandMs(operation);
+    let authorization: PrivilegedAuthorization | undefined;
+    if (operation.op === "exec_run_privileged") {
+      const machineUuid = this.#admissionOf(clientId)?.machineUuid;
+      const trust = this.#options.trust;
+      if (!machineUuid || !trust?.authorizePrivileged) return refuse({ code: "DENIED", message: "privileged execution needs the Server trust key and a Client with a bound Machine UUID" });
+      // The effective timeout is pinned into the operation, so the broker runs exactly the tuple that was signed.
+      operation = { ...operation, timeout_ms: commandMs };
+      const expires_at_ms = this.#now() + commandMs + PRIVILEGED_EXPIRY_ALLOWANCE_MS;
+      const claims = { request_id: requestId, client_id: clientId, machine_uuid: machineUuid, project_id: projectId, physical_root: policy.physical_root, command: operation.command, cwd: operation.cwd ?? "", timeout_ms: commandMs, expires_at_ms };
+      authorization = { expires_at_ms, signature: trust.authorizePrivileged(claims) };
+    }
+    const envelope = parseWire(RequestEnvelope, { kind: "request", request_id: requestId, project_id: projectId, operation, ...(authorization ? { privileged_authorization: authorization } : {}) });
+    if (!envelope.ok) return refuse(envelope.error);
     // Durable before the Client can start anything.
-    if (operation.op === "exec_run") this.#transcripts.start({ request_id: requestId, client_id: clientId, project_id: projectId, timeout_ms: commandMs, command: operation.command, cwd: operation.cwd ?? "." });
+    if (isCommand(operation.op)) {
+      const { command, cwd } = operation as CommandOperation;
+      this.#transcripts.start({ request_id: requestId, client_id: clientId, project_id: projectId, timeout_ms: commandMs, command, cwd: cwd ?? ".", privileged: operation.op === "exec_run_privileged" });
+    }
     const sentAt = this.#now();
     return new Promise<ResponseEnvelope>((resolve) => {
       let timedOut = false;
@@ -401,7 +420,7 @@ export class ClientConnectionRegistry {
       const cancel = this.#schedule(() => {
         timedOut = true;
         settle(failureResponse(requestId, this.#lost(operation.op, "request timed out")));
-      }, commandMs + this.#requestTimeoutMs());
+      }, commandMs + (operation.op === "exec_run_privileged" ? PRIVILEGED_BROKER_OVERHEAD_MS : 0) + this.#requestTimeoutMs());
       this.#pending.set(requestId, { session, op: operation.op, settle, cancel });
       if (!this.#send(session, envelope.data)) settle(failureResponse(requestId, this.#lost(operation.op, "client is offline")));
     });
@@ -427,7 +446,7 @@ export class ClientConnectionRegistry {
     else this.#logger.log("WARNING", "connections", `request failed ${where} code=${response.error.code}`, response.request_id);
     // A Server deadline is not a Client timeout: the command may still be running, so its transcript ends as indeterminate.
     const status = timedOut && !response.ok ? response.error.code : result;
-    if (operation.op === "exec_run") this.#transcripts.finish({ request_id: response.request_id, client_id: clientId, project_id: projectId }, status, response);
+    if (isCommand(operation.op)) this.#transcripts.finish({ request_id: response.request_id, client_id: clientId, project_id: projectId }, status, response);
     if (requiredCapability(operation.op) !== "read") {
       this.#audit.record({ actor: "chatgpt", action: operation.op, client_id: clientId, project_id: projectId, ...("path" in operation ? { target: operation.path } : {}), request_id: response.request_id, result });
     }
@@ -435,7 +454,7 @@ export class ClientConnectionRegistry {
 
   /** What a caller learns when no response arrived: a mutation or a command may or may not have run, a read simply failed. */
   #lost(op: Operation["op"], text: string): WireError {
-    if (op === "exec_run") return EXEC_INDETERMINATE_ERROR;
+    if (isCommand(op)) return EXEC_INDETERMINATE_ERROR;
     return isMutation(op) ? MUTATION_INDETERMINATE_ERROR : { code: "INTERNAL", message: text };
   }
 

@@ -10,7 +10,7 @@ import type { Untrusted } from "../../release/manifest.ts";
 import type { Case, Ctx } from "./harness.ts";
 import type { TestClient } from "./test-client.ts";
 
-type Project = { project_id: string; physical_root: string; capabilities: { read: boolean; write: boolean; execute: boolean }; [k: string]: unknown };
+type Project = { project_id: string; physical_root: string; capabilities: { read: boolean; write: boolean; execute: boolean; privileged_execute: boolean }; [k: string]: unknown };
 
 const clientRow = async (ctx: Ctx, id: string): Promise<Untrusted> => ((await ctx.admin.get("/admin/api/clients")).json.clients as Untrusted[]).find((c) => c.client_id === id);
 const clientsView = async (ctx: Ctx): Promise<Untrusted> => (await ctx.admin.get("/admin/api/clients")).json;
@@ -91,7 +91,7 @@ export const cases: Case[] = [
     regression: "Task #255: Read/Write/Execute pills toggle only their own capability, persist across reload, and the drawer no longer duplicates the controls",
     async run(ctx) {
       const client = await enrol(ctx, "pills");
-      await setProject(ctx, client.id, { project_id: "p", physical_root: client.anchor, capabilities: { read: true, write: false, execute: false } });
+      await setProject(ctx, client.id, { project_id: "p", physical_root: client.anchor, capabilities: { read: true, write: false, execute: false, privileged_execute: false } });
       for (const [capability, value] of [["write", true], ["execute", true], ["write", false], ["execute", false], ["read", false], ["read", true]] as const) {
         const before = await storedProject(ctx, client.id, "p");
         await setProject(ctx, client.id, { ...before, capabilities: { ...before.capabilities, [capability]: value } });
@@ -110,9 +110,9 @@ export const cases: Case[] = [
     regression: "Task #254: changing Write and Execute and saving persists the draft exactly once, and a stale no-op save neither changes it nor closes the drawer",
     async run(ctx) {
       const client = await enrol(ctx, "drawer");
-      const base = await setProject(ctx, client.id, { project_id: "p", physical_root: client.anchor, capabilities: { read: true, write: false, execute: false } });
+      const base = await setProject(ctx, client.id, { project_id: "p", physical_root: client.anchor, capabilities: { read: true, write: false, execute: false, privileged_execute: false } });
       const startedAfter = newestAudit((await ctx.admin.get("/admin/api/logs")).json.events, "config_edit");
-      const saved = { ...base, capabilities: { read: true, write: true, execute: true } };
+      const saved = { ...base, capabilities: { read: true, write: true, execute: true, privileged_execute: false } };
       await setProject(ctx, client.id, saved);
       const saves = await ctx.until("the save audited", async () => {
         const events = (await ctx.admin.get("/admin/api/logs")).json.events as Untrusted[];
@@ -198,7 +198,7 @@ export const cases: Case[] = [
       for (const stored of [false, true]) {
         const set = await ctx.admin.put(`/admin/api/clients/${encodeURIComponent(client.id)}/auto-update`, { auto_update: stored });
         assert.equal(set.status, 200);
-        await setProject(ctx, client.id, { project_id: "p", physical_root: client.anchor, capabilities: { read: true, write: stored, execute: false } });
+        await setProject(ctx, client.id, { project_id: "p", physical_root: client.anchor, capabilities: { read: true, write: stored, execute: false, privileged_execute: false } });
         assert.equal((await clientRow(ctx, client.id)).auto_update, stored, `a Projects save keeps auto_update=${stored}`);
         await editConfig(ctx, () => undefined, { ...runtime, admin_autosave_debounce_ms: runtime.admin_autosave_debounce_ms === 500 ? 600 : 500 });
         await editConfig(ctx, () => undefined, runtime);
@@ -270,7 +270,7 @@ export const cases: Case[] = [
     regression: "Task #258 (Linux): a project root outside the Client's REACH_ROOTS is applied, broad roots are accepted by the Server and gated in the UI, an invalid root is refused and the last-known-good root keeps serving",
     async run(ctx) {
       const client = await enrol(ctx, "root");
-      const apply = (root: string) => setProject(ctx, client.id, { project_id: "p", physical_root: root, capabilities: { read: true, write: false, execute: false } });
+      const apply = (root: string) => setProject(ctx, client.id, { project_id: "p", physical_root: root, capabilities: { read: true, write: false, execute: false, privileged_execute: false } });
       const row = async () => clientRow(ctx, client.id);
       const applied = (what: string) => ctx.until(what, async () => (await row())?.policy_refusal === null && (await row())?.online === true);
 
@@ -313,13 +313,13 @@ export const cases: Case[] = [
       const client = await enrol(ctx, "allow");
       const root = path.join(client.anchor, "project");
       mkdirSync(root, { recursive: true });
-      const readOnly = { project_id: "p", physical_root: root, capabilities: { read: true, write: false, execute: false } };
+      const readOnly = { project_id: "p", physical_root: root, capabilities: { read: true, write: false, execute: false, privileged_execute: false } };
       await setProject(ctx, client.id, readOnly);
       await ctx.until("the read-only project applied", async () => (await clientRow(ctx, client.id))?.policy_refusal === null && Array.isArray(await client.list("p")));
       const write = (relative: string, content: string) => client.dispatcher.handle({ kind: "request", request_id: `req-${ctx.runId}-${relative.replace(/\W/g, "")}`, project_id: "p", operation: { op: "fs_write", path: relative, content } as Untrusted });
       assert.equal((await write("anything.txt", "x")).ok, false, "with Write off every write is denied");
 
-      const stored = await setProject(ctx, client.id, { ...readOnly, allow_globs: ["e2e/test.env"], writable_globs: ["e2e/test.env"], capabilities: { read: true, write: true, execute: false } });
+      const stored = await setProject(ctx, client.id, { ...readOnly, allow_globs: ["e2e/test.env"], writable_globs: ["e2e/test.env"], capabilities: { read: true, write: true, execute: false, privileged_execute: false } });
       assert.deepEqual(stored.allow_globs, ["e2e/test.env"]);
       mkdirSync(path.join(root, "e2e"), { recursive: true });
       await ctx.until("the narrow write policy applied", async () => (await clientRow(ctx, client.id))?.policy_refusal === null && (await write("e2e/test.env", "A=1\n")).ok);
@@ -328,7 +328,7 @@ export const cases: Case[] = [
 
       for (const stage of ["after saving the rules", "after reload"]) {
         const reread = await storedProject(ctx, client.id, "p");
-        assert.deepEqual(reread.capabilities, { read: true, write: true, execute: false }, `the toggles are unchanged ${stage}`);
+        assert.deepEqual(reread.capabilities, { read: true, write: true, execute: false, privileged_execute: false }, `the toggles are unchanged ${stage}`);
         assert.deepEqual(reread.writable_globs, ["e2e/test.env"], `write scope is not broadened ${stage}`);
         assert.deepEqual(reread.allow_globs, ["e2e/test.env"]);
         await setProject(ctx, client.id, reread);
@@ -346,7 +346,7 @@ export const cases: Case[] = [
       mkdirSync(path.join(root, "docs"), { recursive: true });
       writeFileSync(path.join(root, "README.md"), "# readme\n");
       writeFileSync(path.join(root, "docs", "Guide.md"), "# guide\n");
-      await setProject(ctx, client.id, { project_id: "p", physical_root: root, capabilities: { read: true, write: false, execute: false } });
+      await setProject(ctx, client.id, { project_id: "p", physical_root: root, capabilities: { read: true, write: false, execute: false, privileged_execute: false } });
       await ctx.until("the project applied", async () => (await clientRow(ctx, client.id))?.policy_refusal === null && Array.isArray(await client.list("p")));
       assert.deepEqual(await client.find("p", "README.md"), ["README.md"], "an exact existing filename finds that file");
       assert.deepEqual(await client.find("p", "NOT-HERE.md"), [], "an exact no-match is an empty result, not an error");
@@ -364,7 +364,7 @@ export const cases: Case[] = [
       commitRepo(path.join(multi, "repo-a"), "in repo-a");
       const single = path.join(client.anchor, "single");
       commitRepo(single, "in root");
-      const read = { read: true, write: false, execute: false };
+      const read = { read: true, write: false, execute: false, privileged_execute: false };
       await setProject(ctx, client.id, { project_id: "multi", physical_root: multi, capabilities: read });
       await setProject(ctx, client.id, { project_id: "single", physical_root: single, capabilities: read });
       await ctx.until("both projects applied", async () => (await clientRow(ctx, client.id))?.policy_refusal === null && Array.isArray(await client.list("multi")) && Array.isArray(await client.list("single")));

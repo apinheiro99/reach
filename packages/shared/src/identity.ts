@@ -52,7 +52,7 @@ export function verifyChallenge(publicKey: string, nonce: string, clientId: stri
 
 // Domain-separated signatures of the Server trust chain (ADR-0005). Every signed message has ONE deterministic layout: the label and each
 // field, in the documented order, as a 4-byte big-endian length followed by the bytes. Nothing is JSON, so no re-serialization can change a signature.
-export const SIGN_LABELS = { serverAuth: "reach-v1/server-auth", clientAuth: "reach-v1/client-auth", releaseManifest: "reach-v1/release-manifest", trustRotation: "reach-v1/trust-rotation" } as const;
+export const SIGN_LABELS = { serverAuth: "reach-v1/server-auth", clientAuth: "reach-v1/client-auth", releaseManifest: "reach-v1/release-manifest", trustRotation: "reach-v1/trust-rotation", privilegedExec: "reach-v1/privileged-exec" } as const;
 /** The fixed protocol context folded into the Server authentication, so a signature cannot be reused for another purpose or protocol version. */
 export const SERVER_AUTH_CONTEXT = "reach-ws-1";
 
@@ -131,6 +131,22 @@ export function followTrustRotations(pinnedKey: string, pinnedGeneration: number
   }
   return null;
 }
+
+/**
+ * The Server's authorization of ONE privileged command (ADR-0006): layout = label, request_id, client_id, machine_uuid, project_id,
+ * physical_root, the exact command, the cwd as sent ("" when omitted), timeout_ms and expires_at_ms (8 bytes each). Changing any field
+ * invalidates it; only the Server trust key signs it. The machine UUID binds it to one host, which the broker derives itself as root/SYSTEM.
+ */
+export type PrivilegedExecClaims = { request_id: string; client_id: string; machine_uuid: string; project_id: string; physical_root: string; command: string; cwd: string; timeout_ms: number; expires_at_ms: number };
+const privilegedExecParts = (c: PrivilegedExecClaims) => [c.request_id, c.client_id, c.machine_uuid, c.project_id, c.physical_root, c.command, c.cwd, counter(c.timeout_ms), counter(c.expires_at_ms)];
+export const signPrivilegedExec = (key: KeyObject, claims: PrivilegedExecClaims): string => signLayout(key, SIGN_LABELS.privilegedExec, privilegedExecParts(claims));
+export const verifyPrivilegedExec = (serverKey: string, claims: PrivilegedExecClaims, signature: string): boolean => {
+  try {
+    return verifyLayout(serverKey, SIGN_LABELS.privilegedExec, privilegedExecParts(claims), signature);
+  } catch {
+    return false;
+  }
+};
 
 /** The canonical, non-secret fingerprint of a public key: "ed25519:" and the SHA-256 of its raw 32 bytes in lowercase hex. */
 export const publicKeyFingerprint = (publicKey: string): string => `ed25519:${createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex")}`;

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { hashCredential } from "../src/index.ts";
 import { PHYSICAL_ROOT, requestsOf, startRuntime, until, CLIENT_MARKER, MCP_MARKER } from "./runtime-fixture.ts";
 
-const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "exec_run", "git_read"];
+const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "exec_run", "exec_run_privileged", "git_read"];
 const initialize = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
 
 type Tool = { name: string; annotations?: Record<string, unknown>; inputSchema: { properties: Record<string, unknown>; required?: string[] } };
@@ -23,7 +23,7 @@ test("tools/list is exactly discovery, two config tools and the 14 shared operat
   const rt = await startRuntime();
   const tools = await listTools(rt);
   assert.deepEqual(tools.map((t) => t.name).sort(), ["reach_discover", "reach_config_get", "reach_config_propose", "reach_exec_log_get", ...OPS].sort());
-  assert.ok(!tools.some((t) => !["exec_run", "reach_exec_log_get"].includes(t.name) && /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
+  assert.ok(!tools.some((t) => !["exec_run", "exec_run_privileged", "reach_exec_log_get"].includes(t.name) && /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
   for (const tool of tools.filter((t) => OPS.includes(t.name))) {
     assert.ok("client_id" in tool.inputSchema.properties && "project_id" in tool.inputSchema.properties, `${tool.name} is qualified`);
     assert.ok(tool.inputSchema.required?.includes("client_id") && tool.inputSchema.required.includes("project_id"));
@@ -73,7 +73,7 @@ test("the public exec_run description advertises one tool for Linux and Windows,
   assert.match(tool.description ?? "", /Linux/);
   assert.match(tool.description ?? "", /Windows/);
   assert.doesNotMatch(tool.description ?? "", /Linux[- ]only/i);
-  assert.equal((await listTools(rt)).filter((t) => /^exec_run/.test(t.name)).length, 1, "one exec_run tool, no platform variant");
+  assert.deepEqual((await listTools(rt)).filter((t) => /^exec_run/.test(t.name)).map((t) => t.name).sort(), ["exec_run", "exec_run_privileged"], "one exec_run tool, no platform variant; the elevated tool is separate");
   await rt.close();
 });
 
@@ -84,7 +84,7 @@ test("discovery shows logical clients, projects, modes and online state, and not
   const r = await call(rt, "reach_discover", {});
   const { clients } = r.body.result.structuredContent;
   assert.deepEqual(clients.map((c: { client_id: string; online: boolean }) => [c.client_id, c.online]), [["laptop", true], ["idle", false]]);
-  assert.deepEqual(clients[0].projects, [{ project_id: "web", capabilities: { read: true, write: true, execute: false } }, { project_id: "api", capabilities: { read: true, write: false, execute: false } }]);
+  assert.deepEqual(clients[0].projects, [{ project_id: "web", capabilities: { read: true, write: true, execute: false, privileged_execute: false } }, { project_id: "api", capabilities: { read: true, write: false, execute: false, privileged_execute: false } }]);
   assert.equal(clients[0].display_name, "Work laptop");
   const text = r.text;
   for (const secret of [PHYSICAL_ROOT, "/srv/", hashCredential(MCP_MARKER), hashCredential(CLIENT_MARKER), MCP_MARKER, CLIENT_MARKER, "physical_root", "credential", "config.json"]) assert.ok(!text.includes(secret), `leaked ${secret}`);

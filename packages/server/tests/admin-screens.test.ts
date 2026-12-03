@@ -233,7 +233,7 @@ test("access rules: every capability combination, path rules and limits round-tr
 
 test("access rules: each switch changes only its capability; Write off drops the writable paths and never revives them", () => {
   const { rulesOf, policyOf, setCapability, newPolicy } = accessRules;
-  assert.deepEqual(newPolicy(), { project_id: "", physical_root: "", capabilities: { read: true, write: false, execute: false } });
+  assert.deepEqual(newPolicy(), { project_id: "", physical_root: "", capabilities: { read: true, write: false, execute: false, privileged_execute: false } });
   const stored = { ...policyBase, capabilities: { read: true, write: true, execute: false }, writable_globs: ["temp/**"], deny_globs: ["*.key"] };
   const draft = rulesOf(stored);
   setCapability(draft, "read", false);
