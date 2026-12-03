@@ -2,7 +2,9 @@
 // RotatingTextWriter and nothing else appends, rotates or deletes their files. Files are named by the local date they hold:
 // `<base>-YYYY-MM-DD.log`, and when a line would pass the size limit the next same-day segment `<base>-YYYY-MM-DD.log.1`, `.2`, ...
 // is written instead (nothing is renamed). A new date starts a new base file, so daily rotation needs no timer and no restart.
-// Every segment of a date older than the retention is deleted together. Rotation and retention happen on write. Only exact
+// Every segment of a date older than the retention is deleted. Rotation happens on write; retention is maintenance, never part of
+// the append: a successful write schedules one deferred cleanup (at most one in flight, PURGE_BATCH files per event-loop turn),
+// the day is marked clean only after a whole pass succeeds, and a failed pass leaves it retryable by a later write. Only exact
 // `<base>-YYYY-MM-DD[.N].log` (and the legacy `<base>-YYYY-MM-DD-N.log`) regular files are ever removed, never anything else and
 // never a symlink. The target file must itself be a regular file (a symlink or anything else is refused, never followed), and a
 // single line larger than the size limit is refused rather than truncated: write() then returns false and nothing on disk changes.
@@ -11,7 +13,11 @@ import path from "node:path";
 
 export type LogSettings = { max_bytes: number; retention_days: number };
 
-export type RotatingTextDeps = { dir: string; base: string; settings: () => LogSettings; now?: () => Date };
+/** `defer` runs maintenance later (default setImmediate); tests inject it to control when cleanup runs. */
+export type RotatingTextDeps = { dir: string; base: string; settings: () => LogSettings; now?: () => Date; defer?: (run: () => void) => void };
+
+/** Expired files deleted per event-loop turn, so a large backlog never holds the loop. */
+const PURGE_BATCH = 50;
 
 /** One line of plain text: control characters (newlines, tabs, ANSI escapes) become single spaces, and length is bounded. */
 export const oneLine = (value: string, max = 500): string =>
@@ -24,6 +30,7 @@ export class RotatingTextWriter {
   readonly #deps: RotatingTextDeps;
   readonly #files: RegExp;
   #purgedOn = "";
+  #purging = false;
   /** The date and the highest segment number currently being written; found on disk after a restart or a date change. */
   #current: { day: string; segment: number } | null = null;
 
@@ -34,9 +41,11 @@ export class RotatingTextWriter {
 
   /** Appends one line. Logging must never break the work it describes, so a refusal or failure returns false instead of throwing. */
   write(line: string): boolean {
+    let now: Date;
+    let settings: LogSettings;
     try {
-      const now = (this.#deps.now ?? (() => new Date()))();
-      const settings = this.#deps.settings();
+      now = (this.#deps.now ?? (() => new Date()))();
+      settings = this.#deps.settings();
       const text = `${line}\n`;
       const bytes = Buffer.byteLength(text);
       if (bytes > settings.max_bytes) return false;
@@ -49,11 +58,11 @@ export class RotatingTextWriter {
       } finally {
         closeSync(fd);
       }
-      if (this.#purgedOn !== day(now)) this.#purge(now, settings);
-      return true;
     } catch {
       return false;
     }
+    this.#schedulePurge(now, settings.retention_days);
+    return true;
   }
 
   #file(date: string, segment: number): string {
@@ -86,15 +95,38 @@ export class RotatingTextWriter {
     return highest;
   }
 
-  /** Deletes every regular file of every date older than the retention, so no date is ever left partly deleted. */
-  #purge(now: Date, settings: LogSettings): void {
-    this.#purgedOn = day(now);
-    const cutoff = day(new Date(now.getTime() - settings.retention_days * 86_400_000));
-    for (const name of readdirSync(this.#deps.dir)) {
-      const match = this.#files.exec(name);
-      if (!match || (match[1] as string) >= cutoff) continue;
-      const file = path.join(this.#deps.dir, name);
-      if (lstatSync(file).isFile()) unlinkSync(file);
+  /** Starts one deferred cleanup unless today is already clean or a cleanup is in flight. */
+  #schedulePurge(now: Date, retentionDays: number): void {
+    const today = day(now);
+    if (this.#purgedOn === today || this.#purging) return;
+    this.#purging = true;
+    const cutoff = day(new Date(now.getTime() - retentionDays * 86_400_000));
+    this.#defer(() => this.#purgeStep(today, cutoff, null));
+  }
+
+  /** Deletes up to PURGE_BATCH expired regular files, then yields; marks the day clean only when the whole pass succeeded. */
+  #purgeStep(today: string, cutoff: string, pending: string[] | null): void {
+    try {
+      const names = pending ?? readdirSync(this.#deps.dir).filter((name) => {
+        const match = this.#files.exec(name);
+        return match !== null && (match[1] as string) < cutoff;
+      });
+      for (const name of names.splice(0, PURGE_BATCH)) {
+        const file = path.join(this.#deps.dir, name);
+        if (lstatSync(file).isFile()) unlinkSync(file);
+      }
+      if (names.length > 0) {
+        this.#defer(() => this.#purgeStep(today, cutoff, names));
+        return;
+      }
+      this.#purgedOn = today;
+    } catch {
+      // maintenance failure: the day stays retryable by a later write
     }
+    this.#purging = false;
+  }
+
+  #defer(run: () => void): void {
+    (this.#deps.defer ?? setImmediate)(run);
   }
 }
