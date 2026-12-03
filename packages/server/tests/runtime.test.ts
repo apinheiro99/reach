@@ -10,6 +10,7 @@ import { importPrivateKey, publicKeyFromPrivate } from "@reach-mcp/shared/identi
 import WebSocket from "ws";
 import { signedHello } from "./identity-fixture.ts";
 import { parseServerArgs, startServer, type RunningServer } from "../src/runtime.ts";
+import { putConfig } from "./config-put.ts";
 
 const SRC = path.join(import.meta.dirname, "..", "src");
 const ROOT = path.join(import.meta.dirname, "..", "..", "..");
@@ -75,7 +76,7 @@ test("setup mode: with no config the admin works and the data plane fails closed
   assert.equal(((await (await fetch(`${admin}/admin/api/state`)).json()) as { setup_mode: boolean }).setup_mode, true);
   assert.equal((await fetch(`${data}/health`, { headers: { Authorization: `Bearer ${BEARER}` } })).status, 503);
   assert.equal((await fetch(`${data}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${BEARER}` } })).status, 503);
-  assert.equal((await fetch(`${admin}/admin/api/config`, { method: "PUT", body: JSON.stringify({ mcp_bearer: BEARER, clients: [] }) })).status, 200);
+  assert.equal((await putConfig(`${admin}`, { mcp_bearer: BEARER, clients: [] })).status, 200);
   const health = await fetch(`${data}/health`, { headers: { Authorization: `Bearer ${BEARER}` } });
   assert.equal(health.status, 200, "usable without a restart");
   assert.equal(((await health.json()) as { server_build: string }).server_build, "dev-1");
@@ -115,7 +116,7 @@ test("Server and Client runtimes: unknown Client waits Pending, Enable admits it
   const data = `http://127.0.0.1:${server.port}`;
   const admin = `http://127.0.0.1:${server.adminPort}`;
   const root = mkdtempSync(path.join(tmpdir(), "reach-anchor-"));
-  assert.equal((await fetch(`${admin}/admin/api/config`, { method: "PUT", body: JSON.stringify({ mcp_bearer: BEARER, clients: [] }) })).status, 200);
+  assert.equal((await putConfig(`${admin}`, { mcp_bearer: BEARER, clients: [] })).status, 200);
   const file = path.join(d.base, "bootstrap.env");
   writeFileSync(file, `REACH_SERVER_URL=ws://127.0.0.1:${server.port}/client\nREACH_ROOTS=${JSON.stringify([root])}\n`);
   chmodSync(file, 0o600);

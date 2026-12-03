@@ -12,6 +12,9 @@ async function openProjects(stored: Config) {
   const inputs = new Map<string, Handler>();
   const pressed = new Map<string, boolean>();
   let refusal = false;
+  let staleNext = false;
+  const sentRevisions: unknown[] = [];
+  let revision = 1;
   let refresh: () => Promise<void> = async () => {};
   let saveTimer: (() => Promise<unknown>) | undefined;
   const node = () => ({ dataset: {}, append() {}, replaceChildren() {}, contains: () => false });
@@ -26,10 +29,13 @@ async function openProjects(stored: Config) {
     redraw: () => {},
   };
   const UI = new Proxy(kit, { get: (target, name: string) => target[name] ?? node });
-  const api = async (method: string, _path: string, body?: Config): Promise<{ ok: boolean; json: Config }> => {
-    if (method === "PUT" && refusal) return { ok: false, json: structuredClone(stored) };
-    if (method === "PUT") { const sent: Config = structuredClone(body!); puts.push(sent); stored = sent; }
-    return { ok: true, json: structuredClone(stored) };
+  // The Server's answer shapes: a GET is the view, a successful PUT echoes it under `config` (with its new revision).
+  const api = async (method: string, _path: string, body?: Config): Promise<{ ok: boolean; status: number; json: unknown }> => {
+    if (method === "PUT") sentRevisions.push((body as { revision?: unknown }).revision);
+    if (method === "PUT" && staleNext) { staleNext = false; return { ok: false, status: 409, json: { ok: false, stale: true, problems: ["the configuration changed since it was read: reload it and edit again"] } }; }
+    if (method === "PUT" && refusal) return { ok: false, status: 422, json: structuredClone(stored) };
+    if (method === "PUT") { revision++; const sent = structuredClone(body!) as Config & { revision?: string }; delete sent.revision; puts.push(sent); stored = sent; return { ok: true, status: 200, json: { config: { ...structuredClone(stored), revision: `r${revision}` } } }; }
+    return { ok: true, status: 200, json: { ...structuredClone(stored), revision: `r${revision}` } };
   };
   const scope = {
     UI, api, say: () => {}, clock: () => "", autosaveDebounceMs: 0, confirm: () => true,
@@ -46,6 +52,8 @@ async function openProjects(stored: Config) {
   return {
     puts, click, type, refresh: () => refresh(), pressed,
     refuse: () => { refusal = true; },
+    staleOnce: () => { staleNext = true; },
+    sentRevisions,
     autosave: async () => { const run = saveTimer; saveTimer = undefined; await run?.(); },
     pending: () => saveTimer !== undefined,
     // A redraw of the table reveals whether the draft row still exists.
@@ -141,4 +149,24 @@ test("drawer: name, root and rules autosave; closing keeps a pending edit and th
   view.click("Remove this project");
   await view.autosave();
   assert.deepEqual(view.puts.at(-1)!.clients[0]!.projects, []);
+});
+
+// Issue #287: each autosave carries the revision its snapshot was read at; a 409 reloads the Server state and never replays the stale snapshot.
+test("revision: an autosave sends the snapshot's revision, adopts the new one, and a stale 409 reloads without replaying", async () => {
+  const view = await openProjects(stored());
+  view.click("Write");
+  await view.autosave();
+  view.click("Execute");
+  await view.autosave();
+  assert.deepEqual(view.sentRevisions, ["r1", "r2"], "the first save sends the loaded revision, the next one the revision the Server returned");
+  const newer = stored();
+  (newer.clients[0] as { display_name?: string }).display_name = "Renamed elsewhere";
+  view.external(newer);
+  view.staleOnce();
+  view.click("Read");
+  await view.autosave();
+  assert.equal(view.sentRevisions.length, 3, "the stale save was sent once");
+  assert.equal(view.pending(), false, "and no retry of the stale snapshot is scheduled");
+  assert.equal(view.pressed.get("Read"), true, "the table shows the Server's state again, not the refused edit");
+  assert.equal(view.puts.length, 2, "nothing stale was stored");
 });

@@ -4,7 +4,7 @@
 // these routes. They listen on their own private port (8788), never the service port and never the tunnel.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { NO_AUDIT, type Audit } from "./audit.ts";
-import { ConfigError, parseClientAutoUpdateUpdate, parseClientDisplayNameUpdate } from "./config.ts";
+import { ConfigError, StaleRevisionError, parseClientAutoUpdateUpdate, parseClientDisplayNameUpdate } from "./config.ts";
 import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 import { PROTOCOL_VERSION } from "@reach-mcp/shared/wire";
 import { renderAdminPage } from "./admin-page.ts";
@@ -75,6 +75,9 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
   const audit = deps.audit ?? NO_AUDIT;
   const page = renderAdminPage(deps.adminUser === undefined ? {} : { adminUser: deps.adminUser });
 
+  /** The editable configuration with the revision it is at: a whole-snapshot edit sends that revision back. */
+  const configView = () => ({ ...config.editableView(), revision: config.revision() });
+
   /** Runs one config change; on success the Clients get the new policies exactly once, on a refusal nothing changed. Audited once either way. */
   const change = async (res: ServerResponse, action: string, target: string | undefined, apply: () => unknown): Promise<void> => {
     const note = (result: string) => {
@@ -85,8 +88,12 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       const result = apply();
       connections.syncAllPolicies();
       note("ok");
-      send(res, 200, { ok: true, ...(result === undefined ? {} : { result }), config: config.editableView() });
+      send(res, 200, { ok: true, ...(result === undefined ? {} : { result }), config: configView() });
     } catch (error) {
+      if (error instanceof StaleRevisionError) {
+        note("stale");
+        return send(res, 409, { ok: false, stale: true, problems: ["the configuration changed since it was read: reload it and edit again"] });
+      }
       if (!(error instanceof ConfigError)) throw error;
       note("refused");
       send(res, 422, { ok: false, problems: error.problems });
@@ -170,7 +177,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       return send(res, 200, { endpoints, counts: { http, websocket: endpoints.length - http, healthy: endpoints.filter((e) => e.status === "healthy").length, errors: endpoints.filter((e) => e.status === "unavailable").length, connected_clients: health.clients.connected }, requests: health.requests, metrics: deps.connections.requestMetrics() });
     }
     if (pathname === "/admin/api/config") {
-      if (method === "GET") return send(res, 200, config.editableView());
+      if (method === "GET") return send(res, 200, configView());
       if (method !== "PUT") return send(res, 405);
       let edit: unknown;
       try {
@@ -178,7 +185,9 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       } catch (error) {
         return send(res, 400, { ok: false, problems: error instanceof ConfigError ? error.problems : ["unreadable request"] });
       }
-      return change(res, "config_edit", undefined, () => config.applyEdit(edit));
+      // A whole-snapshot edit carries the revision it was read at; the store refuses it (409) when another change came in between.
+      const { revision, ...body } = (edit !== null && typeof edit === "object" ? edit : {}) as Record<string, unknown>;
+      return change(res, "config_edit", undefined, () => config.applyEditIfCurrent(revision, body));
     }
     if (pathname === "/admin/api/clients") {
       if (method !== "GET") return send(res, 405);
@@ -251,7 +260,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
       const itemId = decision[2] === undefined ? undefined : decodeURIComponent(decision[2]);
       const approve = decision[3] === "approve";
       const result = itemId === undefined ? (approve ? proposals.approve(id) : proposals.reject(id)) : approve ? proposals.approveItem(id, itemId) : proposals.rejectItem(id, itemId);
-      return send(res, DECISION_HTTP[result.status], { ok: result.status === "approved" || result.status === "rejected", ...result, config: config.editableView() });
+      return send(res, DECISION_HTTP[result.status], { ok: result.status === "approved" || result.status === "rejected", ...result, config: configView() });
     }
     send(res, 404);
   }
