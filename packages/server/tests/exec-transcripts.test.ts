@@ -113,7 +113,9 @@ test("a Server timeout, a lost Client and a Client refusal each leave a terminal
   slow.expire();
   const timedOut = await slow.answer;
   assert.ok(!timedOut.ok && timedOut.error.code === "EXEC_INDETERMINATE");
-  assert.deepEqual([s.transcripts.read("laptop", "web", "slow")?.status, s.transcripts.read("laptop", "web", "slow")?.error?.code], ["timed_out", "EXEC_INDETERMINATE"]);
+  assert.deepEqual([s.transcripts.read("laptop", "web", "slow")?.status, s.transcripts.read("laptop", "web", "slow")?.error?.code], ["EXEC_INDETERMINATE", "EXEC_INDETERMINATE"], "a Server deadline is no Client timeout: the transcript says indeterminate");
+  const slowEnd = s.transcripts.read("laptop", "web", "slow");
+  assert.deepEqual([slowEnd?.exit_code, slowEnd?.signal, slowEnd?.timed_out], [undefined, undefined, undefined], "no Client evidence is invented");
 
   const busy = await route({ op: "exec_run", command: "true", timeout_ms: 5_000 }, "busy");
   assert.equal(busy.wait, 5_000 + grace);
