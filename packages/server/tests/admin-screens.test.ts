@@ -1,5 +1,6 @@
 // The four screens of Task 80 (Projects, System, API, Logs): the Server read models behind them and the structure of each view.
 import { test } from "node:test";
+import { ROUTES_JS } from "../src/admin-routes.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -10,6 +11,7 @@ import { endpointCatalog } from "../src/endpoint-catalog.ts";
 import { ClientConnectionRegistry, createAdminHandler, ProposalStore, ServerConfigStore } from "../src/index.ts";
 import { newIdentity } from "./identity-fixture.ts";
 import { ACCESS_RULES_JS } from "../src/admin-ui/projects.ts";
+import { putConfig } from "./config-put.ts";
 
 const UI_DIR = path.join(import.meta.dirname, "..", "src", "admin-ui");
 const ui = (name: string) => readFileSync(path.join(UI_DIR, name), "utf8");
@@ -37,7 +39,7 @@ async function start(options: { artifacts?: boolean; deploymentStatus?: unknown 
 test("Projects: the config view carries policies and status facts but never a key, and an edit autosaves through the one owner", async () => {
   const rt = await start();
   const key = newIdentity();
-  const put = (body: unknown) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const put = (body: object) => putConfig(`${rt.url}`, body);
   assert.equal((await put({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: false, execute: false } }] }] })).status, 200);
   rt.config.registerPendingClient("newbox", key.publicKey);
   const view = JSON.stringify(await rt.get("/admin/api/config"));
@@ -97,7 +99,7 @@ test("Logs: the configured view limit applies to the next request without restar
   mkdirSync(rt.logs, { recursive: true });
   const line = (i: number) => `2026-11-20T10:${String(i).padStart(2, "0")}:00Z INFO runtime event-${i}\n`;
   writeFileSync(path.join(rt.logs, "reach.log"), Array.from({ length: 60 }, (_, i) => line(i)).join(""));
-  const edit = (admin_log_view_events: number) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ mcp_bearer: BEARER, clients: [], runtime: { ...rt.config.runtimeSettings(), admin_log_view_events } }) });
+  const edit = (admin_log_view_events: number) => putConfig(`${rt.url}`, { mcp_bearer: BEARER, clients: [], runtime: { ...rt.config.runtimeSettings(), admin_log_view_events } });
   assert.equal((await edit(50)).status, 200);
   const cut = await rt.get("/admin/api/logs");
   assert.equal(cut.events.length, 50);
@@ -115,7 +117,7 @@ test("Logs: a forwarded Client line carries the current display name beside its 
   const rt = await start();
   const { mkdirSync } = await import("node:fs");
   mkdirSync(rt.logs, { recursive: true });
-  await fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [] }] }) });
+  await putConfig(`${rt.url}`, { mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [] }] });
   rt.config.setClientDisplayName("laptop", "Office Laptop");
   writeFileSync(path.join(rt.logs, "reach.log"), "2026-11-20T10:00:00Z INFO client client_id=laptop line\n2026-11-20T09:00:00Z INFO client client_id=retired line\n");
   const { events } = await rt.get("/admin/api/logs");
@@ -130,7 +132,7 @@ test("Projects view: six counters, one search, one Client filter, the six refere
   assert.equal(src.match(/UI\.select\(\[\["all", "All clients"\]/g)?.length, 1, "one Client filter");
   assert.ok(src.includes('"Client", "Project", "Root Path", "Policy", "Access", "Actions"'));
   assert.ok(/className: "pj-root"/.test(src) && /UI\.icon\("folder"\)/.test(src) && /kind: "path"/.test(src), "the stronger boxed root-path treatment");
-  assert.ok(/setTimeout\(save, autosaveDebounceMs\)/.test(src) && /api\("PUT", "\/admin\/api\/config"/.test(src), "autosave with the configured debounce through the config owner");
+  assert.ok(/setTimeout\(save, autosaveDebounceMs\)/.test(src) && /api\("PUT", ROUTES\.config/.test(src), "autosave with the configured debounce through the config owner");
   assert.ok(!/Save["']|"Save/.test(src.replace(/Autosaved|Saving…|Not saved/g, "")), "no Save button");
   assert.ok(!/rotate-key/.test(src), "no project-scoped rotation: Rotate Key stays on the Clients screen");
   assert.ok(!/public_key|has_public_key/.test(src), "the view never touches key material");
@@ -142,7 +144,7 @@ test("System view: the reference regions, live values from /admin/api/system and
   for (const title of ["REACH MCP Server", "Storage", "Runtime (Services)", "Environment"]) assert.ok(src.includes(title), title);
   for (const title of ["OpenAI Tunnel", "Automatic Update"]) assert.ok(ui("deployment.ts").includes(`title: "${title}"`), title);
   assert.ok(src.includes("tunnelCard(dep") && src.includes("releaseCard(dep"), "the System cards are the shared deployment cards");
-  assert.ok(/api\("GET", "\/admin\/api\/system"\)/.test(src) && /api\("GET", "\/admin\/api\/deployment"\)/.test(src) && src.match(/every\(load\)/g)?.length === 1);
+  assert.ok(/api\("GET", ROUTES\.system\)/.test(src) && /api\("GET", ROUTES\.deployment\)/.test(src) && src.match(/every\(load\)/g)?.length === 1);
   assert.ok(!/UI\.mock\(/.test(src), "System has no mock value left");
 });
 
@@ -150,7 +152,7 @@ test("API view: six counters, the endpoint table, runtime metrics and notes; lat
   const src = ui("api.ts");
   assert.deepEqual(stat(src), ["HTTP Endpoints", "WebSocket", "Healthy", "Errors", "Avg Latency", "Connected Clients"]);
   assert.ok(src.includes('"Method", "Path", "Purpose", "Status"') && /Integration Notes/.test(src) && /Runtime Metrics/.test(src));
-  assert.ok(/api\("GET", "\/admin\/api\/endpoints"\)/.test(src) && !/fetch\(/.test(src), "no route is polled from the page");
+  assert.ok(/api\("GET", ROUTES\.endpoints\)/.test(src) && !/fetch\(/.test(src), "no route is polled from the page");
   assert.ok(/m\.avg_ms/.test(src) && /m\.p95_ms/.test(src) && /m\.rate_per_second/.test(src), "values come from the metrics the Server returned");
   assert.ok(/resets when the Server restarts/.test(src) && /Not enough requests yet/.test(src), "window, reset and not-enough-data are stated");
 });
@@ -163,7 +165,7 @@ test("Logs view: six counters, one search, source and severity filters, an expli
   assert.ok(/UI\.button\("Refresh"/.test(src) && src.match(/every\(load\)/g)?.length === 1 && !/setInterval|setTimeout/.test(src));
   assert.ok(src.includes('"Time", "Source", "Severity", "Event", "Client", "Details"') && !/value: "tunnel"|"Tunnel/i.test(src), "no tunnel source");
   assert.ok(src.includes('["client", "Client"]') && src.includes("e.client_name"), "Client source filter and name beside the id");
-  assert.ok(/api\("GET", "\/admin\/api\/logs"\)/.test(src));
+  assert.ok(/api\("GET", ROUTES\.logs\)/.test(src));
 });
 
 test("Logs view: each source counter equals what its Source filter shows; a client_id alone is not a Client event", async () => {
@@ -182,7 +184,7 @@ test("Logs view: each source counter equals what its Source filter shows; a clie
   UI.card = ((c: unknown) => c) as typeof node;
   const events = [event("server"), event("server"), event("audit")];
   const api = async () => ({ ok: true, json: { events, truncated: false } });
-  const render = new Function("UI", "api", "say", "every", `${LOGS_JS}; return renderLogs;`)(UI, api, () => {}, () => {});
+  const render = new Function("UI", "api", "say", "every", `${ROUTES_JS}${LOGS_JS}; return renderLogs;`)(UI, api, () => {}, () => {});
   for (const forwarded of [0, 1]) {
     if (forwarded) events.push(event("client"));
     await render(node());
@@ -273,7 +275,7 @@ test("Admin serialization: no UI-local root syntax decides membership, so POSIX,
   assert.ok(!/startsWith\("\/"\)/.test(src), "no POSIX-only predicate in the Projects view");
   assert.ok(/const sendable = \(p\) => !p\._draft \|\| filledProject\(p\)/.test(src) && /projects\.filter\(sendable\)/.test(src), "only a brand-new empty draft is held back; a persisted project is always sent");
   const rt = await start();
-  const put = (body: unknown) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const put = (body: object) => putConfig(`${rt.url}`, body);
   const project = (project_id: string, physical_root: string) => ({ project_id, physical_root, capabilities: { read: true, write: false, execute: false } });
   const roots = [["posix", "/srv/web"], ["whole", "/"], ["drive", "C:\\"], ["path", "C:\\work\\api"], ["unc", "\\\\host\\share"]] as const;
   assert.equal((await put({ mcp_bearer: BEARER, clients: [{ client_id: "box", enabled: false, projects: roots.map(([id, root]) => project(id, root)) }] })).status, 200);
@@ -301,7 +303,7 @@ test("Logs view: a truncated window is labeled Latest N with its real span, a co
       stat: (s: { label: string; value: number }) => counts.set(s.label, s.value),
     };
     const api = async () => ({ ok: true, json: { events, truncated, window: { limit: 3, oldest: events[2]?.time, newest: events[0]?.time } } });
-    await new Function("UI", "api", "say", "every", `${LOGS_JS}; return renderLogs;`)(UI, api, () => {}, () => {})(node());
+    await new Function("UI", "api", "say", "every", `${ROUTES_JS}${LOGS_JS}; return renderLogs;`)(UI, api, () => {}, () => {})(node());
     return { counts, note: nodes.map((n) => n.textContent).find((t) => t) ?? "" };
   };
   const cut = await run(true);

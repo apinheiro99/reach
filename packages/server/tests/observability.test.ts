@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { AuditWriter, createAdminHandler, OperationalLogger, ProposalStore, RotatingTextWriter, type ConnectionOptions } from "../src/index.ts";
 import { CLIENT_MARKER, MCP_MARKER, PHYSICAL_ROOT, requestsOf, startRuntime, until } from "./runtime-fixture.ts";
+import { putConfig } from "./config-put.ts";
 
 const FILE_CONTENT = "FILE-CONTENT-" + "Hq58Lw";
 const NEW_BEARER = "attacker-bearer-" + "Tz31Rc88";
@@ -94,7 +95,7 @@ test("admin and proposal actions are each audited once, without secret values", 
   const admin = createServer(createAdminHandler({ config: rt.config, connections: rt.connections, proposals, serverBuild: "srv-1", logger: w.logger, audit: w.audit }));
   await new Promise<void>((r) => admin.listen(0, "127.0.0.1", () => r()));
   const base = `http://127.0.0.1:${(admin.address() as AddressInfo).port}`;
-  const put = (body: unknown) => fetch(`${base}/admin/api/config`, { method: "PUT", body: JSON.stringify(body) });
+  const put = (body: object) => putConfig(`${base}`, body);
   const clients = () => rt.config.editableView().clients.map((c) => ({ client_id: c.client_id, display_name: c.display_name, enabled: c.enabled, projects: c.projects }));
   assert.equal((await put({ mcp_bearer: NEW_BEARER, clients: clients() })).status, 200);
   assert.equal((await put({ clients: [{ client_id: "x", enabled: true, projects: [] }] })).status, 422);

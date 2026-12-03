@@ -2,6 +2,7 @@
 // complete candidate first and swaps it in only when everything validated, so an invalid file never replaces the last
 // good configuration. The file format is an implementation detail. Each Client is stored with its Ed25519 PUBLIC key
 // only; the private key never reaches the Server. Physical roots belong to the remote Client host and are never checked against this machine's filesystem.
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
@@ -157,6 +158,8 @@ const omitPending = (client: ServerConfig["clients"][number]): ServerConfig["cli
 const statusOf = (client: ServerConfig["clients"][number]): ClientStatus => (client.enabled ? "enabled" : client.pending ? "pending" : "disabled");
 
 const problemsOf = (error: z.ZodError): string[] => error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`);
+/** Config revision token: 128 random bits, its own primitive (randomUUID stays the request-id generator in connections.ts). */
+const newRevision = (): string => randomBytes(16).toString("hex");
 
 function parseConfig(text: string): ServerConfig {
   let json: unknown;
@@ -170,8 +173,17 @@ function parseConfig(text: string): ServerConfig {
   throw new ConfigError(problemsOf(parsed.error));
 }
 
+/** A whole-snapshot edit based on a configuration revision that is no longer current: refused before anything changes. */
+export class StaleRevisionError extends Error {
+  constructor() {
+    super("the configuration changed since it was read");
+  }
+}
+
 export class ServerConfigStore {
   #active: ServerConfig | null = null;
+  /** Opaque equality token of the active snapshot, renewed on every load and every successful write; callers only compare it. */
+  #revision: string = newRevision();
   readonly #path: string;
 
   constructor(configPath: string) {
@@ -180,12 +192,12 @@ export class ServerConfigStore {
 
   /** First load: there is no last good snapshot, so a failure throws and leaves nothing active. */
   loadInitial(): void {
-    this.#active = this.#candidate();
+    this.#setActive(this.#candidate());
   }
 
   /** Replaces the whole snapshot or throws and keeps the current one untouched. */
   reload(): void {
-    this.#active = this.#candidate();
+    this.#setActive(this.#candidate());
   }
 
   /**
@@ -196,7 +208,18 @@ export class ServerConfigStore {
     const parsed = ServerConfig.safeParse(input);
     if (!parsed.success) throw new ConfigError(problemsOf(parsed.error));
     this.#persist(parsed.data);
-    this.#active = parsed.data;
+    this.#setActive(parsed.data);
+  }
+
+  /** The revision of the active snapshot, for a caller that will later submit a whole-snapshot edit based on it. */
+  revision(): string {
+    return this.#revision;
+  }
+
+  /** A human whole-snapshot edit made from `baseRevision`: applied only when nothing changed since, otherwise StaleRevisionError and no change. */
+  applyEditIfCurrent(baseRevision: unknown, input: unknown): void {
+    if (baseRevision !== this.#revision) throw new StaleRevisionError();
+    this.applyEdit(input);
   }
 
   /** A human edit of the Clients and, optionally, a new MCP bearer: stored public keys are carried over by client_id. */
@@ -326,6 +349,11 @@ export class ServerConfigStore {
     this.#requireRegistered(clientId);
     const active = this.#requireActive();
     this.activateCandidate({ ...active, clients: active.clients.map((c) => (c.client_id === clientId ? change(c) : c)) });
+  }
+
+  #setActive(config: ServerConfig): void {
+    this.#active = config;
+    this.#revision = newRevision();
   }
 
   #requireRegistered(clientId: string): void {

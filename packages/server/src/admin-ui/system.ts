@@ -32,10 +32,10 @@ async function renderSettings(host) {
   const st = { logging: null, client_logging: null, runtime: null, timer: 0 };
   async function saveSettings() {
     say("saving", "Saving…");
-    const cur = await api("GET", "/admin/api/config");
+    const cur = await api("GET", ROUTES.config);
     if (!cur.ok) { say("error", "The Server did not answer"); return; }
     const clients = cur.json.clients.map((c) => ({ client_id: c.client_id, ...(c.display_name ? { display_name: c.display_name } : {}), enabled: c.enabled, projects: c.projects }));
-    const r = await api("PUT", "/admin/api/config", { logging: st.logging, client_logging: st.client_logging, runtime: st.runtime, clients });
+    const r = await api("PUT", ROUTES.config, { revision: cur.json.revision, logging: st.logging, client_logging: st.client_logging, runtime: st.runtime, clients });
     if (!r.ok) { say("error", "Not saved: " + (r.json.problems || ["unexpected error"]).join("; ")); return; }
     say("saved", "Autosaved · " + clock());
   }
@@ -45,7 +45,7 @@ async function renderSettings(host) {
     st.timer = setTimeout(saveSettings, autosaveDebounceMs);
   }
   const numberField = (target, key, label, hint) => UI.field(label, UI.el("div", {}, UI.input({ type: "number", value: String(target[key]), onInput: (v) => { target[key] = v === "" ? 0 : Number(v); edited(); } }), UI.el("div", { className: "hint", textContent: hint })));
-  const r = await api("GET", "/admin/api/config");
+  const r = await api("GET", ROUTES.config);
   if (!r.ok) { host.replaceChildren(UI.unavailable("The Server did not answer")); return; }
   st.logging = { ...r.json.logging };
   st.client_logging = { ...r.json.client_logging };
@@ -90,7 +90,7 @@ async function renderSystem(view) {
   }
 
   async function load() {
-    const [r, dep] = await Promise.all([api("GET", "/admin/api/system"), api("GET", "/admin/api/deployment")]);
+    const [r, dep] = await Promise.all([api("GET", ROUTES.system), api("GET", ROUTES.deployment)]);
     if (!r.ok || !dep.ok) { say("error", "The Server did not answer"); return; }
     draw(r.json, dep.json);
   }

@@ -46,7 +46,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     const pathname = pathOf(req);
     if (pathname === HEALTH_PATH) {
       if (req.method !== "GET") return void res.writeHead(405).end();
-      const auth = deps.config.isActive() ? authenticateBearer(deps.config, req.headers) : 503; // fail closed: no health body without an active configuration
+      const auth = deps.config.isActive() ? authenticateBearer(() => deps.config.mcpBearerDigest(), req.headers) : 503; // fail closed: no health body without an active configuration
       if (auth !== 200) return void res.writeHead(auth, auth === 401 ? { "WWW-Authenticate": "Bearer" } : {}).end();
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(buildHealth({ ...deps, uptimeSeconds })));
       return;
@@ -57,7 +57,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       res.writeHead(404).end();
       return;
     }
-    const auth = authenticateBearer(deps.config, req.headers);
+    const auth = authenticateBearer(() => deps.config.mcpBearerDigest(), req.headers);
     if (auth !== 200) {
       res.writeHead(auth, auth === 401 ? { "WWW-Authenticate": "Bearer" } : {}).end(); // 503: no active configuration, and the SDK is never created
       return;

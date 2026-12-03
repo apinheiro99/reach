@@ -47,7 +47,7 @@ function donut(parts, total) {
 }
 
 async function renderOverview(view) {
-  const [state, list, deployment] = await Promise.all([api("GET", "/admin/api/state"), api("GET", "/admin/api/clients"), api("GET", "/admin/api/deployment")]);
+  const [state, list, deployment] = await Promise.all([api("GET", ROUTES.state), api("GET", ROUTES.clients), api("GET", ROUTES.deployment)]);
   if (!state.ok || !list.ok || !deployment.ok) { view.replaceChildren(UI.card({ title: "Overview", icon: "info", children: [UI.unavailable("The Server did not answer the state request.")] })); return; }
   const h = state.json.health;
   const dep = deployment.json;

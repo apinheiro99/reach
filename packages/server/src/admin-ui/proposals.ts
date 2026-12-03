@@ -17,7 +17,7 @@ function renderProposals(host, onApplied) {
   }
 
   async function refresh() {
-    const r = await api("GET", "/admin/api/proposal");
+    const r = await api("GET", ROUTES.proposal);
     if (!r.ok) return;
     const p = r.json.proposal;
     if (r.json.unusable) {
@@ -25,17 +25,16 @@ function renderProposals(host, onApplied) {
       return;
     }
     if (!p) { host.replaceChildren(); return; }
-    const base = "/admin/api/proposal/" + encodeURIComponent(p.proposal_id);
     const pending = p.items.filter((i) => i.status === "pending").length;
     const rows = p.items.map((i) => {
       const [label, tone, icon] = ITEM_PILL[i.status];
-      const act = (action, text, variant) => UI.button(text, { variant, onClick: () => decide("/admin/api/proposal/" + encodeURIComponent(p.proposal_id) + "/items/" + encodeURIComponent(i.item_id) + "/" + action, text) });
+      const act = (action, text, variant) => UI.button(text, { variant, onClick: () => decide(proposalRoute(p.proposal_id, action, i.item_id), text) });
       return [i.item_id, i.path, shortValue(i.before) + " → " + shortValue(i.after), UI.pill(label, tone, icon),
         i.status === "pending" ? UI.el("div", { className: "pj-actions" }, act("approve", "Approve", "primary"), act("reject", "Reject")) : ""];
     });
     host.replaceChildren(UI.card({ icon: "shield", title: "Pending proposal from MCP", subtitle: pending + " of " + p.items.length + " items await a decision. Nothing applies until you approve it.", variant: "table", children: [
       UI.table(["Item", "Change", "Before → After", "Status", "Decision"], rows),
-      pending ? UI.el("div", { className: "pj-actions" }, UI.button("Approve all pending", { onClick: () => decide(base + "/approve", "Approved all pending") }), UI.button("Reject all pending", { onClick: () => decide(base + "/reject", "Rejected all pending") })) : ""] }));
+      pending ? UI.el("div", { className: "pj-actions" }, UI.button("Approve all pending", { onClick: () => decide(proposalRoute(p.proposal_id, "approve"), "Approved all pending") }), UI.button("Reject all pending", { onClick: () => decide(proposalRoute(p.proposal_id, "reject"), "Rejected all pending") })) : ""] }));
   }
 
   return { refresh };

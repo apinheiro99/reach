@@ -26,7 +26,11 @@ async function start(initialConfig = false) {
   await Promise.all([server, service].map((s) => new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()))));
   const a = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const d = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
-  const put = (body: unknown) => fetch(`${a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  // A fresh whole-snapshot edit: it carries the current revision unless the body brings its own (a stale-write test).
+  const put = async (body: object) => {
+    const { revision } = (await (await fetch(`${a}/admin/api/config`)).json()) as { revision: string };
+    return fetch(`${a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision, ...body }) });
+  };
   if (initialConfig) await put({ mcp_bearer: MCP_BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: false, execute: false } }] }] });
   const close = async () => {
     connections.stop();
@@ -143,7 +147,7 @@ test("the page is vanilla: no framework or remote script, no generic Save button
   const html = await (await fetch(`${rt.a}/admin`)).text();
   assert.ok(!/>\s*Save\s*</i.test(html), "no generic Save button");
   assert.ok(!/<script[^>]*\ssrc=|react|vue|svelte|angular|jquery/i.test(html));
-  assert.ok(html.includes("/admin/api/clients") && html.includes("/rotate-key") && html.includes('"/enable"') && html.includes('"/disable"'), "the Clients screen drives the lifecycle API");
+  assert.ok(html.includes("/admin/api/clients") && html.includes('clientRoute(c.client_id, "rotate-key")') && html.includes('on ? "enable" : "disable"'), "the Clients screen drives the lifecycle API");
   assert.ok(html.includes("/admin/api/proposal") && !html.includes("mcp_bearer_sha256"), "the proposal review is a card of the Projects screen and calls only the proposal API");
   assert.equal((await fetch(`${rt.a}/`, { redirect: "manual" })).status, 302);
   await rt.close();
@@ -272,9 +276,9 @@ test("Client Auto Update API: PUT changes only that Client's policy through the 
   const listed = async () => ((await (await fetch(`${rt.a}/admin/api/clients`)).json()) as { clients: { client_id: string; auto_update: boolean }[] }).clients.find((c) => c.client_id === "box")?.auto_update;
   const others = () => JSON.stringify({ ...rt.config.snapshot().clients.find((c) => c.client_id === "box"), auto_update: null });
   assert.equal(await listed(), true, "a new Client is ON");
-  const current = (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { clients: { client_id: string; display_name?: string; enabled: boolean; projects: unknown[] }[] };
+  const current = (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string; clients: { client_id: string; display_name?: string; enabled: boolean; projects: unknown[] }[] };
   const clients = current.clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, ...(display_name ? { display_name } : {}), enabled, projects }));
-  const saved = await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ runtime: { auto_update_concurrency: 4 }, clients }) });
+  const saved = await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: current.revision, runtime: { auto_update_concurrency: 4 }, clients }) });
   assert.equal(saved.status, 200);
   assert.equal(await listed(), true, "a settings save that omits auto_update keeps it ON");
   assert.equal((await put({ auto_update: false })).status, 200);
@@ -373,5 +377,45 @@ test("retire: removes exactly one Client by id, forgets its runtime facts, audit
   assert.deepEqual(forgotten, ["box"], "only the retired Client's session is touched");
   assert.ok(!readFileSync(rt.file, "utf8").includes(identity.publicKey), "no tombstone");
   assert.equal((await post("box")).status, 422, "already retired");
+  await rt.close();
+});
+
+// Issue #287: a whole-snapshot autosave read before a dedicated change must not overwrite it.
+test("config revision: a stale whole-snapshot edit after a dedicated rename or Auto Update change is refused with 409, nothing changes and nothing syncs", async () => {
+  const rt = await start(true);
+  const read = async () => (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string; clients: { client_id: string; display_name?: string; enabled: boolean; auto_update?: boolean; projects: { capabilities: { write: boolean } }[] }[] };
+  const staleProjects = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] };
+  for (const [what, dedicated, kept] of [
+    ["rename", () => fetch(`${rt.a}/admin/api/clients/laptop/display-name`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ display_name: "Newer name" }) }), (v: Awaited<ReturnType<typeof read>>) => v.clients[0]?.display_name === "Newer name"],
+    ["auto-update", () => fetch(`${rt.a}/admin/api/clients/laptop/auto-update`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ auto_update: false }) }), (v: Awaited<ReturnType<typeof read>>) => v.clients[0]?.auto_update === false],
+  ] as const) {
+    const snapshotA = await read();
+    assert.equal((await dedicated()).status, 200, `${what} through its own endpoint`);
+    const file = readFileSync(rt.file, "utf8");
+    const syncs = rt.syncs();
+    const stale = await rt.put({ ...staleProjects, revision: snapshotA.revision });
+    assert.equal(stale.status, 409, `${what}: the stale snapshot is refused`);
+    assert.deepEqual(await stale.json(), { ok: false, stale: true, problems: ["the configuration changed since it was read: reload it and edit again"] });
+    const after = await read();
+    assert.ok(kept(after), `${what}: the newer fact is preserved`);
+    assert.equal(after.clients[0]?.projects[0]?.capabilities.write, false, `${what}: the stale project edit is not applied`);
+    assert.equal(readFileSync(rt.file, "utf8"), file, `${what}: nothing was persisted`);
+    assert.equal(rt.syncs(), syncs, `${what}: no policy sync`);
+  }
+  for (const missing of [{}, { revision: "" }, { revision: 7 }]) assert.equal((await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...staleProjects, ...missing }) })).status, 409, JSON.stringify(missing));
+  await rt.close();
+});
+
+test("config revision: a fresh edit succeeds, returns the new revision, and the old revision is stale afterwards", async () => {
+  const rt = await start(true);
+  const before = ((await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string }).revision;
+  assert.equal(typeof before, "string");
+  const edit = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] };
+  const ok = await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: before, ...edit }) });
+  assert.equal(ok.status, 200);
+  const next = ((await ok.json()) as { config: { revision: string } }).config.revision;
+  assert.notEqual(next, before, "a successful write renews the revision");
+  assert.equal(((await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string }).revision, next);
+  assert.equal((await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: before, ...edit }) })).status, 409, "the old revision cannot write again");
   await rt.close();
 });

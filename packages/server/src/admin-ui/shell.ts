@@ -95,7 +95,7 @@ function arm() {
   poller = pollFn && refreshMs !== undefined ? setInterval(() => { pollFn(); refreshVersion(); }, refreshMs) : null;
 }
 async function refreshVersion() {
-  const r = await api("GET", "/admin/api/state");
+  const r = await api("GET", ROUTES.state);
   if (!r.ok) return;
   autosaveDebounceMs = r.json.runtime.admin_autosave_debounce_ms;
   if (r.json.runtime.admin_refresh_interval_ms !== refreshMs) { refreshMs = r.json.runtime.admin_refresh_interval_ms; arm(); }

@@ -11,6 +11,7 @@ import { ClientConnectionRegistry, createAdminHandler, ProposalStore, ServerConf
 import { ACCESS_RULES_JS } from "../src/admin-ui/projects.ts";
 import { renderAdminPage } from "../src/admin-page.ts";
 import { newIdentity } from "./identity-fixture.ts";
+import { putConfig } from "./config-put.ts";
 
 const UI_DIR = path.join(import.meta.dirname, "..", "src", "admin-ui");
 const ui = (name: string) => readFileSync(path.join(UI_DIR, name), "utf8");
@@ -57,8 +58,8 @@ test("Projects: table edits autosave, the drawer autosaves the same way, and a b
 
 test("Proposal review: items are decided one by one through the Server endpoints, approve-all is a convenience and an unusable file is visible", () => {
   const src = ui("proposals.ts");
-  assert.ok(/api\("GET", "\/admin\/api\/proposal"\)/.test(src));
-  assert.ok(/"\/admin\/api\/proposal\/" \+ encodeURIComponent\(p\.proposal_id\) \+ "\/items\/" \+ encodeURIComponent\(i\.item_id\) \+ "\/" \+ action/.test(src), "per-item approve and reject");
+  assert.ok(/api\("GET", ROUTES\.proposal\)/.test(src));
+  assert.ok(/proposalRoute\(p\.proposal_id, action, i\.item_id\)/.test(src), "per-item approve and reject");
   assert.ok(/Approve all pending/.test(src) && /Reject all pending/.test(src));
   assert.ok(/unusable/.test(src) && /cannot be read/.test(src), "the unusable state is shown, never read as no proposal");
   assert.ok(!/status\s*=\s*"(approved|rejected)"/.test(src), "no UI-local decision state: the answer of the Server is reloaded");
@@ -76,7 +77,8 @@ test("System: logging level, size, retention and every runtime knob are controls
   const src = ui("system.ts");
   for (const text of ["Logging", "Runtime", "level", "max_bytes", "retention_days", "Log level", "RUNTIME_KNOBS", "LOG_LEVELS"]) assert.ok(src.includes(text), text);
   assert.ok(renderAdminPage().includes("admin_autosave_debounce_ms") && renderAdminPage().includes("heartbeat_interval_ms"), "every runtime knob reaches the page from its one owner");
-  assert.ok(/setTimeout\(saveSettings, autosaveDebounceMs\)/.test(src) && /api\("PUT", "\/admin\/api\/config"/.test(src));
+  assert.ok(/setTimeout\(saveSettings, autosaveDebounceMs\)/.test(src) && /api\("PUT", ROUTES\.config/.test(src));
+  assert.ok(/const cur = await api\("GET", ROUTES\.config\)[\s\S]*api\("PUT", ROUTES\.config, \{ revision: cur\.json\.revision,/.test(src), "System sends the revision it just read (Issue #287)");
   assert.ok(!/Save["']/.test(src.replace(/Autosaved|Saving…|Not saved/g, "")), "no Save button");
 });
 
@@ -88,7 +90,7 @@ async function start() {
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "srv-1" }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const put = (body: unknown) => fetch(`${url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const put = (body: object) => putConfig(`${url}`, body);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- untyped JSON answers
   return { url, config, put, get: async (p: string) => (await fetch(`${url}${p}`)).json() as Promise<any>, close: () => { server.closeAllConnections(); connections.stop(); return new Promise<void>((r) => server.close(() => r())); } };
 }
