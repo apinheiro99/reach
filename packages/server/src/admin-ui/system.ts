@@ -35,7 +35,7 @@ async function renderSettings(host) {
     const cur = await api("GET", "/admin/api/config");
     if (!cur.ok) { say("error", "The Server did not answer"); return; }
     const clients = cur.json.clients.map((c) => ({ client_id: c.client_id, ...(c.display_name ? { display_name: c.display_name } : {}), enabled: c.enabled, projects: c.projects }));
-    const r = await api("PUT", "/admin/api/config", { logging: st.logging, client_logging: st.client_logging, runtime: st.runtime, clients });
+    const r = await api("PUT", "/admin/api/config", { revision: cur.json.revision, logging: st.logging, client_logging: st.client_logging, runtime: st.runtime, clients });
     if (!r.ok) { say("error", "Not saved: " + (r.json.problems || ["unexpected error"]).join("; ")); return; }
     say("saved", "Autosaved · " + clock());
   }

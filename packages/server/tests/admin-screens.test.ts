@@ -10,6 +10,7 @@ import { endpointCatalog } from "../src/endpoint-catalog.ts";
 import { ClientConnectionRegistry, createAdminHandler, ProposalStore, ServerConfigStore } from "../src/index.ts";
 import { newIdentity } from "./identity-fixture.ts";
 import { ACCESS_RULES_JS } from "../src/admin-ui/projects.ts";
+import { putConfig } from "./config-put.ts";
 
 const UI_DIR = path.join(import.meta.dirname, "..", "src", "admin-ui");
 const ui = (name: string) => readFileSync(path.join(UI_DIR, name), "utf8");
@@ -37,7 +38,7 @@ async function start(options: { artifacts?: boolean; deploymentStatus?: unknown 
 test("Projects: the config view carries policies and status facts but never a key, and an edit autosaves through the one owner", async () => {
   const rt = await start();
   const key = newIdentity();
-  const put = (body: unknown) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const put = (body: object) => putConfig(`${rt.url}`, body);
   assert.equal((await put({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: false, execute: false } }] }] })).status, 200);
   rt.config.registerPendingClient("newbox", key.publicKey);
   const view = JSON.stringify(await rt.get("/admin/api/config"));
@@ -97,7 +98,7 @@ test("Logs: the configured view limit applies to the next request without restar
   mkdirSync(rt.logs, { recursive: true });
   const line = (i: number) => `2026-11-20T10:${String(i).padStart(2, "0")}:00Z INFO runtime event-${i}\n`;
   writeFileSync(path.join(rt.logs, "reach.log"), Array.from({ length: 60 }, (_, i) => line(i)).join(""));
-  const edit = (admin_log_view_events: number) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ mcp_bearer: BEARER, clients: [], runtime: { ...rt.config.runtimeSettings(), admin_log_view_events } }) });
+  const edit = (admin_log_view_events: number) => putConfig(`${rt.url}`, { mcp_bearer: BEARER, clients: [], runtime: { ...rt.config.runtimeSettings(), admin_log_view_events } });
   assert.equal((await edit(50)).status, 200);
   const cut = await rt.get("/admin/api/logs");
   assert.equal(cut.events.length, 50);
@@ -115,7 +116,7 @@ test("Logs: a forwarded Client line carries the current display name beside its 
   const rt = await start();
   const { mkdirSync } = await import("node:fs");
   mkdirSync(rt.logs, { recursive: true });
-  await fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [] }] }) });
+  await putConfig(`${rt.url}`, { mcp_bearer: BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [] }] });
   rt.config.setClientDisplayName("laptop", "Office Laptop");
   writeFileSync(path.join(rt.logs, "reach.log"), "2026-11-20T10:00:00Z INFO client client_id=laptop line\n2026-11-20T09:00:00Z INFO client client_id=retired line\n");
   const { events } = await rt.get("/admin/api/logs");
@@ -273,7 +274,7 @@ test("Admin serialization: no UI-local root syntax decides membership, so POSIX,
   assert.ok(!/startsWith\("\/"\)/.test(src), "no POSIX-only predicate in the Projects view");
   assert.ok(/const sendable = \(p\) => !p\._draft \|\| filledProject\(p\)/.test(src) && /projects\.filter\(sendable\)/.test(src), "only a brand-new empty draft is held back; a persisted project is always sent");
   const rt = await start();
-  const put = (body: unknown) => fetch(`${rt.url}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const put = (body: object) => putConfig(`${rt.url}`, body);
   const project = (project_id: string, physical_root: string) => ({ project_id, physical_root, capabilities: { read: true, write: false, execute: false } });
   const roots = [["posix", "/srv/web"], ["whole", "/"], ["drive", "C:\\"], ["path", "C:\\work\\api"], ["unc", "\\\\host\\share"]] as const;
   assert.equal((await put({ mcp_bearer: BEARER, clients: [{ client_id: "box", enabled: false, projects: roots.map(([id, root]) => project(id, root)) }] })).status, 200);
