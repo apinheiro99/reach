@@ -35,6 +35,8 @@ Windows-only root-policy proof (drive roots, Windows paths) is owned by Task #27
 
 ## Adding a regression
 
+**Coverage rule.** Every runtime regression fixed in a Sprint that is reproducible on Linux STAGING must gain a blocking case here before the Sprint is ready. Native-only (for example Windows), docs-only and inventory-only work gets no case: it is classified with a concrete reason and its proof owner instead, never covered by a synthetic test.
+
 1. Append `{ id, regression, run(ctx) }` to `cases` in `scripts/git-ci/staging-e2e/cases.ts`; it throws on the first deviation.
 2. Create state only through `enrol(ctx, name)` (a real test Client) and `editConfig`/`setProject` (the Admin API exactly as the UI uses it); register undo work with `ctx.onCleanup`.
 3. For a browser-only regression, assert the served Admin bundle with `mustHave`/`between` and say so in the case's `regression` text.
