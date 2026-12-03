@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { AuditWriter, OperationalLogger, RotatingTextWriter, type LogSettings } from "../src/index.ts";
@@ -8,9 +8,19 @@ import { AuditWriter, OperationalLogger, RotatingTextWriter, type LogSettings } 
 const fresh = () => mkdtempSync(path.join(tmpdir(), "reach-rot-"));
 const at = (iso: string) => new Date(iso);
 
-function writerFor(dir: string, settings: LogSettings, clock: { now: Date }, base = "reach") {
-  return new RotatingTextWriter({ dir, base, settings: () => settings, now: () => clock.now });
+/** Cleanup runs inline by default so retention assertions stay synchronous; `queue` collects deferred steps instead. */
+function writerFor(dir: string, settings: LogSettings, clock: { now: Date }, base = "reach", queue?: (() => void)[]) {
+  const defer = queue === undefined ? (run: () => void) => run() : (run: () => void) => void queue.push(run);
+  return new RotatingTextWriter({ dir, base, settings: () => settings, now: () => clock.now, defer });
 }
+const drain = (queue: (() => void)[]) => {
+  let turns = 0;
+  for (let run = queue.shift(); run !== undefined; run = queue.shift()) {
+    run();
+    turns++;
+  }
+  return turns;
+};
 
 test("operational log line: exact format, one line, no control or ANSI characters", () => {
   const dir = fresh();
@@ -148,4 +158,44 @@ test("one rotation implementation serves both writers; no logging framework or g
   assert.ok(!/console\.(log|error|warn)|EventEmitter|winston|pino|prom-client|opentelemetry/.test(all), "no console logger, event bus or framework");
   const pkg = readFileSync(path.join(import.meta.dirname, "..", "package.json"), "utf8");
   assert.ok(!/winston|pino|bunyan|prom-client|opentelemetry/.test(pkg));
+});
+
+// root ignores directory permissions, so the injected unlink failure only exists for an ordinary user
+test("retention is deferred: the append is reported before cleanup runs, and a failing cleanup never falsifies it", { skip: process.getuid?.() === 0 }, () => {
+  const dir = fresh();
+  const settings = { max_bytes: 100_000, retention_days: 5 };
+  const clock = { now: at("2026-01-10T12:00:00") };
+  writeFileSync(path.join(dir, "reach-2026-01-10.log"), "");
+  writeFileSync(path.join(dir, "reach-2026-01-01.log"), "x");
+  const queue: (() => void)[] = [];
+  const w = writerFor(dir, settings, clock, "reach", queue);
+  chmodSync(dir, 0o500); // appending to the existing file works, unlinking the expired one fails
+  try {
+    assert.equal(w.write("one"), true);
+    assert.ok(existsSync(path.join(dir, "reach-2026-01-01.log")), "nothing deleted inside write()");
+    drain(queue);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
+  assert.ok(readFileSync(path.join(dir, "reach-2026-01-10.log"), "utf8").includes("one"), "the line is on disk");
+  assert.ok(existsSync(path.join(dir, "reach-2026-01-01.log")), "the failed cleanup left the file");
+  assert.equal(w.write("two"), true);
+  assert.equal(queue.length, 1, "the same day is retried by a later write");
+  drain(queue);
+  assert.ok(!existsSync(path.join(dir, "reach-2026-01-01.log")), "the retry removed it");
+  w.write("three");
+  assert.equal(queue.length, 0, "a clean day schedules no further cleanup");
+});
+
+test("retention: one cleanup in flight per writer and a large backlog is removed in bounded turns", () => {
+  const dir = fresh();
+  for (let i = 0; i < 120; i++) writeFileSync(path.join(dir, `reach-2026-01-01.log.${i + 1}`), "x");
+  const clock = { now: at("2026-01-10T12:00:00") };
+  const queue: (() => void)[] = [];
+  const w = writerFor(dir, { max_bytes: 100_000, retention_days: 5 }, clock, "reach", queue);
+  for (let i = 0; i < 10; i++) assert.equal(w.write(`line ${i}`), true);
+  assert.equal(queue.length, 1, "writes during a pending cleanup do not queue another");
+  assert.equal(readdirSync(dir).length, 121, "write returned before any deletion");
+  assert.ok(drain(queue) >= 3, "120 expired files take several turns");
+  assert.deepEqual(readdirSync(dir), ["reach-2026-01-10.log"]);
 });

@@ -1,6 +1,7 @@
 // The public install-discovery surface of the service listener: the root page and the two fixed installer downloads, backed only by the ArtifactSource.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { until } from "./runtime-fixture.ts";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -76,6 +77,7 @@ test("with both installers: the root page shows exactly the two canonical comman
   assert.deepEqual([sh.status, sh.body.equals(SH), ps1.status, ps1.body.equals(PS1)], [200, true, 200, true]);
   assert.deepEqual([sh.headers["content-type"], ps1.headers["content-type"]], ["text/x-shellscript; charset=utf-8", "text/plain; charset=utf-8"]);
   assert.deepEqual([sh.headers["x-content-type-options"], sh.headers["cache-control"], sh.headers["content-length"]], ["nosniff", "no-store", String(SH.length)]);
+  await until(() => s.events.length >= 2, "terminal installer download audits");
   assert.deepEqual(s.events.map((e) => [e.action, e.target]), [["artifact_download", "install.sh"], ["artifact_download", "install.ps1"]], "installer downloads use the same audit as release downloads");
   await s.close();
 });

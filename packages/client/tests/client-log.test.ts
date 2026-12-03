@@ -32,12 +32,20 @@ test("safe defaults filter and redact; an applied Server policy changes the thre
   assert.match(logText(dir), /visible now/);
 });
 
-test("retention removes dated files older than the policy", () => {
+/** Polls `done` on the event loop for at most `ms`; retention runs deferred, after the write returned. */
+async function eventually(done: () => boolean, ms = 1000): Promise<boolean> {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((resolve) => setTimeout(resolve, 10))) if (done()) return true;
+  return done();
+}
+
+test("retention removes dated files older than the policy, after the write and off its path", async () => {
   const dir = fresh();
   const old = path.join(dir, "reach-client-2000-01-01.log");
   writeFileSync(old, "old\n");
   createClientLog(dir).log("ERROR", "main", "x");
-  assert.equal(existsSync(old), false);
+  assert.match(logText(dir), /ERROR main x/, "the line is written at once");
+  assert.equal(existsSync(old), true, "cleanup is not part of the write");
+  assert.ok(await eventually(() => !existsSync(old)), "the expired file is removed shortly after");
 });
 
 test("a startup failure before any connection is recorded durably", () => {
