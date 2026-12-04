@@ -1,6 +1,7 @@
 // The Server trust key (ADR-0005): one persistent key and epoch owner, the signed handshake proof on welcome and reject, the signed release
 // envelope and the public trust-key route, and the downgrade guard. The private key never appears in anything observable.
-import { test } from "node:test";
+import { mock, test } from "node:test";
+import fs from "node:fs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -9,11 +10,12 @@ import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { followTrustRotations, newNonce, signClientAuth, verifyReleaseEnvelope, verifyServerAuth } from "@reach-mcp/shared/identity";
+import { followTrustRotations, newNonce, signClientAuth, verifyPrivilegedExec, verifyReleaseEnvelope, verifyServerAuth } from "@reach-mcp/shared/identity";
 import { ClientConnectionRegistry, createReleaseHandler, hashCredential, ServerConfigStore, ServerTrustStore, type ArtifactSource } from "../src/index.ts";
 import { MAX_RETAINED_ROTATIONS, ServerTrustError } from "../src/server-trust.ts";
 import { parseServerArgs, startServer } from "../src/runtime.ts";
 import { IDLE, LAPTOP, signedHello } from "./identity-fixture.ts";
+import { RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
 
 const tmp = () => mkdtempSync(path.join(tmpdir(), "reach-trust-"));
 const MANIFEST = Buffer.from('{"schema_version":2,"release":{"build_id":"b-1"}}\n');
@@ -126,14 +128,15 @@ test("release routes: the envelope wraps the exact manifest bytes, the manifest 
 
 // ---- the handshake (ADR-0005 §3: challenge, then the Client's nonce only, then the Server proof, then the hello) ----
 type Frame = { kind: string; nonce?: string; compatible?: boolean; error?: { code: string }; proof?: { server_public_key: string; server_signature: string } };
-async function handshake(options: { trust: boolean; status?: "enabled" | "disabled" }) {
+async function handshake(options: { trust: boolean; status?: "enabled" | "disabled"; privileged?: { granted: boolean; machine_uuid?: string } }) {
   const dir = tmp();
   const file = path.join(dir, "config.json");
-  writeFileSync(file, JSON.stringify({ mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"), clients: [{ client_id: "laptop", enabled: options.status !== "disabled", public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", mode: "read_write" }] }] }));
+  const machine = options.privileged?.machine_uuid ? { machine_uuid: options.privileged.machine_uuid } : {};
+  writeFileSync(file, JSON.stringify({ mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"), clients: [{ client_id: "laptop", enabled: options.status !== "disabled", public_key: LAPTOP.publicKey, ...machine, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: true, privileged_execute: options.privileged?.granted === true } }] }] }));
   const config = new ServerConfigStore(file);
   config.loadInitial();
   const trust = new ServerTrustStore(path.join(dir, "server-trust.json"));
-  const registry = new ClientConnectionRegistry({ config, serverBuild: "srv-1", isBuildCompatible: (b) => b.startsWith("ok-"), ...(options.trust ? { trust } : {}) });
+  const registry = new ClientConnectionRegistry({ config, serverBuild: "srv-1", ...(options.trust ? { trust } : {}) });
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   wss.on("connection", (socket, req) => registry.accept(socket, req.socket.remoteAddress));
   await new Promise<void>((r) => wss.once("listening", () => r()));
@@ -170,7 +173,7 @@ async function handshake(options: { trust: boolean; status?: "enabled" | "disabl
     for (const ws of wss.clients) ws.terminate();
     await new Promise<void>((r) => wss.close(() => r()));
   };
-  return { connect, trust, stop };
+  return { connect, trust, stop, registry };
 }
 /** A current Client's hello: its own nonce, and the signature over both nonces. */
 const mutualHello = (nonce: string, clientNonce: string, extra: Record<string, unknown> = {}) => ({ ...signedHello(LAPTOP, "laptop", nonce, { client_build: "ok-1", client_nonce: clientNonce, ...extra }), signature: signClientAuth(LAPTOP.key, nonce, clientNonce, "laptop") });
@@ -270,7 +273,7 @@ test("handshake: downgrade guard: a compatible Client that skips the new flow (l
 test("handshake: a pre-change Client (legacy hello, incompatible build, known and Enabled) still gets the management-only welcome it can parse: no proof, no policy", async () => {
   const h = await handshake({ trust: true });
   try {
-    const frames = await h.connect((n) => ({ first: signedHello(LAPTOP, "laptop", n, { client_build: "old-9" }) }));
+    const frames = await h.connect((n) => ({ first: signedHello(LAPTOP, "laptop", n, { client_build: "old-9", protocol_version: undefined }) }));
     const welcome = frames.find((f) => f.kind === "welcome");
     assert.ok(welcome, "it is admitted so it can be updated");
     assert.equal(welcome.proof, undefined, "a pre-change Client's strict schema would refuse an added field");
@@ -305,4 +308,166 @@ test("runtime: the Server creates its trust key next to its config on first star
   assert.equal(statSync(path.join(base, "private", "server-trust.json")).mode & 0o077, 0);
   assert.equal(await keyOf(), first, "the same key after a restart");
   void [IDLE, sha];
+});
+
+/** Makes every temp-file creation of the durable writer fail once, then restores it. */
+function failNextPersist(): void {
+  const realOpen = fs.openSync;
+  const spy = mock.method(fs, "openSync", (p: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => {
+    if (String(p).endsWith(".tmp")) {
+      spy.mock.restore();
+      throw Object.assign(new Error("EIO persist"), { code: "EIO" });
+    }
+    return realOpen(p, flags, mode);
+  });
+}
+
+test("a failed envelope persist publishes nothing: epoch, digest and file stay old, a later attempt succeeds", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  const first = store.envelope(Buffer.from("manifest-1"));
+  const onDisk = readFileSync(file, "utf8");
+  failNextPersist();
+  assert.throws(() => store.envelope(Buffer.from("manifest-2")), /EIO persist/);
+  assert.equal(readFileSync(file, "utf8"), onDisk);
+  assert.equal(store.envelope(Buffer.from("manifest-1")).release_epoch, first.release_epoch, "the old release is still current in memory");
+  assert.equal(store.envelope(Buffer.from("manifest-2")).release_epoch, first.release_epoch + 1, "the next successful attempt advances once");
+});
+
+test("a failed rotate persist publishes nothing: key, generation and chain stay old", () => {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  const key = store.publicKey();
+  const onDisk = readFileSync(file, "utf8");
+  failNextPersist();
+  assert.throws(() => store.rotate(), /EIO persist/);
+  assert.equal(store.publicKey(), key);
+  assert.equal(readFileSync(file, "utf8"), onDisk);
+  assert.equal(JSON.parse(onDisk).rotation_generation, 0);
+  const envelope = store.envelope(Buffer.from("m"));
+  assert.equal(verifyReleaseEnvelope(key, envelope.release_epoch, Buffer.from("m"), envelope.signature), true, "signing still uses the old key");
+  store.rotate();
+  assert.notEqual(store.publicKey(), key);
+  assert.equal(new ServerTrustStore(file).publicKey(), store.publicKey(), "a successful rotation is what restarts see");
+});
+
+/** A trust file after `rotations` real rotations, plus a helper that rewrites it and expects startup to refuse it. */
+function rotatedTrust(rotations: number): { file: string; state: { rotation_generation: number; rotations: { generation: number; new_public_key: string; signature: string }[]; [k: string]: unknown } } {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "trust.json");
+  const store = new ServerTrustStore(file);
+  for (let i = 0; i < rotations; i++) store.rotate();
+  return { file, state: JSON.parse(readFileSync(file, "utf8")) };
+}
+function refusesAtStartup(file: string, state: unknown): void {
+  writeFileSync(file, JSON.stringify(state));
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError);
+}
+
+test("persisted rotation chains that are valid load: none, full, and truncated to the retained bound", () => {
+  for (const n of [0, 3, MAX_RETAINED_ROTATIONS + 2]) {
+    const { file, state } = rotatedTrust(n);
+    assert.equal(state.rotations.length, Math.min(n, MAX_RETAINED_ROTATIONS));
+    assert.equal(new ServerTrustStore(file).publicKey(), new ServerTrustStore(file).publicKey());
+  }
+});
+
+test("a truncated chain still verifies every link after the oldest retained one", () => {
+  const { file, state } = rotatedTrust(MAX_RETAINED_ROTATIONS + 2);
+  assert.equal(state.rotations[0]?.generation, 3, "generations 1-2 were truncated; statement 3 has no retained predecessor key");
+  const forgedOldest = structuredClone(state);
+  forgedOldest.rotations[0]!.signature = state.rotations[1]!.signature;
+  writeFileSync(file, JSON.stringify(forgedOldest));
+  assert.doesNotThrow(() => new ServerTrustStore(file), "the oldest retained signature is unverifiable by design");
+  const forgedLater = structuredClone(state);
+  forgedLater.rotations[5]!.signature = state.rotations[6]!.signature;
+  refusesAtStartup(file, forgedLater);
+});
+
+test("malformed or inconsistent persisted rotations make startup fail closed", () => {
+  const { file, state } = rotatedTrust(3);
+  const variants: Array<(s: typeof state) => unknown> = [
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], extra: 1 }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], new_public_key: "not-a-key" }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: [{ ...s.rotations[0], signature: "@@" }, ...s.rotations.slice(1)] }),
+    (s) => ({ ...s, rotations: Array.from({ length: MAX_RETAINED_ROTATIONS + 1 }, () => s.rotations[0]) }),
+    (s) => ({ ...s, rotations: [s.rotations[1], s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotations: [s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotations: [s.rotations[0], s.rotations[0], s.rotations[2]] }),
+    (s) => ({ ...s, rotation_generation: 4 }),
+    (s) => ({ ...s, rotations: s.rotations.slice(0, 2) }),
+    (s) => ({ ...s, rotations: [s.rotations[0], { ...s.rotations[1], signature: s.rotations[2]!.signature }, s.rotations[2]] }),
+    (s) => ({ ...s, unknown_field: true }),
+    (s) => ({ ...s, rotations: [] }),
+  ];
+  for (const variant of variants) refusesAtStartup(file, variant(state));
+});
+
+test("an unsafe trust path fails closed before the key is read, and nothing is repaired or regenerated", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "reach-trust-"));
+  const file = path.join(dir, "trust.json");
+  const key = new ServerTrustStore(file).publicKey();
+  const original = readFileSync(file, "utf8");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+
+  fs.chmodSync(file, 0o644);
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError, "group/other readable");
+  fs.chmodSync(file, 0o640);
+  assert.throws(() => new ServerTrustStore(file), ServerTrustError, "group readable");
+  assert.equal(statSync(file).mode & 0o777, 0o640, "never chmodded back");
+  assert.equal(readFileSync(file, "utf8"), original, "never rewritten");
+  fs.chmodSync(file, 0o600);
+  assert.equal(new ServerTrustStore(file).publicKey(), key, "the same file loads once it is private");
+
+  const link = path.join(dir, "link.json");
+  fs.symlinkSync(file, link);
+  assert.throws(() => new ServerTrustStore(link), ServerTrustError, "a symlink to a valid private file");
+  const dangling = path.join(dir, "dangling.json");
+  fs.symlinkSync(path.join(dir, "missing.json"), dangling);
+  assert.throws(() => new ServerTrustStore(dangling), ServerTrustError, "a dangling symlink is not a missing file");
+  assert.equal(fs.lstatSync(dangling).isSymbolicLink(), true, "never replaced");
+  assert.equal(fs.existsSync(path.join(dir, "missing.json")), false, "never created through the link");
+
+  const directory = path.join(dir, "dir.json");
+  fs.mkdirSync(directory, { mode: 0o700 });
+  assert.throws(() => new ServerTrustStore(directory), ServerTrustError, "a non-regular path");
+});
+
+// ---- privileged execution (ADR-0006): the Server is the only signer, only after the separate grant ----
+const MACHINE = "3eb1bd43-9947-eb76-2998-e566ccc2e099";
+type PrivilegedFrame = Frame & { request_id?: string; operation?: { op: string; command: string; timeout_ms?: number; cwd?: string }; privileged_authorization?: { expires_at_ms: number; signature: string } };
+
+test("privileged: the routed request carries a Server signature over the exact tuple, bound to the Client's Machine UUID and the pinned timeout", async () => {
+  const h = await handshake({ trust: true, privileged: { granted: true, machine_uuid: MACHINE } });
+  try {
+    const frames = (await h.connect(current(newNonce()))) as PrivilegedFrame[];
+    void h.registry.route("laptop", "web", { op: "exec_run_privileged", command: "id -u" });
+    for (let i = 0; i < 100 && !frames.some((f) => f.kind === "request"); i++) await new Promise((r) => setTimeout(r, 10));
+    const request = frames.find((f) => f.kind === "request")!;
+    const auth = request.privileged_authorization!;
+    assert.equal(request.operation!.timeout_ms, RUNTIME_DEFAULTS.exec_default_timeout_ms, "the effective timeout is pinned into the operation");
+    const claims = { request_id: request.request_id!, client_id: "laptop", machine_uuid: MACHINE, project_id: "web", physical_root: "/srv/web", command: "id -u", cwd: "", timeout_ms: request.operation!.timeout_ms!, expires_at_ms: auth.expires_at_ms };
+    assert.equal(verifyPrivilegedExec(h.trust.publicKey(), claims, auth.signature), true);
+    assert.ok(auth.expires_at_ms - Date.now() <= claims.timeout_ms + 60_000 + 1_000, "the authorization is short-lived");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("privileged: no grant, or no bound Machine UUID, is DENIED before anything is signed or sent; exec_run never carries an authorization", async () => {
+  for (const privileged of [{ granted: false, machine_uuid: MACHINE }, { granted: true }]) {
+    const h = await handshake({ trust: true, privileged });
+    try {
+      const frames = (await h.connect(current(newNonce()))) as PrivilegedFrame[];
+      const refused = await h.registry.route("laptop", "web", { op: "exec_run_privileged", command: "id -u" });
+      assert.equal(refused.ok ? "OK" : refused.error.code, "DENIED", JSON.stringify(privileged));
+      void h.registry.route("laptop", "web", { op: "exec_run", command: "id -u" });
+      for (let i = 0; i < 100 && !frames.some((f) => f.kind === "request"); i++) await new Promise((r) => setTimeout(r, 10));
+      const sent = frames.filter((f) => f.kind === "request");
+      assert.equal(sent.length, 1, "only the ordinary command was sent");
+      assert.equal(sent[0]!.operation!.op, "exec_run");
+      assert.equal(sent[0]!.privileged_authorization, undefined);
+    } finally {
+      await h.stop();
+    }
+  }
 });

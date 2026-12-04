@@ -8,7 +8,7 @@ The design must keep one source of truth for shared security primitives, avoid S
 
 ## Decision
 
-1. **One source repository, native npm workspaces.** The repository contains explicit Server, Client, shared and isolated legacy Git-compat packages under one root lockfile/install. Package-local behavior/tests remain package-owned; root orchestration/tests cover cross-cutting concerns only.
+1. **One source repository, native npm workspaces.** The repository contains explicit Server, Client and shared packages under one root lockfile/install. Package-local behavior/tests remain package-owned; root orchestration/tests cover cross-cutting concerns only.
 
 2. **Filesystem remove remains single-owned.** `FilesystemWriter` remains the only remove-to-trash owner. Each physical writable root owns its own managed `.lixeira`; cross-filesystem moves use rename first and an EXDEV-only safe copy-then-remove fallback.
 
@@ -49,3 +49,7 @@ Story #57 Tasks #58–#61 provide the implementation and validation evidence: wo
 ## Implementation notes
 
 Public product documentation must not hardcode the Product Owner's private `/reach/reach-private` environment layout. The private environment currently groups live runtime configuration under `runtime/server` and `runtime/client`, with provisioning kept separate.
+
+## Amendment (2026-11-30, Task #258)
+
+The bootstrap anchors no longer limit project roots (decision 6 and the "hard machine blast-radius boundary" consequence are superseded). The Server is the only project-root authority; the host boundary is the OS account the Client runs as. Snapshots stay atomic.

@@ -4,10 +4,11 @@
 // only shows what it answers.
 import { API_VIEW_CSS, API_VIEW_JS } from "./admin-ui/api.ts";
 import { API_JS } from "./admin-ui/api-client.ts";
+import { ROUTES_JS } from "./admin-routes.ts";
 import { CLIENTS_CSS, CLIENTS_JS } from "./admin-ui/clients.ts";
 import { COMPONENT_CSS, COMPONENT_JS } from "./admin-ui/components.ts";
 import { DESIGN_CSS } from "./admin-ui/design.ts";
-import { DEV_RELOAD_SCRIPT } from "./admin-ui/dev-reload.ts";
+import { DEPLOYMENT_JS } from "./admin-ui/deployment.ts";
 import { LOGS_CSS, LOGS_JS } from "./admin-ui/logs.ts";
 import { OVERVIEW_CSS, OVERVIEW_JS } from "./admin-ui/overview.ts";
 import { PROJECTS_CSS, PROJECTS_JS } from "./admin-ui/projects.ts";
@@ -29,8 +30,8 @@ route().then(() => say("saved", "Ready"));
 refreshVersion();
 `;
 
-export function renderAdminPage(options: { devLiveReload?: boolean; adminUser?: string } = {}): string {
-  const script = ['"use strict";', COMPONENT_JS, API_JS, shellJs(options.adminUser), OVERVIEW_JS, CLIENTS_JS, PROPOSALS_JS, PROJECTS_JS, SYSTEM_JS, API_VIEW_JS, LOGS_JS, BOOT_JS, options.devLiveReload ? DEV_RELOAD_SCRIPT : ""].join("\n");
+export function renderAdminPage(options: { adminUser?: string } = {}): string {
+  const script = ['"use strict";', COMPONENT_JS, ROUTES_JS, API_JS, shellJs(options.adminUser), DEPLOYMENT_JS, OVERVIEW_JS, CLIENTS_JS, PROPOSALS_JS, PROJECTS_JS, SYSTEM_JS, API_VIEW_JS, LOGS_JS, BOOT_JS].join("\n");
   return `<!doctype html>
 <html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>REACH Server</title>

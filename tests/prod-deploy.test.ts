@@ -46,9 +46,10 @@ function release(buildId: string, commit: string) {
 }
 
 /** A docker that only records, and a fake "Server" whose reported identity follows what compose last started. */
-function world({ failImages = new Set<string>(), wrongIdentity = new Set<string>(), unhealthy = new Set<string>(), malformed = new Set<string>() } = {}) {
+function world({ failImages = new Set<string>(), wrongIdentity = new Set<string>(), unhealthy = new Set<string>(), malformed = new Set<string>(), tunnelDown = new Set<string>(), mcpMissing = new Set<string>() } = {}) {
   const log: Record<string, string | undefined>[] = [];
   const urls: string[] = [];
+  const probes: string[][] = [];
   let running: string | null = null;
   const dockerBin = path.join(base, `docker-${counter++}.sh`);
   writeFileSync(dockerBin, "#!/bin/sh\nexit 0\n");
@@ -69,7 +70,12 @@ function world({ failImages = new Set<string>(), wrongIdentity = new Set<string>
         const release = wrongIdentity.has(running) ? { build_id: "other", repository_commit: "0".repeat(40) } : { build_id: id, repository_commit: commitOf.get(id!) };
         return { status: 200, body: JSON.stringify({ release }) };
       }
+      if (url.endsWith("/mcp") && mcpMissing.has(running)) return { status: 404, body: "" };
       return { status: 401, body: "", challenge: "Bearer" };
+    },
+    probe: (_cmd, args) => {
+      probes.push(args);
+      return running !== null && !tunnelDown.has(running);
     },
     sleep: async () => {},
     now: () => "2026-11-16T00:00:00.000Z",
@@ -79,7 +85,7 @@ function world({ failImages = new Set<string>(), wrongIdentity = new Set<string>
       if (process.getuid!() !== 0) assert.fail("a deployer that already owns the root never chowns");
     },
   };
-  return { deps, log, urls, docker: dockerBin };
+  return { deps, log, urls, probes, docker: dockerBin };
 }
 const commitOf = new Map<string, string>();
 const make = (id: string) => {
@@ -101,7 +107,7 @@ test("first deploy builds the canonical image, starts it and promotes it only af
   const { exit, evidence } = await deploy(opts(w, r.dir, state), w.deps);
   assert.equal(exit, 0);
   assert.equal(evidence.result, "promoted");
-  assert.deepEqual(evidence.checks.map((c: Untrusted) => [c.name, c.ok]), [["health", true], ["running-identity", true], ["smoke-data-plane", true]]);
+  assert.deepEqual(evidence.checks.map((c: Untrusted) => [c.name, c.ok]), [["health", true], ["running-identity", true], ["smoke-data-plane", true], ["smoke-mcp-route", true], ["smoke-tunnel-ready", true]]);
   const s = status({ state });
   assert.deepEqual([s.current.build_id, s.current.repository_commit, s.current.image], ["b1", r.commit, "reach-server:b1"]);
   assert.equal(s.previous, null);
@@ -330,6 +336,48 @@ test("a valid two-record state is accepted and a missing state file is still a f
   const fresh = stateDir();
   assert.deepEqual(status({ state: fresh }), { schema_version: 2, current: null, previous: null });
   assert.equal((await deploy(opts(w, make("b1").dir, fresh), w.deps)).exit, 0);
+});
+
+test("a server-only deployment needs no tunnel input, loads only the base Compose file and removes a leftover tunnel; the default keeps both files", async () => {
+  const calls: { args: string[]; env: Record<string, string> }[] = [];
+  const w = world();
+  const run = w.deps.run;
+  w.deps.run = (cmd, args, env) => {
+    calls.push({ args, env });
+    return run(cmd, args, env);
+  };
+  const files = (args: string[]) => args.filter((_, i) => args[i - 1] === "-f").map((file) => path.basename(file));
+  const serverOnly = await deploy(opts(w, make("b8").dir, stateDir(), { serverOnly: true, tunnelBinary: undefined, tunnelDir: undefined }), w.deps);
+  assert.equal(serverOnly.exit, 0);
+  assert.deepEqual(files(calls[0]!.args), ["compose.yaml"]);
+  assert.ok(calls[0]!.args.includes("--remove-orphans"));
+  assert.deepEqual(Object.keys(calls[0]!.env).filter((k) => k.startsWith("REACH_TUNNEL")), []);
+  await deploy(opts(w, make("b9").dir, stateDir()), w.deps);
+  assert.deepEqual(files(calls[1]!.args), ["compose.yaml", "compose.tunnel.yaml"]);
+  assert.ok(!calls[1]!.args.includes("--remove-orphans"));
+  const flags = ["deploy", "--state", "/s", "--release", "/r", "--admin-bind", "127.0.0.1", "--admin-allow-from", "127.0.0.1", "--private-path", "/p"];
+  assert.equal(parseArgs([...flags, "--tunnel", "off"]).serverOnly, true);
+  assert.throws(() => parseArgs([...flags, "--tunnel", "on"]), /only accepts off/);
+  assert.throws(() => parseArgs([...flags, "--tunnel", "off", "--tunnel-dir", "/td"]), /takes no --tunnel-binary or --tunnel-dir/);
+});
+
+test("only a newer deployment order is deployed: stale or unordered candidates are refused before Docker, and rollback keeps the mark", async () => {
+  const w = world();
+  const state = stateDir();
+  await deploy(opts(w, make("b1").dir, state, { order: 10 }), w.deps);
+  await deploy(opts(w, make("b2").dir, state, { order: 12 }), w.deps);
+  w.log.length = 0;
+  for (const order of [11, 12, undefined]) await assert.rejects(deploy(opts(w, make("b3").dir, state, { order }), w.deps), /refusing a stale deployment/);
+  assert.equal(w.log.length, 0, "compose never ran");
+  assert.equal(status({ state }).current.build_id, "b2");
+  assert.equal((await rollback(opts(w, "", state), w.deps)).exit, 0);
+  assert.deepEqual([status({ state }).current.build_id, status({ state }).deployment_order], ["b1", 12]);
+  await assert.rejects(deploy(opts(w, make("b2").dir, state, { order: 12 }), w.deps), /refusing a stale deployment/);
+  assert.equal((await deploy(opts(w, make("b4").dir, state, { order: 13 }), w.deps)).exit, 0);
+  assert.equal(status({ state }).deployment_order, 13);
+  const flags = ["deploy", "--state", "/s", "--release", "/r", "--tunnel", "off", "--admin-bind", "127.0.0.1", "--admin-allow-from", "127.0.0.1", "--private-path", "/p"];
+  assert.equal(parseArgs([...flags, "--order", "7"]).order, 7);
+  assert.throws(() => parseArgs([...flags, "--order", "0"]), /positive integer/);
 });
 
 test("a missing or non-file tunnel input is refused before anything is built or started", async () => {
@@ -605,4 +653,98 @@ test("bootstrap arguments: a numeric deployer group and a private path are requi
   assert.throws(() => parseArgs(["bootstrap", "--private-path", "/p"]), /missing --deployer-gid/);
   assert.throws(() => parseArgs(["bootstrap", "--private-path", "/p", "--deployer-gid", "runner"]), /numeric group id/);
   assert.throws(() => parseArgs(["bootstrap", "--private-path", "", "--deployer-gid", "1"]), /--private-path must not be empty/);
+});
+
+test("a tunnel installation is promoted only when the MCP route answers its challenge and the tunnel client reports ready; a server-only one runs neither check", async () => {
+  const w = world();
+  const state = stateDir();
+  const promoted = await deploy(opts(w, make("t1").dir, state), w.deps);
+  assert.equal(promoted.exit, 0);
+  const names = promoted.evidence.checks.map((c: { name: string }) => c.name);
+  assert.deepEqual(names, ["health", "running-identity", "smoke-data-plane", "smoke-mcp-route", "smoke-tunnel-ready"]);
+  assert.ok(w.urls.some((u) => u.endsWith(":8787/mcp")), "the route the tunnel forwards to is probed");
+  assert.deepEqual(w.probes[0]!.slice(0, 2), ["exec", "reach-tunnel"], "readiness is asked of the tunnel client inside its own container");
+  assert.match(w.probes[0]!.join(" "), /127\.0\.0\.1:8082\/readyz/);
+
+  const direct = world();
+  const staged = await deploy(opts(direct, make("t2").dir, stateDir(), { serverOnly: true, tunnelBinary: undefined, tunnelDir: undefined }), direct.deps);
+  assert.deepEqual(staged.evidence.checks.map((c: { name: string }) => c.name), ["health", "running-identity", "smoke-data-plane"]);
+  assert.deepEqual(direct.probes, [], "staging never asks about a tunnel");
+});
+
+test("a tunnel that is not ready, or a missing MCP route, fails the candidate, restores the previous known-good and names it in the evidence", async () => {
+  const state = stateDir();
+  const good = world();
+  await deploy(opts(good, make("g1").dir, state), good.deps);
+  for (const [label, knob] of [["tunnel", { tunnelDown: new Set(["reach-server:g2"]) }], ["mcp route", { mcpMissing: new Set(["reach-server:g2"]) }]] as const) {
+    const w = world(knob);
+    const failed = await deploy(opts(w, make("g2").dir, state), w.deps);
+    assert.equal(failed.exit, 1, label);
+    assert.equal(failed.evidence.result, "candidate-failed");
+    assert.equal(failed.evidence.previous_known_good.build_id, "g1", `${label}: the previous known-good stays identifiable`);
+    assert.equal(failed.evidence.checks.find((c: { ok: boolean }) => !c.ok).name, label === "tunnel" ? "smoke-tunnel-ready" : "smoke-mcp-route");
+    assert.equal(status({ state }).current.build_id, "g1", `${label}: the failed candidate was never promoted`);
+  }
+});
+
+test("the evidence carries the digest of the release manifest: one artifact deployed to two environments shows one digest, another release shows another", async () => {
+  const release = make("d1").dir;
+  const a = world();
+  const b = world();
+  const staging = await deploy(opts(a, release, stateDir(), { serverOnly: true, tunnelBinary: undefined, tunnelDir: undefined }), a.deps);
+  const production = await deploy(opts(b, release, stateDir()), b.deps);
+  assert.match(staging.evidence.candidate.release_sha256, /^[0-9a-f]{64}$/);
+  assert.equal(production.evidence.candidate.release_sha256, staging.evidence.candidate.release_sha256);
+  const c = world();
+  assert.notEqual((await deploy(opts(c, make("d2").dir, stateDir()), c.deps)).evidence.candidate.release_sha256, staging.evidence.candidate.release_sha256);
+});
+
+test("rollback needs no release, rebuilds nothing, names the exact previous artifact by digest and keeps the order mark", async () => {
+  const w = world();
+  const state = stateDir();
+  const first = await deploy(opts(w, make("r1").dir, state, { order: 20 }), w.deps);
+  await deploy(opts(w, make("r2").dir, state, { order: 21 }), w.deps);
+  const builds = w.log.length;
+  const back = await rollback(opts(w, "", state), w.deps);
+  assert.equal(back.exit, 0);
+  assert.equal(back.evidence.to.build_id, "r1");
+  assert.equal(back.evidence.to.release_sha256, first.evidence.candidate.release_sha256, "the evidence names the previous artifact, not a rebuilt one");
+  assert.equal(back.evidence.from.build_id, "r2");
+  assert.equal(w.log.length, builds + 1, "one compose apply of the recorded image, no other action");
+  assert.equal(w.log.at(-1)!.image, "reach-server:r1");
+  const after = status({ state });
+  assert.deepEqual([after.current.build_id, after.previous.build_id, after.deployment_order], ["r1", "r2", 21], "the high-water mark is untouched");
+  assert.ok(!JSON.stringify(back.evidence).includes(PRIVATE) && !JSON.stringify(back.evidence).includes(ADMIN_ALLOW), "evidence carries identities and results only, no private path or policy");
+});
+
+const readStatus = (state: string) => JSON.parse(readFileSync(path.join(state, "status", "server-status.json"), "utf8"));
+
+test("the controller alone writes a sanitized status projection for the Server: after a promotion and after a verified rollback, never after a failed candidate", async () => {
+  const w = world({ failImages: new Set(["reach-server:b21"]) });
+  const state = stateDir();
+  const one = make("b20"), two = make("b22"), bad = make("b21");
+  assert.equal((await deploy(opts(w, one.dir, state), w.deps)).exit, 0);
+  const first = readStatus(state);
+  assert.deepEqual([first.schema_version, first.tunnel, first.current.build_id, first.previous, first.verification.ok], [1, "secure-mcp-tunnel", "b20", null, true]);
+  assert.deepEqual(first.verification.checks.map((c: Untrusted) => c.name), ["health", "running-identity", "smoke-data-plane", "smoke-mcp-route", "smoke-tunnel-ready"]);
+  assert.deepEqual(Object.keys(first.current).sort(), ["build_id", "deployed_at", "image", "private_path", "release_sha256", "repository_commit"], "identity only");
+  assert.deepEqual(Object.keys(first.verification.checks[0]).sort(), ["name", "ok"], "check names and results only, no probe detail");
+  assert.doesNotMatch(JSON.stringify(first), /token|secret|key|password|credential|bearer/i, "no secret material in the projection");
+  assert.equal((await deploy(opts(w, bad.dir, state), w.deps)).exit, 1);
+  assert.equal(readStatus(state).current.build_id, "b20", "a failed candidate leaves the last promoted status untouched");
+  assert.equal((await deploy(opts(w, two.dir, state), w.deps)).exit, 0);
+  assert.deepEqual([readStatus(state).current.build_id, readStatus(state).previous.build_id], ["b22", "b20"]);
+  assert.equal((await rollback(opts(w, "", state), w.deps)).exit, 0);
+  const back = readStatus(state);
+  assert.deepEqual([back.current.build_id, back.previous.build_id, back.verification.ok], ["b20", "b22", true]);
+  assert.ok(!existsSync(path.join(state, "status", "server-status.json.tmp")), "written atomically: no temporary file is left");
+});
+
+test("a server-only (direct access) installation records tunnel off, and compose always gets the status directory to mount read-only", async () => {
+  const w = world();
+  const state = stateDir();
+  assert.equal((await deploy(opts(w, make("b23").dir, state, { serverOnly: true, tunnelBinary: undefined, tunnelDir: undefined }), w.deps)).exit, 0);
+  const status = readStatus(state);
+  assert.deepEqual([status.tunnel, status.verification.checks.map((c: Untrusted) => c.name).includes("smoke-tunnel-ready")], ["off", false]);
+  assert.ok(statSync(path.join(state, "status")).isDirectory(), "the directory exists before docker would bind-mount it");
 });

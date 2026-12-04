@@ -2,14 +2,16 @@
 // complete candidate first and swaps it in only when everything validated, so an invalid file never replaces the last
 // good configuration. The file format is an implementation detail. Each Client is stored with its Ed25519 PUBLIC key
 // only; the private key never reaches the Server. Physical roots belong to the remote Client host and are never checked against this machine's filesystem.
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { writeFileAtomic } from "./atomic-file.ts";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import { hashCredential } from "./auth.ts";
 import { publicKeyFingerprint } from "@reach-mcp/shared/identity";
-import { LOG_LEVELS } from "./logging.ts";
+import { DEFAULT_LOGGING, LOG_LEVELS, LoggingSettings } from "@reach-mcp/shared/logging";
+export { DEFAULT_LOGGING, LoggingSettings };
 import { RUNTIME_DEFAULTS, RuntimeSettings } from "@reach-mcp/shared/runtime-settings";
-import { ClientId, EffectiveProjectPolicy, MachineUuid, POLICY_SYNC_MAX_PROJECTS, PublicKey } from "@reach-mcp/shared/wire";
+import { ClientId, EffectiveProjectPolicy, MachineUuid, POLICY_SYNC_MAX_PROJECTS, ProjectPolicyInput, PublicKey } from "@reach-mcp/shared/wire";
 
 const ClientDisplayNameUpdate = z.strictObject({ display_name: z.string() });
 
@@ -44,17 +46,16 @@ const ClientEntry = z.strictObject({
   next_public_key: PublicKey.optional(),
   /** The non-secret Machine UUID of this Client's OS machine, bound once by an authenticated Client. Server-owned: correlation only, never edited by a human and never authentication. */
   machine_uuid: MachineUuid.optional(),
-  /** Per-Client opt-in: ON lets the Server trigger the one canonical update automatically; OFF (the default, also for configs written before this field) is manual only. */
+  /** Per-Client opt-in: ON lets the Server trigger the one canonical update automatically; OFF is manual only. A new registration is ON; a stored record without the field (written before it existed) is OFF. */
   auto_update: z.boolean().default(false),
-  projects: z.array(EffectiveProjectPolicy).max(POLICY_SYNC_MAX_PROJECTS),
+  projects: z.array(ProjectPolicyInput).max(POLICY_SYNC_MAX_PROJECTS),
 });
 
-/** Size, retention and the operational threshold of the logs; their one owner is this config. The audit trail ignores the level. */
-export const LoggingSettings = z.strictObject({ max_bytes: z.int().min(1024).max(1_073_741_824), retention_days: z.int().min(1).max(365), level: z.enum(LOG_LEVELS).default("RUNNING") });
-export type LoggingSettings = z.infer<typeof LoggingSettings>;
 /** An edit may change any one logging field; the others keep their current value (the level has a schema default, so it is spelled out). */
 const LoggingEdit = LoggingSettings.omit({ level: true }).partial().extend({ level: z.enum(LOG_LEVELS).optional() });
-export const DEFAULT_LOGGING: LoggingSettings = { max_bytes: 10 * 1024 * 1024, retention_days: 5, level: "RUNNING" };
+
+/** The settings after an edit: untouched when the edit says nothing, else the named fields over the current (or default) values. */
+const editedLogging = (current: LoggingSettings | undefined, edit: z.infer<typeof LoggingEdit> | undefined) => (edit === undefined ? current : { ...(current ?? DEFAULT_LOGGING), ...edit });
 
 export const ServerConfig = z
   .strictObject({
@@ -62,6 +63,8 @@ export const ServerConfig = z
     mcp_bearer_sha256: Digest,
     clients: z.array(ClientEntry).max(500),
     logging: LoggingSettings.default(DEFAULT_LOGGING),
+    /** The one global logging policy of every Client, pushed with the policy snapshot; independent of the Server's own. */
+    client_logging: LoggingSettings.default(DEFAULT_LOGGING),
     /** Every mutable runtime knob; the canonical defaults and bounds live in shared/runtime-settings.ts. */
     runtime: RuntimeSettings.default(RUNTIME_DEFAULTS),
   })
@@ -98,20 +101,25 @@ export type ServerConfig = z.infer<typeof ServerConfig>;
 const AdminEdit = z.strictObject({
   mcp_bearer: z.string().min(16).max(256).regex(/^\S+$/, "must not contain whitespace").optional(),
   logging: LoggingEdit.optional(),
+  client_logging: LoggingEdit.optional(),
   runtime: RuntimeSettings.optional(),
-  clients: z.array(ClientEntry.omit({ public_key: true, next_public_key: true, pending: true, machine_uuid: true })).max(500),
+  clients: z.array(ClientEntry.omit({ public_key: true, next_public_key: true, pending: true, machine_uuid: true }).extend({
+    /** Omitted = keep the stored value: an edit never carries the persisted default. */
+    auto_update: z.boolean().optional(),
+  })).max(500),
 });
 /** The shape of editableView(): Clients with their policies and an enrollment flag, never the key. Strict, for readers of stored copies. */
 export const EditableView = z.strictObject({
   configured: z.boolean(),
   logging: LoggingSettings,
+  client_logging: LoggingSettings.default(DEFAULT_LOGGING),
   runtime: RuntimeSettings.default(RUNTIME_DEFAULTS),
   clients: z.array(ClientEntry.omit({ public_key: true, next_public_key: true, machine_uuid: true }).extend({ has_public_key: z.boolean() })).max(500),
 });
 export type EditableView = z.infer<typeof EditableView>;
 
 /** What an AI proposal may carry: the human edit without any secret field. */
-export const ProposedEdit = AdminEdit.omit({ mcp_bearer: true, logging: true, runtime: true });
+export const ProposedEdit = AdminEdit.omit({ mcp_bearer: true, logging: true, client_logging: true, runtime: true });
 export type ProposedEdit = z.infer<typeof ProposedEdit>;
 
 /** What a caller may read of one Client: never its key. */
@@ -150,6 +158,8 @@ const omitPending = (client: ServerConfig["clients"][number]): ServerConfig["cli
 const statusOf = (client: ServerConfig["clients"][number]): ClientStatus => (client.enabled ? "enabled" : client.pending ? "pending" : "disabled");
 
 const problemsOf = (error: z.ZodError): string[] => error.issues.slice(0, 10).map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`);
+/** Config revision token: 128 random bits, its own primitive (randomUUID stays the request-id generator in connections.ts). */
+const newRevision = (): string => randomBytes(16).toString("hex");
 
 function parseConfig(text: string): ServerConfig {
   let json: unknown;
@@ -163,8 +173,17 @@ function parseConfig(text: string): ServerConfig {
   throw new ConfigError(problemsOf(parsed.error));
 }
 
+/** A whole-snapshot edit based on a configuration revision that is no longer current: refused before anything changes. */
+export class StaleRevisionError extends Error {
+  constructor() {
+    super("the configuration changed since it was read");
+  }
+}
+
 export class ServerConfigStore {
   #active: ServerConfig | null = null;
+  /** Opaque equality token of the active snapshot, renewed on every load and every successful write; callers only compare it. */
+  #revision: string = newRevision();
   readonly #path: string;
 
   constructor(configPath: string) {
@@ -173,12 +192,12 @@ export class ServerConfigStore {
 
   /** First load: there is no last good snapshot, so a failure throws and leaves nothing active. */
   loadInitial(): void {
-    this.#active = this.#candidate();
+    this.#setActive(this.#candidate());
   }
 
   /** Replaces the whole snapshot or throws and keeps the current one untouched. */
   reload(): void {
-    this.#active = this.#candidate();
+    this.#setActive(this.#candidate());
   }
 
   /**
@@ -189,7 +208,18 @@ export class ServerConfigStore {
     const parsed = ServerConfig.safeParse(input);
     if (!parsed.success) throw new ConfigError(problemsOf(parsed.error));
     this.#persist(parsed.data);
-    this.#active = parsed.data;
+    this.#setActive(parsed.data);
+  }
+
+  /** The revision of the active snapshot, for a caller that will later submit a whole-snapshot edit based on it. */
+  revision(): string {
+    return this.#revision;
+  }
+
+  /** A human whole-snapshot edit made from `baseRevision`: applied only when nothing changed since, otherwise StaleRevisionError and no change. */
+  applyEditIfCurrent(baseRevision: unknown, input: unknown): void {
+    if (baseRevision !== this.#revision) throw new StaleRevisionError();
+    this.applyEdit(input);
   }
 
   /** A human edit of the Clients and, optionally, a new MCP bearer: stored public keys are carried over by client_id. */
@@ -198,14 +228,14 @@ export class ServerConfigStore {
     if (!parsed.success) throw new ConfigError(problemsOf(parsed.error));
     const mcp = parsed.data.mcp_bearer ? hashCredential(parsed.data.mcp_bearer) : this.#active?.mcp_bearer_sha256;
     if (!mcp) throw new ConfigError(["mcp_bearer: required for the first configuration"]);
-    this.activateCandidate(this.#editCandidate(parsed.data.clients, mcp, parsed.data.logging === undefined ? this.#active?.logging : { ...(this.#active?.logging ?? DEFAULT_LOGGING), ...parsed.data.logging }, parsed.data.runtime ?? this.#active?.runtime));
+    this.activateCandidate(this.#editCandidate(parsed.data.clients, mcp, { logging: editedLogging(this.#active?.logging, parsed.data.logging), client_logging: editedLogging(this.#active?.client_logging, parsed.data.client_logging) }, parsed.data.runtime ?? this.#active?.runtime));
   }
 
   /** Dry run of an AI proposal against the active configuration: the normalized secret-free edit, or ConfigError. Nothing changes. */
   validateEdit(input: unknown): ProposedEdit {
     const parsed = ProposedEdit.safeParse(input);
     if (!parsed.success) throw new ConfigError(problemsOf(parsed.error));
-    const candidate = ServerConfig.safeParse(this.#editCandidate(parsed.data.clients, this.#requireActive().mcp_bearer_sha256, this.#requireActive().logging, this.#requireActive().runtime));
+    const candidate = ServerConfig.safeParse(this.#editCandidate(parsed.data.clients, this.#requireActive().mcp_bearer_sha256, this.#requireActive(), this.#requireActive().runtime));
     if (!candidate.success) throw new ConfigError(problemsOf(candidate.error));
     return parsed.data;
   }
@@ -216,7 +246,7 @@ export class ServerConfigStore {
     if (active.clients.some((c) => c.client_id === clientId)) throw new ConfigError(["client_id: already registered"]);
     if (machineUuid && active.clients.some((c) => c.machine_uuid === machineUuid)) throw new ConfigError(["machine_uuid: already registered"]);
     const name = displayName && uniqueDisplayName(displayName, active.clients.map((c) => c.display_name));
-    this.activateCandidate({ ...active, clients: [...active.clients, { client_id: clientId, ...(name ? { display_name: name } : {}), enabled: false, pending: true, public_key: publicKey, ...(machineUuid ? { machine_uuid: machineUuid } : {}), projects: [] }] });
+    this.activateCandidate({ ...active, clients: [...active.clients, { client_id: clientId, ...(name ? { display_name: name } : {}), enabled: false, pending: true, auto_update: true, public_key: publicKey, ...(machineUuid ? { machine_uuid: machineUuid } : {}), projects: [] }] });
   }
 
   /** The human decision to authorize (true) or refuse (false) a registered Client; its identity, key and projects are kept either way. */
@@ -263,8 +293,8 @@ export class ServerConfigStore {
 
   /** What the admin UI edits: every Client with its policies, never a digest. Empty while no configuration is active. */
   editableView(): EditableView {
-    if (!this.#active) return { configured: false, logging: { ...DEFAULT_LOGGING }, runtime: { ...RUNTIME_DEFAULTS }, clients: [] };
-    return structuredClone({ configured: true, logging: this.#active.logging, runtime: this.#active.runtime, clients: this.#active.clients.map(({ public_key, ...client }) => { delete client.next_public_key; delete client.machine_uuid; return { ...client, has_public_key: public_key !== undefined }; }) });
+    if (!this.#active) return { configured: false, logging: { ...DEFAULT_LOGGING }, client_logging: { ...DEFAULT_LOGGING }, runtime: { ...RUNTIME_DEFAULTS }, clients: [] };
+    return structuredClone({ configured: true, logging: this.#active.logging, client_logging: this.#active.client_logging, runtime: this.#active.runtime, clients: this.#active.clients.map(({ public_key, ...client }) => { delete client.next_public_key; delete client.machine_uuid; return { ...client, has_public_key: public_key !== undefined }; }) });
   }
 
   /** The log size and retention in force; the defaults while no configuration is active. */
@@ -275,6 +305,10 @@ export class ServerConfigStore {
 
   loggingSettings(): LoggingSettings {
     return this.#active ? { ...this.#active.logging } : { ...DEFAULT_LOGGING };
+  }
+
+  clientLoggingSettings(): LoggingSettings {
+    return this.#active ? { ...this.#active.client_logging } : { ...DEFAULT_LOGGING };
   }
 
   isActive(): boolean {
@@ -304,10 +338,11 @@ export class ServerConfigStore {
     return client ? { status: statusOf(client), publicKey: client.public_key ?? null, nextPublicKey: client.next_public_key ?? null, machineUuid: client.machine_uuid ?? null } : null;
   }
 
-  #editCandidate(clients: ProposedEdit["clients"], mcp_bearer_sha256: string, logging: LoggingSettings | undefined, runtime: RuntimeSettings | undefined) {
+  #editCandidate(clients: ProposedEdit["clients"], mcp_bearer_sha256: string, logs: { logging?: LoggingSettings | undefined; client_logging?: LoggingSettings | undefined } | undefined, runtime: RuntimeSettings | undefined) {
     const keys = new Map((this.#active?.clients ?? []).map((c) => [c.client_id, { public_key: c.public_key, next_public_key: c.next_public_key, machine_uuid: c.machine_uuid }]));
     const pending = new Set((this.#active?.clients ?? []).filter((c) => c.pending).map((c) => c.client_id));
-    return { mcp_bearer_sha256, logging, runtime, clients: clients.map((c) => ({ ...c, ...keys.get(c.client_id), ...(pending.has(c.client_id) && !c.enabled ? { pending: true } : {}) })) };
+    const autoUpdate = new Map((this.#active?.clients ?? []).map((c) => [c.client_id, c.auto_update]));
+    return { mcp_bearer_sha256, logging: logs?.logging, client_logging: logs?.client_logging, runtime, clients: clients.map((c) => ({ ...c, auto_update: c.auto_update ?? autoUpdate.get(c.client_id), ...keys.get(c.client_id), ...(pending.has(c.client_id) && !c.enabled ? { pending: true } : {}) })) };
   }
 
   #changeClient(clientId: string, change: (client: ServerConfig["clients"][number]) => ServerConfig["clients"][number]): void {
@@ -316,13 +351,18 @@ export class ServerConfigStore {
     this.activateCandidate({ ...active, clients: active.clients.map((c) => (c.client_id === clientId ? change(c) : c)) });
   }
 
+  #setActive(config: ServerConfig): void {
+    this.#active = config;
+    this.#revision = newRevision();
+  }
+
   #requireRegistered(clientId: string): void {
     if (!this.#requireActive().clients.some((c) => c.client_id === clientId)) throw new ConfigError(["client_id: not registered"]);
   }
 
   #persist(config: ServerConfig): void {
     try {
-      writeFileAtomic(this.#path, `${JSON.stringify(config, null, 2)}\n`);
+      writeFileDurable(this.#path, `${JSON.stringify(config, null, 2)}\n`);
     } catch {
       throw new ConfigError(["could not persist the configuration"]);
     }

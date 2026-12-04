@@ -7,39 +7,48 @@
 // A request is never sent twice.
 import { randomUUID } from "node:crypto";
 import WebSocket from "ws";
-import { newNonce, verifyChallenge, verifyClientAuth } from "@reach-mcp/shared/identity";
+import { newNonce, verifyChallenge, verifyClientAuth, type PrivilegedExecClaims } from "@reach-mcp/shared/identity";
 import { realSchedule, type Schedule } from "@reach-mcp/shared/timers";
 import {
   ClientAuthBegin,
+  capabilityDenial,
+  EXEC_INDETERMINATE_ERROR,
   ClientHello,
   type ClientPolicyResult,
   type ClientUpdateState,
   type PolicyRefusalReason,
   failureResponse,
-  incompatibleBuildError,
+  incompatibleError,
+  PROTOCOL_VERSION,
+  isCommand,
   isMutation,
   MUTATION_INDETERMINATE_ERROR,
   parseWire,
   RequestEnvelope,
+  requiredCapability,
   ResponseEnvelope,
   SessionMessage,
+  type CommandOperation,
   type Operation,
+  PRIVILEGED_BROKER_OVERHEAD_MS,
+  PRIVILEGED_EXPIRY_ALLOWANCE_MS,
+  type PrivilegedAuthorization,
   type ServerProof,
   type UpdateApplyResult,
   type WireError,
 } from "@reach-mcp/shared/wire";
 import { NO_AUDIT, type Audit } from "./audit.ts";
+import { NO_TRANSCRIPTS, type ExecTranscripts } from "./exec-transcripts.ts";
 import { clientRuntimeOf, type RuntimeSettings } from "@reach-mcp/shared/runtime-settings";
 import type { ClientAdmission, ServerConfigStore } from "./config.ts";
-import { NO_LOGGER, type Logger } from "./logging.ts";
+import { LOG_LEVELS, NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
+import { MAX_METRIC_SAMPLES, summarizeRequests, type RequestMetrics } from "./request-metrics.ts";
 import { UpdateLifecycle, type UpdateStatus, type UpdateView } from "./update-lifecycle.ts";
 
 export type ConnectionOptions = {
   config: ServerConfigStore;
-  /** This Server's own opaque build identifier, sent in the welcome and in build refusals. */
+  /** This Server's own opaque build identifier: release/update identity, sent in the welcome and in refusals, never a compatibility input. */
   serverBuild: string;
-  /** The whole compatibility rule: true or false for a Client's opaque build identifier. */
-  isBuildCompatible: (clientBuild: string) => boolean;
   /** The live runtime knobs; default: the Server config's. Read at the moment each value is needed, so a config change applies without a restart. */
   settings?: () => RuntimeSettings;
   /** Time a new socket has to deliver its hello. Overrides the setting (tests). */
@@ -55,27 +64,31 @@ export type ConnectionOptions = {
    * WITHOUT that nonce (a pre-change Client) is admitted only as an incompatible, management-only session, which is how it gets updated. Without it
    * (tests, setup) no proof is sent and the one-way handshake of ADR-0004 applies.
    */
-  trust?: { proof(outcome: string, clientNonce: string, serverNonce: string): ServerProof };
+  trust?: { proof(outcome: string, clientNonce: string, serverNonce: string): ServerProof; authorizePrivileged?(claims: PrivilegedExecClaims): string };
   now?: () => number;
   schedule?: Schedule;
   /** Operational log and audit trail; the registry emits its own lifecycle events directly. Default: none. */
   logger?: Logger;
   audit?: Audit;
+  transcripts?: ExecTranscripts;
 };
 
 /** `compatible` false is a management-only session: authenticated and live, but never given policy, requests or key rotation. */
-type Session = { clientId: string; socket: WebSocket; build: string; compatible: boolean; updateCapable: boolean; connectedSince: number; lastSeen: number; repeatedRefusal: boolean };
+/** Recent forwarded lines kept per Client to drop replays; larger than the Client's own unacknowledged tail. */
+const CLIENT_LINES_REMEMBERED = 1000;
+
+type Session = { clientId: string; socket: WebSocket; build: string; protocolVersion: number | null; compatible: boolean; updateCapable: boolean; connectedSince: number; lastSeen: number; repeatedRefusal: boolean };
 type Handshake = { nonce: string; clientNonce: string | null };
 type Rotation = { id: string; session: Session; settle: (result: RotationResult) => void; cancel: () => void };
 export type { UpdateStatus, UpdateView } from "./update-lifecycle.ts";
 export type UpdateResult = "accepted" | "offline" | "current" | "unsupported" | "busy";
 export type RotationResult = "rotated" | "offline" | "busy" | "timeout" | "refused";
-type Pending = { session: Session; mutation: boolean; settle: (response: ResponseEnvelope) => void; cancel: () => void };
+type Pending = { session: Session; op: Operation["op"]; settle: (response: ResponseEnvelope) => void; cancel: () => void };
 
 /** The policy refusal a Client has standing: its latest cause, when it was last reported (Server time) and how many times in a row. */
 export type PolicyRefusal = { reason: PolicyRefusalReason; project_id?: string; refused_at: number; occurrences: number };
 
-export type SessionStatus = { client_id: string; client_build: string; compatible: boolean; update_capable: boolean; update: UpdateStatus | null; connected_since: number; last_seen: number; online: boolean };
+export type SessionStatus = { client_id: string; client_build: string; protocol_version: number | null; compatible: boolean; update_capable: boolean; update: UpdateStatus | null; connected_since: number; last_seen: number; online: boolean };
 
 const withProof = (proof: ServerProof | undefined) => (proof ? { proof } : {});
 const AUTH_FAILED: WireError = { code: "AUTH_FAILED", message: "authentication failed" };
@@ -94,8 +107,8 @@ export class ClientConnectionRegistry {
   readonly #lastBuild = new Map<string, string>();
   /** Why each Client last refused its policy, kept across reconnects; only an explicit `applied` outcome clears it. Runtime state, never persisted. */
   readonly #policyRefusals = new Map<string, PolicyRefusal>();
-  /** The one unresolved Auto Update attempt (in memory, owned here; the attempt itself lives in UpdateLifecycle): no second automatic Client starts before it is applied and healthy on the canonical build. */
-  #auto: { clientId: string; targetBuild: string } | null = null;
+  /** The Clients holding an Auto Update slot, each with the build it was asked to reach (in memory; the attempts themselves live in UpdateLifecycle). */
+  readonly #autoSlots = new Map<string, string>();
   readonly #options: ConnectionOptions;
   readonly #settings: () => RuntimeSettings;
   readonly #maxPending: number;
@@ -103,11 +116,15 @@ export class ClientConnectionRegistry {
   readonly #schedule: Schedule;
   readonly #logger: Logger;
   readonly #audit: Audit;
+  readonly #transcripts: ExecTranscripts;
+  readonly #clientLines = new Map<string, Set<string>>();
   #cancelSweep: (() => void) | null = null;
   /** Outcomes of requests that were sent; the only request counters in the Server. */
   #completed = 0;
   #failed = 0;
   #timedOut = 0;
+  /** The newest terminal requests (completion time and duration, nothing else), oldest first and capped at MAX_METRIC_SAMPLES; process-local, so a restart starts it empty. */
+  readonly #samples: { at: number; ms: number }[] = [];
 
   constructor(options: ConnectionOptions) {
     this.#options = options;
@@ -120,11 +137,14 @@ export class ClientConnectionRegistry {
     this.#schedule = options.schedule ?? realSchedule;
     this.#logger = options.logger ?? NO_LOGGER;
     this.#audit = options.audit ?? NO_AUDIT;
+    this.#transcripts = options.transcripts ?? NO_TRANSCRIPTS;
   }
 
   #handshakeTimeoutMs = (): number => this.#options.handshakeTimeoutMs ?? this.#settings().handshake_timeout_ms;
   #staleMs = (): number => this.#options.staleMs ?? this.#settings().stale_ms;
   #requestTimeoutMs = (): number => this.#options.requestTimeoutMs ?? this.#settings().request_timeout_ms;
+  /** The Client's own deadline for a command; zero for anything else. */
+  #commandMs = (operation: Operation): number => (isCommand(operation.op) ? ((operation as CommandOperation).timeout_ms ?? this.#settings().exec_default_timeout_ms) : 0);
 
   /** Starts the periodic stale check; stop() ends it. */
   start(): void {
@@ -180,7 +200,7 @@ export class ClientConnectionRegistry {
     const session = this.#sessions.get(clientId);
     const policies = this.#options.config.effectivePoliciesFor(clientId);
     if (!session || !session.compatible || !policies) return false;
-    return this.#send(session, { kind: "policy_sync", policies, runtime: clientRuntimeOf(this.#settings()) });
+    return this.#send(session, { kind: "policy_sync", policies, runtime: clientRuntimeOf(this.#settings()), logging: this.#options.config.clientLoggingSettings() });
   }
 
   /** Call after a known config reload. */
@@ -192,6 +212,11 @@ export class ClientConnectionRegistry {
   /** Small request totals for the health snapshot. */
   requestCounters(): { in_flight: number; completed: number; failed: number; timed_out: number } {
     return { in_flight: this.#pending.size, completed: this.#completed, failed: this.#failed, timed_out: this.#timedOut };
+  }
+
+  /** Latency and rate over the retained terminal-request sample (see requestMetrics in request-metrics.ts); null values mean not enough data, never zero. */
+  requestMetrics(): RequestMetrics {
+    return summarizeRequests(this.#samples, MAX_METRIC_SAMPLES);
   }
 
   /** When the Client was last heard: live while connected, remembered after it left; null if never connected since this process started. */
@@ -214,8 +239,9 @@ export class ClientConnectionRegistry {
     this.#lastHeard.delete(clientId);
     this.#lastBuild.delete(clientId);
     this.#policyRefusals.delete(clientId);
-    // An automatic attempt of a Client that no longer exists would otherwise hold back every other one.
-    if (this.#auto?.clientId === clientId) this.#auto = null;
+    this.#clientLines.delete(clientId);
+    // A Client that no longer exists must not keep holding an Auto Update slot.
+    this.#autoSlots.delete(clientId);
   }
 
   /**
@@ -281,23 +307,28 @@ export class ClientConnectionRegistry {
   }
 
   /**
-   * Auto Update, event-driven (no timer): called when something that can change eligibility happens. It starts at most ONE opted-in Client through requestUpdate, in config order,
-   * and starts nothing while an attempt is in flight, while the previous automatic one is not applied AND healthy on the canonical build, or after a terminal failure for this
-   * build (no automatic retry; a later successful result or a new canonical build lifts it). It owns no attempt state: UpdateLifecycle and the sessions answer every question.
+   * Auto Update, event-driven (no timer): called when something that can change eligibility happens. It starts opted-in Clients through requestUpdate, in config order, while fewer than
+   * `auto_update_concurrency` of them hold a slot. A slot is held until the attempt is applied AND healthy on the canonical build; a terminal failure frees it, and that Client is not
+   * retried for this build (a later successful result or a new canonical build lifts it). It owns no attempt state: UpdateLifecycle and the sessions answer every question.
    */
   #reconcileAutoUpdate(): void {
     const build = this.#options.serverBuild;
-    const clients = this.#options.config.snapshot().clients;
-    if (this.#auto?.targetBuild !== build) this.#auto = null;
-    if (this.#auto) {
-      const { current, last } = this.#updates.view(this.#auto.clientId);
-      const session = this.#sessions.get(this.#auto.clientId);
-      if (current || last?.state !== "applied" || last.target_build !== build || session?.build !== build || !session.compatible || this.#isStale(session)) return;
-      this.#auto = null;
+    for (const [clientId, targetBuild] of this.#autoSlots) if (targetBuild !== build || this.#autoSettled(clientId, build)) this.#autoSlots.delete(clientId);
+    const limit = this.#settings().auto_update_concurrency;
+    for (const { client_id, auto_update } of this.#options.config.snapshot().clients) {
+      if (this.#autoSlots.size >= limit) return;
+      if (!auto_update || this.#autoSlots.has(client_id) || this.#hasFailedFor(client_id, build) || this.#updateRefusal(client_id)) continue;
+      if (this.requestUpdate(client_id, "system") === "accepted") this.#autoSlots.set(client_id, build);
     }
-    if (clients.some(({ client_id }) => this.#updates.hasInFlight(client_id) || this.#hasFailedFor(client_id, build))) return;
-    const next = clients.find(({ client_id, auto_update }) => auto_update && !this.#updateRefusal(client_id));
-    if (next && this.requestUpdate(next.client_id, "system") === "accepted") this.#auto = { clientId: next.client_id, targetBuild: build };
+  }
+
+  /** Whether an automatic attempt is over: failed for this build, or applied with the Client healthy on it. */
+  #autoSettled(clientId: string, build: string): boolean {
+    const { current, last } = this.#updates.view(clientId);
+    if (current) return false;
+    if (this.#hasFailedFor(clientId, build)) return true;
+    const session = this.#sessions.get(clientId);
+    return last?.state === "applied" && last.target_build === build && session?.build === build && session.compatible && !this.#isStale(session);
   }
 
   #hasFailedFor(clientId: string, build: string): boolean {
@@ -321,7 +352,7 @@ export class ClientConnectionRegistry {
   }
 
   status(): SessionStatus[] {
-    return [...this.#sessions.values()].map((s) => ({ client_id: s.clientId, client_build: s.build, compatible: s.compatible, update_capable: s.updateCapable, update: this.#updates.status(s.clientId), connected_since: s.connectedSince, last_seen: s.lastSeen, online: !this.#isStale(s) }));
+    return [...this.#sessions.values()].map((s) => ({ client_id: s.clientId, client_build: s.build, protocol_version: s.protocolVersion, compatible: s.compatible, update_capable: s.updateCapable, update: this.#updates.status(s.clientId), connected_since: s.connectedSince, last_seen: s.lastSeen, online: !this.#isStale(s) }));
   }
 
   /** Terminates every stale session. */
@@ -342,20 +373,43 @@ export class ClientConnectionRegistry {
     const refuse = (error: WireError) => Promise.resolve(failureResponse(requestId, error));
     const policies = this.#options.config.effectivePoliciesFor(clientId);
     if (!policies) return refuse({ code: "NOT_FOUND", message: "unknown client" });
-    if (!policies.some((p) => p.project_id === projectId)) return refuse({ code: "NOT_FOUND", message: "unknown project" });
+    const policy = policies.find((p) => p.project_id === projectId);
+    if (!policy) return refuse({ code: "NOT_FOUND", message: "unknown project" });
+    const denial = capabilityDenial(policy.capabilities, operation.op);
+    if (denial) return refuse(denial);
     const session = this.#sessions.get(clientId);
     if (!session || this.#isStale(session) || session.socket.readyState !== WebSocket.OPEN) return refuse({ code: "NOT_FOUND", message: "client is offline" });
-    if (!session.compatible) return refuse(incompatibleBuildError(session.build, this.#options.serverBuild));
+    if (!session.compatible) return refuse(this.#incompatible(session.protocolVersion, session.build));
     if (this.#pending.size >= this.#maxPending) return refuse({ code: "INTERNAL", message: "too many pending requests" });
     if (this.#pending.has(requestId)) return refuse({ code: "BAD_REQUEST", message: "request id already in flight" });
-    const envelope = parseWire(RequestEnvelope, { kind: "request", request_id: requestId, project_id: projectId, operation });
+    const commandMs = this.#commandMs(operation);
+    let authorization: PrivilegedAuthorization | undefined;
+    if (operation.op === "exec_run_privileged") {
+      const machineUuid = this.#admissionOf(clientId)?.machineUuid;
+      const trust = this.#options.trust;
+      if (!machineUuid || !trust?.authorizePrivileged) return refuse({ code: "DENIED", message: "privileged execution needs the Server trust key and a Client with a bound Machine UUID" });
+      // The effective timeout is pinned into the operation, so the broker runs exactly the tuple that was signed.
+      operation = { ...operation, timeout_ms: commandMs };
+      const expires_at_ms = this.#now() + commandMs + PRIVILEGED_EXPIRY_ALLOWANCE_MS;
+      const claims = { request_id: requestId, client_id: clientId, machine_uuid: machineUuid, project_id: projectId, physical_root: policy.physical_root, command: operation.command, cwd: operation.cwd ?? "", timeout_ms: commandMs, expires_at_ms };
+      authorization = { expires_at_ms, signature: trust.authorizePrivileged(claims) };
+    }
+    const envelope = parseWire(RequestEnvelope, { kind: "request", request_id: requestId, project_id: projectId, operation, ...(authorization ? { privileged_authorization: authorization } : {}) });
     if (!envelope.ok) return refuse(envelope.error);
-    const mutation = isMutation(operation.op);
+    // Durable before the Client can start anything.
+    if (isCommand(operation.op)) {
+      const { command, cwd } = operation as CommandOperation;
+      this.#transcripts.start({ request_id: requestId, client_id: clientId, project_id: projectId, timeout_ms: commandMs, command, cwd: cwd ?? ".", privileged: operation.op === "exec_run_privileged" });
+    }
+    const sentAt = this.#now();
     return new Promise<ResponseEnvelope>((resolve) => {
       let timedOut = false;
       const settle = (response: ResponseEnvelope) => {
         if (!this.#pending.delete(requestId)) return;
         cancel();
+        const at = this.#now();
+        this.#samples.push({ at, ms: at - sentAt });
+        if (this.#samples.length > MAX_METRIC_SAMPLES) this.#samples.shift();
         if (timedOut) this.#timedOut++;
         else if (response.ok) this.#completed++;
         else this.#failed++;
@@ -364,10 +418,10 @@ export class ClientConnectionRegistry {
       };
       const cancel = this.#schedule(() => {
         timedOut = true;
-        settle(failureResponse(requestId, this.#lost(mutation, "request timed out")));
-      }, this.#requestTimeoutMs());
-      this.#pending.set(requestId, { session, mutation, settle, cancel });
-      if (!this.#send(session, envelope.data)) settle(failureResponse(requestId, this.#lost(mutation, "client is offline")));
+        settle(failureResponse(requestId, this.#lost(operation.op, "request timed out")));
+      }, commandMs + (operation.op === "exec_run_privileged" ? PRIVILEGED_BROKER_OVERHEAD_MS : 0) + this.#requestTimeoutMs());
+      this.#pending.set(requestId, { session, op: operation.op, settle, cancel });
+      if (!this.#send(session, envelope.data)) settle(failureResponse(requestId, this.#lost(operation.op, "client is offline")));
     });
   }
 
@@ -382,21 +436,25 @@ export class ClientConnectionRegistry {
     return parts.flatMap(([key, value]) => (value ? [` ${key}=${value}`] : [])).join("");
   }
 
-  /** The one place a sent request is logged and, if it changes files, audited: exactly once, at its terminal outcome. */
+  /** The one place a sent request is logged and, unless it only reads, audited: exactly once, at its terminal outcome. */
   #recordOutcome(clientId: string, projectId: string, operation: Operation, response: ResponseEnvelope, timedOut: boolean): void {
     const where = `op=${operation.op} client_id=${clientId} project_id=${projectId}${this.#who(clientId)}`;
     const result = timedOut ? "timed_out" : response.ok ? "ok" : response.error.code;
     if (timedOut) this.#logger.log("ERROR", "connections", `request timed out ${where}`, response.request_id);
     else if (response.ok) this.#logger.log("INFO", "connections", `request completed ${where}`, response.request_id);
     else this.#logger.log("WARNING", "connections", `request failed ${where} code=${response.error.code}`, response.request_id);
-    if (isMutation(operation.op)) {
+    // A Server deadline is not a Client timeout: the command may still be running, so its transcript ends as indeterminate.
+    const status = timedOut && !response.ok ? response.error.code : result;
+    if (isCommand(operation.op)) this.#transcripts.finish({ request_id: response.request_id, client_id: clientId, project_id: projectId }, status, response);
+    if (requiredCapability(operation.op) !== "read") {
       this.#audit.record({ actor: "chatgpt", action: operation.op, client_id: clientId, project_id: projectId, ...("path" in operation ? { target: operation.path } : {}), request_id: response.request_id, result });
     }
   }
 
-  /** What a caller learns when no response arrived: a mutation may or may not have run, a read simply failed. */
-  #lost(mutation: boolean, text: string): WireError {
-    return mutation ? MUTATION_INDETERMINATE_ERROR : { code: "INTERNAL", message: text };
+  /** What a caller learns when no response arrived: a mutation or a command may or may not have run, a read simply failed. */
+  #lost(op: Operation["op"], text: string): WireError {
+    if (isCommand(op)) return EXEC_INDETERMINATE_ERROR;
+    return isMutation(op) ? MUTATION_INDETERMINATE_ERROR : { code: "INTERNAL", message: text };
   }
 
   /** The one id generator of the registry: a prefix and a random UUID, for requests and rotations alike. */
@@ -448,7 +506,8 @@ export class ClientConnectionRegistry {
     const nonce = handshake.nonce;
     const hello = parseWire(ClientHello, frame);
     if (!hello.ok) return this.#reject(socket, hello.error);
-    const { client_id: clientId, client_build: build, public_key: publicKey, signature, client_nonce: clientNonce, display_name: displayName, machine_uuid: machineUuid, update_capable: updateCapable } = hello.data;
+    const { client_id: clientId, client_build: build, public_key: publicKey, signature, client_nonce: clientNonce, display_name: displayName, machine_uuid: machineUuid, update_capable: updateCapable, protocol_version: protocol } = hello.data;
+    const protocolVersion = protocol ?? null;
     // The Server proves itself over the Client's own nonce, so a recorded answer cannot be replayed to another connection.
     const proofFor = (outcome: string): ServerProof | undefined => (clientNonce !== undefined ? this.#options.trust?.proof(outcome, clientNonce, nonce) : undefined);
     const reject = (error: WireError, serverBuild?: string): null => this.#reject(socket, error, serverBuild, proofFor(`reject:${error.code}`));
@@ -459,11 +518,12 @@ export class ClientConnectionRegistry {
     if ((clientNonce !== undefined || handshake.clientNonce !== null) && clientNonce !== (handshake.clientNonce ?? undefined)) return reject(AUTH_FAILED);
     const proven = key !== undefined && key !== null && (clientNonce !== undefined ? verifyClientAuth(key, nonce, clientNonce, clientId, signature) : verifyChallenge(key, nonce, clientId, signature));
     if (!proven) return reject(AUTH_FAILED);
-    // Only a known, Enabled Client may stay connected with an incompatible build (management only); everyone else is refused as before.
-    const compatible = this.#options.isBuildCompatible(build);
+    // Compatibility is exact protocol-version equality, never the build. A pre-protocol Client (no version) is incompatible.
+    // Only a known, Enabled Client may stay connected while incompatible (management only, so Update Client can recover it); everyone else is refused.
+    const compatible = protocolVersion === PROTOCOL_VERSION;
     // A compatible Client that never contributed a nonce would be a downgrade of the mutual handshake: refused when the Server has a trust key.
     if (compatible && clientNonce === undefined && this.#options.trust) return reject(AUTH_FAILED);
-    if (!compatible && known?.status !== "enabled") return reject(incompatibleBuildError(build, this.#options.serverBuild), this.#options.serverBuild);
+    if (!compatible && known?.status !== "enabled") return reject(this.#incompatible(protocolVersion, build), this.#options.serverBuild);
     if (!known) return reject(this.#register(clientId, publicKey, displayName, machineUuid) ? PENDING_APPROVAL : AUTH_FAILED);
     if (!this.#reconcileMachine(clientId, known.machineUuid, machineUuid)) return reject(AUTH_FAILED);
     if (known.status !== "enabled") return reject(known.status === "pending" ? PENDING_APPROVAL : CLIENT_DISABLED);
@@ -475,7 +535,7 @@ export class ClientConnectionRegistry {
       existing.socket.terminate();
     }
     const now = this.#now();
-    const session: Session = { clientId, socket, build, compatible, updateCapable: updateCapable === true, connectedSince: now, lastSeen: now, repeatedRefusal: false };
+    const session: Session = { clientId, socket, build, protocolVersion, compatible, updateCapable: updateCapable === true, connectedSince: now, lastSeen: now, repeatedRefusal: false };
     this.#sessions.set(clientId, session);
     this.#lastBuild.set(clientId, build);
     // A retry of an already logged refusal adds nothing; its outcome is logged by #onPolicyResult when it changes.
@@ -487,6 +547,11 @@ export class ClientConnectionRegistry {
     // No Auto Update decision here: the Client replays its durable receipt only after it handles this welcome, so deciding now could retry a
     // failed build. #onUpdateReceipt (or the next heartbeat, for a Client with no receipt) reconciles once that state has been observed.
     return session;
+  }
+
+  /** The one compatibility refusal of this Server for a Client's protocol version and build. */
+  #incompatible(clientProtocol: number | null, clientBuild: string): WireError {
+    return incompatibleError(clientProtocol, PROTOCOL_VERSION, clientBuild, this.#options.serverBuild);
   }
 
   /** The registered Client's status and stored key; with no active configuration it reads as registered and keyless, so nobody is registered or admitted. */
@@ -553,6 +618,7 @@ export class ClientConnectionRegistry {
     }
     const message = parseWire(SessionMessage, frame);
     if (!message.ok) return session.socket.terminate();
+    if (message.data.kind === "log_events") return this.#onLogEvents(session, message.data.lines);
     if (message.data.kind === "rotated") return this.#onRotated(session, message.data);
     if (message.data.kind === "policy_result") return this.#onPolicyResult(session, message.data);
     if (message.data.kind === "update_state") return this.#onUpdateState(session, message.data);
@@ -560,6 +626,24 @@ export class ClientConnectionRegistry {
     const pending = this.#pending.get(message.data.request_id);
     // A response settles only the request it answers, and only on the session that carried it; anything else is dropped.
     if (pending && pending.session === session) pending.settle(message.data);
+  }
+
+  /**
+   * Forwarded Client log lines go to the Server's own log under the authenticated Client id (redacted again there, filtered by
+   * the Server's level). A replay of a recently seen line is acknowledged and not written twice.
+   */
+  #onLogEvents(session: Session, lines: readonly string[]): void {
+    if (this.#sessions.get(session.clientId) !== session || !session.compatible) return;
+    const seen = this.#clientLines.get(session.clientId) ?? new Set<string>();
+    this.#clientLines.set(session.clientId, seen);
+    for (const line of lines) {
+      if (seen.has(line)) continue;
+      seen.add(line);
+      if (seen.size > CLIENT_LINES_REMEMBERED) seen.delete(seen.values().next().value as string);
+      const level = LOG_LEVELS.find((l) => l === line.split(" ", 2)[1]) ?? "WARNING";
+      this.#logger.log(level, "client", `client_id=${session.clientId} ${line}`);
+    }
+    this.#send(session, { kind: "log_ack" });
   }
 
   /**
@@ -630,7 +714,7 @@ export class ClientConnectionRegistry {
     // The disconnect that follows an already logged refusal adds nothing; every other disconnect is logged.
     if (!session.repeatedRefusal) this.#logger.log("RUNNING", "connections", `client disconnected client_id=${session.clientId}${this.#who(session.clientId)}`);
     for (const [id, pending] of [...this.#pending]) {
-      if (pending.session === session) pending.settle(failureResponse(id, this.#lost(pending.mutation, "client disconnected")));
+      if (pending.session === session) pending.settle(failureResponse(id, this.#lost(pending.op, "client disconnected")));
     }
   }
 }

@@ -22,7 +22,7 @@ type MissingFsCodes = Exclude<FsErrorCode, (typeof FS_ERROR_CODES)[number]>;
 const allFsCodesListed: MissingFsCodes extends never ? true : never = true;
 void allFsCodesListed;
 
-export const TRANSPORT_ERROR_CODES = ["AUTH_FAILED", "PENDING_APPROVAL", "CLIENT_DISABLED", "DUPLICATE_CLIENT", "INCOMPATIBLE_BUILD", "BAD_REQUEST", "INTERNAL", "MUTATION_INDETERMINATE"] as const;
+export const TRANSPORT_ERROR_CODES = ["AUTH_FAILED", "PENDING_APPROVAL", "CLIENT_DISABLED", "DUPLICATE_CLIENT", "INCOMPATIBLE_BUILD", "BAD_REQUEST", "BUSY", "INTERNAL", "MUTATION_INDETERMINATE", "EXEC_INDETERMINATE"] as const;
 
 export const WireErrorCode = z.enum([...FS_ERROR_CODES, ...TRANSPORT_ERROR_CODES]);
 export type WireErrorCode = z.infer<typeof WireErrorCode>;
@@ -57,10 +57,16 @@ export function toWireError(err: unknown): WireError {
   return { code: "INTERNAL", message: "internal error" };
 }
 
-/** The explicit build-gate refusal: just the two opaque identifiers, no negotiation data. */
-export function incompatibleBuildError(clientBuild: string, serverBuild: string): WireError {
-  return { code: "INCOMPATIBLE_BUILD", message: "client and server builds are not compatible", details: { client_build: clientBuild, server_build: serverBuild } };
+/**
+ * The compatibility refusal: the two protocol versions that decided it ("missing" for a pre-protocol Client) and the two builds for diagnosis, no
+ * negotiation data. The code stays INCOMPATIBLE_BUILD because pre-protocol Clients parse a strict code list and treat it as terminal.
+ */
+export function incompatibleError(clientProtocol: number | null, serverProtocol: number, clientBuild: string, serverBuild: string): WireError {
+  return { code: "INCOMPATIBLE_BUILD", message: "client and server protocol versions are not compatible", details: { client_protocol: clientProtocol ?? "missing", server_protocol: serverProtocol, client_build: clientBuild, server_build: serverBuild } };
 }
 
 /** What a caller learns when a mutation may or may not have run: never retried. The one canonical text for every component. */
 export const MUTATION_INDETERMINATE_ERROR: WireError = { code: "MUTATION_INDETERMINATE", message: "mutation outcome is unknown; it is not retried" };
+
+/** The same for a command, which may still have run or be running: never retried; its transcript tells what is known. */
+export const EXEC_INDETERMINATE_ERROR: WireError = { code: "EXEC_INDETERMINATE", message: "command outcome is unknown; it is not retried. Read its transcript by this request_id" };

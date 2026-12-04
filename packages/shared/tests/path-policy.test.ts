@@ -1,7 +1,7 @@
 // Pure path rules, including the Windows classes, run on any host by passing the platform explicitly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildPathPolicy, isInsideRoot, normalizeRelativePath } from "../src/filesystem/index.ts";
+import { buildPathPolicy, globToRegExp, isInsideRoot, normalizeRelativePath } from "../src/filesystem/index.ts";
 import { code } from "./fixture.ts";
 
 const posix = (p: string) => normalizeRelativePath(p, "posix");
@@ -107,4 +107,15 @@ test("precedence: immutable safety deny > explicit deny > explicit allow > inher
   assert.equal(dirAllow.isDenied("secrets"), false, "the directory entry follows its allowed contents");
   assert.equal(dirAllow.isDenied("secrets/token.json"), false);
   assert.equal(buildPathPolicy([], [".env"]).denyGlobs.includes("**/.env"), true, "the listed deny globs stay conservative");
+});
+
+test("glob: unique-pattern churn keeps no retained state and semantics hold (Issue #289)", () => {
+  assert.notEqual(globToRegExp("src/*.ts"), globToRegExp("src/*.ts"), "compiled on call, never memoised process-wide");
+  for (let i = 0; i < 5000; i++) {
+    const re = globToRegExp(`dir${i}/**/file-?.ts`);
+    assert.ok(re.test(`DIR${i}/a/b/file-1.ts`), "** crosses '/', case-insensitive");
+    assert.ok(!re.test(`dir${i}/file-12.ts`), "? is one character");
+  }
+  assert.ok(!globToRegExp("src/*.ts").test("src/a/b.ts"), "* does not cross '/'");
+  assert.ok(!globToRegExp("*.ts").test("x.ts.bak"), "anchored to the whole path");
 });

@@ -10,6 +10,7 @@ import { importPrivateKey, publicKeyFromPrivate } from "@reach-mcp/shared/identi
 import WebSocket from "ws";
 import { signedHello } from "./identity-fixture.ts";
 import { parseServerArgs, startServer, type RunningServer } from "../src/runtime.ts";
+import { putConfig } from "./config-put.ts";
 
 const SRC = path.join(import.meta.dirname, "..", "src");
 const ROOT = path.join(import.meta.dirname, "..", "..", "..");
@@ -54,11 +55,11 @@ test("server args: required flags, loopback defaults for both listeners, valid p
   }
 });
 
-test("admin exposure: loopback and no live reload by default; leaving loopback needs a named peer list; live reload is an explicit DEV switch", () => {
+test("admin exposure: loopback by default; leaving loopback needs a named peer list; the removed live-reload flag is refused", () => {
   const d = dirs();
   const defaults = parseServerArgs(argv(d));
-  assert.deepEqual([defaults.adminHost, defaults.devLiveReload, defaults.adminAllowFrom], ["127.0.0.1", false, undefined]);
-  assert.equal(parseServerArgs(argv(d, ["--dev-live-reload"])).devLiveReload, true);
+  assert.deepEqual([defaults.adminHost, defaults.adminAllowFrom], ["127.0.0.1", undefined]);
+  assert.throws(() => parseServerArgs(argv(d, ["--dev-live-reload"])), CliError, "the removed flag is an unknown flag");
   assert.throws(() => parseServerArgs(argv(d, ["--admin-host", "0.0.0.0"])), CliError, "a non-loopback admin listener without a peer list is refused");
   const lan = parseServerArgs(argv(d, ["--admin-host", "0.0.0.0", "--admin-allow-from", "203.0.113.5"]));
   assert.deepEqual([lan.adminHost, lan.adminAllowFrom], ["0.0.0.0", "203.0.113.5"]);
@@ -75,7 +76,7 @@ test("setup mode: with no config the admin works and the data plane fails closed
   assert.equal(((await (await fetch(`${admin}/admin/api/state`)).json()) as { setup_mode: boolean }).setup_mode, true);
   assert.equal((await fetch(`${data}/health`, { headers: { Authorization: `Bearer ${BEARER}` } })).status, 503);
   assert.equal((await fetch(`${data}/mcp`, { method: "POST", headers: { Authorization: `Bearer ${BEARER}` } })).status, 503);
-  assert.equal((await fetch(`${admin}/admin/api/config`, { method: "PUT", body: JSON.stringify({ mcp_bearer: BEARER, clients: [] }) })).status, 200);
+  assert.equal((await putConfig(`${admin}`, { mcp_bearer: BEARER, clients: [] })).status, 200);
   const health = await fetch(`${data}/health`, { headers: { Authorization: `Bearer ${BEARER}` } });
   assert.equal(health.status, 200, "usable without a restart");
   assert.equal(((await health.json()) as { server_build: string }).server_build, "dev-1");
@@ -115,7 +116,7 @@ test("Server and Client runtimes: unknown Client waits Pending, Enable admits it
   const data = `http://127.0.0.1:${server.port}`;
   const admin = `http://127.0.0.1:${server.adminPort}`;
   const root = mkdtempSync(path.join(tmpdir(), "reach-anchor-"));
-  assert.equal((await fetch(`${admin}/admin/api/config`, { method: "PUT", body: JSON.stringify({ mcp_bearer: BEARER, clients: [] }) })).status, 200);
+  assert.equal((await putConfig(`${admin}`, { mcp_bearer: BEARER, clients: [] })).status, 200);
   const file = path.join(d.base, "bootstrap.env");
   writeFileSync(file, `REACH_SERVER_URL=ws://127.0.0.1:${server.port}/client\nREACH_ROOTS=${JSON.stringify([root])}\n`);
   chmodSync(file, 0o600);
@@ -245,7 +246,7 @@ test("composition owner audit: each owner is built once, in runtime.ts only", as
   const count = (re: RegExp) => files.filter((f) => !f.endsWith("runtime.ts")).filter((f) => re.test(readFileSync(f, "utf8")));
   assert.deepEqual(count(/new ServerConfigStore\(|new ClientConnectionRegistry\(|new ProposalStore\(|new RotatingTextWriter\(|= createHttpServer\(|= createAdminHandler\(|= createReleaseHandler\(|new ClientTransport\(|new ClientDispatcher\(/), []);
   const runtime = readFileSync(path.join(SRC, "runtime.ts"), "utf8");
-  for (const [name, expected] of [["new ServerConfigStore(", 1], ["new ClientConnectionRegistry(", 1], ["new ProposalStore(", 1], ["new RotatingTextWriter(", 2], ["createHttpServer({ ...common", 1], ["createAdminHandler(", 1], ["createReleaseHandler(", 1]] as const) {
+  for (const [name, expected] of [["new ServerConfigStore(", 1], ["new ClientConnectionRegistry(", 1], ["new ProposalStore(", 1], ["new RotatingTextWriter(", 3], ["createHttpServer({ ...common", 1], ["createAdminHandler(", 1], ["createReleaseHandler(", 1]] as const) {
     assert.equal(runtime.split(name).length - 1, expected, name);
   }
   assert.ok(!/process\.env|child_process|spawn|setInterval/.test(runtime), "no env contract, subprocess or supervisor loop");

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { buildHealth, createHttpServer, ClientConnectionRegistry, ProposalStore, ServerConfigStore } from "../src/index.ts";
-import { CLIENT_MARKER, MCP_MARKER, PHYSICAL_ROOT, startRuntime, until, requestsOf } from "./runtime-fixture.ts";
+import { CLIENT_MARKER, MCP_MARKER, PHYSICAL_ROOT, fakeClock, startRuntime, until, requestsOf, withRuntime } from "./runtime-fixture.ts";
 
 const getHealth = (port: number, token: string | null = MCP_MARKER) => fetch(`http://127.0.0.1:${port}/health`, { headers: token === null ? {} : { Authorization: `Bearer ${token}` } });
 
@@ -44,7 +44,7 @@ test("/health uses the same bearer owner: missing or wrong is 401; only GET; oth
 
 test("inactive config: /health is a controlled 503 with no body, with or without a bearer", async () => {
   const config = new ServerConfigStore("/nonexistent/config.json");
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9" });
   const server = createHttpServer({ config, connections, proposals: new ProposalStore({ path: "/nonexistent/p.json", config, connections }), serverBuild: "srv-9", repositoryCommit: "abc1234", uptimeSeconds: () => 42.9 });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.address() as import("node:net").AddressInfo).port;
@@ -102,4 +102,70 @@ test("health holds no logger, metrics library, event bus, runtime Git or second 
   assert.equal([...all.matchAll(/randomUUID\(/g)].length, 1, "one request id generator, in the registry");
   assert.ok(!/console\.|EventEmitter|prom-client|opentelemetry|child_process/.test(all));
   assert.ok(typeof buildHealth === "function");
+});
+
+const okResponse = (id: string) => JSON.stringify({ kind: "response", request_id: id, ok: true, result: { op: "fs_list", path: "", entries: [], truncated: false } });
+
+test("request metrics: each sent request that ends (ok, failed, timed out) is sampled exactly once; a refused one is not; a new registry starts empty", async () => {
+  const clock = fakeClock();
+  await withRuntime({ requestTimeoutMs: 60, now: clock.now, schedule: clock.schedule }, async (rt) => {
+    const client = await rt.connectClient();
+    await until(() => client.frames.length === 3, "admitted");
+    assert.equal(rt.connections.requestMetrics().sample_count, 0);
+    assert.deepEqual([rt.connections.requestMetrics().avg_ms, rt.connections.requestMetrics().p95_ms, rt.connections.requestMetrics().rate_per_second], [null, null, null]);
+    const ok = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "m-ok" });
+    await until(() => requestsOf(client).length === 1, "sent");
+    clock.advance(10);
+    client.ws.send(okResponse("m-ok"));
+    await ok;
+    const bad = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "m-bad" });
+    await until(() => requestsOf(client).length === 2, "sent");
+    clock.advance(20);
+    client.ws.send(JSON.stringify({ kind: "response", request_id: "m-bad", ok: false, error: { code: "DENIED", message: "no" } }));
+    await bad;
+    assert.equal(rt.connections.requestMetrics().sample_count, 2);
+    await rt.connections.route("laptop", "nope", { op: "fs_list" });
+    assert.equal(rt.connections.requestMetrics().sample_count, 2, "a request refused before sending is not timed");
+    const slow = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: "m-slow" });
+    clock.advance(60);
+    await slow;
+    const m = rt.connections.requestMetrics();
+    assert.equal(m.sample_count, 3, "the timeout is one sample, not a timeout plus a response");
+    assert.equal(m.p95_ms, 60, "the timed-out request lasted exactly its timeout on the controlled clock");
+    assert.equal(m.avg_ms, 30, "(10 + 20 + 60) / 3");
+    assert.deepEqual(rt.connections.requestCounters(), { in_flight: 0, completed: 1, failed: 1, timed_out: 1 });
+  });
+  await withRuntime({}, async (fresh) => {
+    assert.equal(fresh.connections.requestMetrics().sample_count, 0, "a restart (a new registry) resets the sample");
+  });
+});
+
+test("withRuntime closes the runtime when the body throws, so a failed assertion leaves no handles open", async () => {
+  let captured: Awaited<ReturnType<typeof startRuntime>> | undefined;
+  await assert.rejects(
+    withRuntime({}, async (rt) => {
+      captured = rt;
+      assert.equal(1, 2, "boom");
+    }),
+    /boom/,
+  );
+  assert.ok(captured);
+  await assert.rejects(fetch(`http://127.0.0.1:${captured.port}/health`), "the listener is closed after the failed body");
+});
+
+test("request metrics: the sample is bounded and drops the oldest first", async () => {
+  const rt = await startRuntime();
+  const client = await rt.connectClient();
+  await until(() => client.frames.length === 3, "admitted");
+  const max = rt.connections.requestMetrics().max_samples;
+  for (let i = 0; i < max + 5; i++) {
+    const pending = rt.connections.route("laptop", "web", { op: "fs_list" }, { requestId: `b-${i}` });
+    await until(() => requestsOf(client).length === i + 1, `sent ${i}`);
+    client.ws.send(okResponse(`b-${i}`));
+    await pending;
+  }
+  const m = rt.connections.requestMetrics();
+  assert.deepEqual([m.sample_count, m.max_samples], [max, max]);
+  assert.equal(rt.connections.requestCounters().completed, max + 5, "the counters keep counting; only the sample is bounded");
+  await rt.close();
 });

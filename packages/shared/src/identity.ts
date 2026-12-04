@@ -52,7 +52,7 @@ export function verifyChallenge(publicKey: string, nonce: string, clientId: stri
 
 // Domain-separated signatures of the Server trust chain (ADR-0005). Every signed message has ONE deterministic layout: the label and each
 // field, in the documented order, as a 4-byte big-endian length followed by the bytes. Nothing is JSON, so no re-serialization can change a signature.
-export const SIGN_LABELS = { serverAuth: "reach-v1/server-auth", clientAuth: "reach-v1/client-auth", releaseManifest: "reach-v1/release-manifest", trustRotation: "reach-v1/trust-rotation" } as const;
+export const SIGN_LABELS = { serverAuth: "reach-v1/server-auth", clientAuth: "reach-v1/client-auth", releaseManifest: "reach-v1/release-manifest", trustRotation: "reach-v1/trust-rotation", privilegedExec: "reach-v1/privileged-exec" } as const;
 /** The fixed protocol context folded into the Server authentication, so a signature cannot be reused for another purpose or protocol version. */
 export const SERVER_AUTH_CONTEXT = "reach-ws-1";
 
@@ -111,6 +111,9 @@ export const verifyReleaseEnvelope = (serverKey: string, releaseEpoch: number, m
 export type TrustRotation = { generation: number; new_public_key: string; signature: string };
 export const signTrustRotation = (previousKey: KeyObject, generation: number, newPublicKey: string): TrustRotation => ({ generation, new_public_key: newPublicKey, signature: signLayout(previousKey, SIGN_LABELS.trustRotation, [counter(generation), rawKey(publicKeyOf(previousKey)), rawKey(newPublicKey)]) });
 
+/** True when `step` is signed by `previousKey` for its generation and new key: the one check of a single rotation link. */
+export const verifyTrustRotation = (previousKey: string, step: TrustRotation): boolean => verifyLayout(previousKey, SIGN_LABELS.trustRotation, [counter(step.generation), rawKey(previousKey), rawKey(step.new_public_key)], step.signature);
+
 /**
  * The key a Client may trust after a Server proof: the presented key itself when it is the pin, otherwise the end of a chain of rotation statements
  * that starts at the pin, each signed by the key before it with a strictly greater generation than the Client holds. Anything else is null.
@@ -121,13 +124,29 @@ export function followTrustRotations(pinnedKey: string, pinnedGeneration: number
   let generation = pinnedGeneration;
   for (const step of [...rotations].sort((a, b) => a.generation - b.generation)) {
     if (step.generation <= generation) continue;
-    if (step.generation !== generation + 1 || !verifyLayout(key, SIGN_LABELS.trustRotation, [counter(step.generation), rawKey(key), rawKey(step.new_public_key)], step.signature)) return null;
+    if (step.generation !== generation + 1 || !verifyTrustRotation(key, step)) return null;
     key = step.new_public_key;
     generation = step.generation;
     if (key === presentedKey) return { key, generation };
   }
   return null;
 }
+
+/**
+ * The Server's authorization of ONE privileged command (ADR-0006): layout = label, request_id, client_id, machine_uuid, project_id,
+ * physical_root, the exact command, the cwd as sent ("" when omitted), timeout_ms and expires_at_ms (8 bytes each). Changing any field
+ * invalidates it; only the Server trust key signs it. The machine UUID binds it to one host, which the broker derives itself as root/SYSTEM.
+ */
+export type PrivilegedExecClaims = { request_id: string; client_id: string; machine_uuid: string; project_id: string; physical_root: string; command: string; cwd: string; timeout_ms: number; expires_at_ms: number };
+const privilegedExecParts = (c: PrivilegedExecClaims) => [c.request_id, c.client_id, c.machine_uuid, c.project_id, c.physical_root, c.command, c.cwd, counter(c.timeout_ms), counter(c.expires_at_ms)];
+export const signPrivilegedExec = (key: KeyObject, claims: PrivilegedExecClaims): string => signLayout(key, SIGN_LABELS.privilegedExec, privilegedExecParts(claims));
+export const verifyPrivilegedExec = (serverKey: string, claims: PrivilegedExecClaims, signature: string): boolean => {
+  try {
+    return verifyLayout(serverKey, SIGN_LABELS.privilegedExec, privilegedExecParts(claims), signature);
+  } catch {
+    return false;
+  }
+};
 
 /** The canonical, non-secret fingerprint of a public key: "ed25519:" and the SHA-256 of its raw 32 bytes in lowercase hex. */
 export const publicKeyFingerprint = (publicKey: string): string => `ed25519:${createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex")}`;

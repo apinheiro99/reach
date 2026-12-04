@@ -13,8 +13,10 @@
     "./wire": "./src/wire/index.ts",
     "./identity": "./src/identity.ts",
     "./runtime-settings": "./src/runtime-settings.ts",
+    "./logging": "./src/logging/index.ts",
     "./cli": "./src/cli.ts",
     "./timers": "./src/timers.ts",
+    "./durable-file": "./src/durable-file.ts",
     "./testing/pdf-fixture": "./src/testing/pdf-fixture.ts"
   },
   "files": [
@@ -26,6 +28,7 @@
   },
   "dependencies": {
     "pdfjs-dist": "6.5.438",
+    "re2js": "2.10.0",
     "zod": "4.6.7"
   }
 }

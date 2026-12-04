@@ -1,11 +1,12 @@
 // The Client's only local configuration: one private KEY=VALUE file with endpoint, client_id, Ed25519 private key and the
-// physical root anchors. On first run the Client takes its client_id from the Machine UUID of this OS machine and generates its key pair and writes them back into this
+// install-time roots (REACH_ROOTS: still validated for existing installs, but never a limit on Server project policy). On first run the Client takes its client_id from the Machine UUID of this OS machine and generates its key pair and writes them back into this
 // file; the private key never leaves it and the Server only ever learns the public key. The file is data, not shell: no interpolation, includes, multiline values or env fallback.
 // Operational project policy (modes, allowlists, deny rules, limits) is owned by the Server and never read here.
 // POSIX: a file readable or writable by group/others is refused, never auto-fixed. Windows: mode bits do not apply, so
 // that check is skipped and the operator must protect the file with an ACL.
 import type { KeyObject } from "node:crypto";
-import { readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import path from "node:path";
 import { generateIdentityKey, importPrivateKey, publicKeyFromPrivate, signClientAuth } from "@reach-mcp/shared/identity";
 import { ClientId, PublicKey } from "@reach-mcp/shared/wire";
@@ -40,6 +41,21 @@ export class BootstrapError extends Error {
 /** The trust fields a Bootstrap holds; `serverKey` null means no pin yet (a Client from before pinning). */
 export type ServerTrust = { serverKey: string | null; releaseEpoch: number; releaseDigest: string | null; rotationGeneration: number };
 
+const isCounter = (n: number) => Number.isSafeInteger(n) && n >= 0;
+
+/**
+ * The one ServerTrust invariant (Issue #296), checked when the file is parsed, when a Bootstrap is built and before any change is written:
+ * an accepted release is an all-or-none pair (epoch 0 exactly when there is no digest), and without a pinned key there is no release and no
+ * rotation generation. A pinned key may have generation 0 and no release yet. Returns the problem, or null when the state is consistent.
+ */
+export function serverTrustProblem(trust: ServerTrust): string | null {
+  const fieldsValid = (trust.serverKey === null || PublicKey.safeParse(trust.serverKey).success) && isCounter(trust.releaseEpoch) && isCounter(trust.rotationGeneration) && (trust.releaseDigest === null || /^[0-9a-f]{64}$/.test(trust.releaseDigest));
+  if (!fieldsValid) return "Server trust has an invalid field";
+  if ((trust.releaseEpoch === 0) !== (trust.releaseDigest === null)) return "Server trust release epoch and digest must be set together";
+  if (trust.serverKey === null && (trust.releaseEpoch !== 0 || trust.rotationGeneration !== 0)) return "Server trust has a release or rotation generation without a pinned Server key";
+  return null;
+}
+
 export type PublicBootstrap = { endpoint: string; clientId: string; anchors: readonly string[] };
 
 /** Holds the private key in a private field: JSON, inspect and spread of this object never show it. */
@@ -54,6 +70,8 @@ export class Bootstrap {
   #trust: ServerTrust;
 
   constructor(endpoint: string, clientId: string, identityKey: KeyObject, anchors: readonly string[], file?: string, trust: ServerTrust = { serverKey: null, releaseEpoch: 0, releaseDigest: null, rotationGeneration: 0 }) {
+    const problem = serverTrustProblem(trust);
+    if (problem) throw new BootstrapError([problem]);
     this.#trust = trust;
     this.endpoint = endpoint;
     this.clientId = clientId;
@@ -105,6 +123,8 @@ export class Bootstrap {
 
   /** Writes the changed lines (every other line kept, mode 0600, temporary file and rename) and only then makes the new state the active one. */
   #store(next: ServerTrust, lines: Record<string, string>): void {
+    const problem = serverTrustProblem(next);
+    if (problem) throw new BootstrapError([problem]);
     if (this.#file) {
       let text = readFileSync(this.#file, "utf8");
       for (const [key, value] of Object.entries(lines)) {
@@ -193,7 +213,10 @@ function parseTrust(values: Map<string, string>, problems: string[]): ServerTrus
   if (serverKey !== null) checkSchema("REACH_SERVER_TRUST_KEY", PublicKey, serverKey, problems);
   const digest = values.get("REACH_RELEASE_DIGEST") ?? null;
   if (digest !== null && !/^[0-9a-f]{64}$/.test(digest)) problems.push("REACH_RELEASE_DIGEST is invalid");
-  return { serverKey, releaseEpoch: count("REACH_RELEASE_EPOCH", false), releaseDigest: digest, rotationGeneration: count("REACH_ROTATION_GENERATION", true) };
+  const trust = { serverKey, releaseEpoch: count("REACH_RELEASE_EPOCH", false), releaseDigest: digest, rotationGeneration: count("REACH_ROTATION_GENERATION", true) };
+  const aggregate = problems.length === 0 ? serverTrustProblem(trust) : null;
+  if (aggregate) problems.push(aggregate);
+  return trust;
 }
 
 /** Parses bootstrap text; `permissionProblem` is the result of the file-mode check, folded into the same report. */
@@ -255,12 +278,10 @@ function writeNewIdentity(file: string, text: string, options: BootstrapOptions)
   return writeBootstrapText(file, `${text.endsWith("\n") || text === "" ? text : `${text}\n`}REACH_CLIENT_ID=${machineId}\nREACH_CLIENT_IDENTITY_KEY=${generated.privateKey}\n`);
 }
 
-/** The one writer of the bootstrap file: temporary file with mode 0600, then rename. Returns the text it wrote. */
+/** The one writer of the bootstrap file: the shared durable atomic write, mode 0600. Returns the text it wrote. */
 function writeBootstrapText(file: string, text: string): string {
-  const temporary = `${file}.${process.pid}.tmp`;
   try {
-    writeFileSync(temporary, text, { mode: 0o600 });
-    renameSync(temporary, file);
+    writeFileDurable(file, text);
   } catch {
     throw new BootstrapError(["could not write the Client identity to the bootstrap file"]);
   }

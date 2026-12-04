@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { AuditWriter, createAdminHandler, OperationalLogger, ProposalStore, RotatingTextWriter, type ConnectionOptions } from "../src/index.ts";
 import { CLIENT_MARKER, MCP_MARKER, PHYSICAL_ROOT, requestsOf, startRuntime, until } from "./runtime-fixture.ts";
+import { putConfig } from "./config-put.ts";
 
 const FILE_CONTENT = "FILE-CONTENT-" + "Hq58Lw";
 const NEW_BEARER = "attacker-bearer-" + "Tz31Rc88";
@@ -94,7 +95,7 @@ test("admin and proposal actions are each audited once, without secret values", 
   const admin = createServer(createAdminHandler({ config: rt.config, connections: rt.connections, proposals, serverBuild: "srv-1", logger: w.logger, audit: w.audit }));
   await new Promise<void>((r) => admin.listen(0, "127.0.0.1", () => r()));
   const base = `http://127.0.0.1:${(admin.address() as AddressInfo).port}`;
-  const put = (body: unknown) => fetch(`${base}/admin/api/config`, { method: "PUT", body: JSON.stringify(body) });
+  const put = (body: object) => putConfig(`${base}`, body);
   const clients = () => rt.config.editableView().clients.map((c) => ({ client_id: c.client_id, display_name: c.display_name, enabled: c.enabled, projects: c.projects }));
   assert.equal((await put({ mcp_bearer: NEW_BEARER, clients: clients() })).status, 200);
   assert.equal((await put({ clients: [{ client_id: "x", enabled: true, projects: [] }] })).status, 422);
@@ -119,5 +120,21 @@ test("admin and proposal actions are each audited once, without secret values", 
   for (const secret of [NEW_BEARER, CLIENT_MARKER, MCP_MARKER, PHYSICAL_ROOT, "sha256"]) assert.ok(!files.includes(secret), `a log or audit file leaked ${secret}`);
   admin.closeAllConnections();
   await new Promise<void>((r) => admin.close(() => r()));
+  await rt.close();
+});
+
+test("a command is audited by name and outcome only: never its text, directory or output", async () => {
+  const w = writers();
+  const rt = await startRuntime({ logger: w.logger, audit: w.audit } as Partial<ConnectionOptions>);
+  const clients = rt.config.editableView().clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, display_name, enabled, projects: projects.map((p) => ({ ...p, capabilities: { ...p.capabilities, execute: true } })) }));
+  rt.config.applyEdit({ clients });
+  const client = await rt.connectClient();
+  await until(() => client.frames.length === 3, "admitted");
+  const run = rt.connections.route("laptop", "web", { op: "exec_run", command: "echo command-marker", cwd: "cwd-marker" }, { requestId: "req-x" });
+  await until(() => requestsOf(client).length === 1, "exec request");
+  answerOk(client, requestsOf(client)[0] as { request_id?: string }, { op: "exec_run", exit_code: 0, signal: null, timed_out: false, stdout: "output-marker", stderr: "", stdout_truncated: false, stderr_truncated: false });
+  assert.equal((await run).ok, true);
+  assert.deepEqual(w.trail().map((l) => l.replace(/^\S+\t/, "")), ["actor=chatgpt\taction=exec_run\tclient_id=laptop\tproject_id=web\trequest_id=req-x\tresult=ok"]);
+  assert.ok(!/command-marker|cwd-marker|output-marker/.test(w.everything()));
   await rt.close();
 });

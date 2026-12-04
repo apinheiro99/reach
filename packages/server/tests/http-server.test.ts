@@ -113,7 +113,7 @@ test("a Client upgrade needs no Authorization header: a hello signed with the wr
 
 test("with no active configuration a well-formed bearer gets a controlled 503, and the listener keeps serving", async () => {
   const config = new ServerConfigStore("/nonexistent/config.json");
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1" });
   const server = createHttpServer({ config, connections, proposals: new ProposalStore({ path: "/nonexistent/p.json", config, connections }), serverBuild: "srv-1" });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.address() as import("node:net").AddressInfo).port;

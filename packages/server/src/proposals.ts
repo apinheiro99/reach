@@ -6,18 +6,26 @@
 // changed since the proposal (or since its last approved item) was made, the remaining items are stale and nothing is merged.
 import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { writeFileAtomic } from "./atomic-file.ts";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import { z } from "zod";
+import { capabilitiesOfMode } from "@reach-mcp/shared/wire";
 import { ConfigError, EditableView, ProposedEdit, type ServerConfigStore } from "./config.ts";
 import { NO_AUDIT, type Audit } from "./audit.ts";
 import type { ClientConnectionRegistry } from "./connections.ts";
-import { NO_LOGGER, type Logger } from "./logging.ts";
+import { NO_LOGGER, type Logger } from "@reach-mcp/shared/logging";
 
 const RULE_LISTS = ["writable_globs", "deny_globs", "allow_globs"] as const;
 type Entry = Record<string, unknown>;
 
+/** A proposal stored before capabilities may hold a pending mode change; it is read as the capabilities change it means. */
+function normalizeLegacyChange(input: unknown): unknown {
+  const change = input as { kind?: unknown; field?: unknown; value?: unknown } | null;
+  if (change?.kind !== "project_set" || change.field !== "mode" || (change.value !== "read_only" && change.value !== "read_write")) return input;
+  return { ...change, field: "capabilities", value: capabilitiesOfMode(change.value) };
+}
+
 /** One independent change. `value` is the new value of a field, a whole added Client or project; null removes a field. */
-const Change = z.strictObject({
+const Change = z.preprocess(normalizeLegacyChange, z.strictObject({
   kind: z.enum(["client_add", "client_remove", "client_set", "project_add", "project_remove", "project_set", "rule_add", "rule_remove"]),
   client_id: z.string().min(1).max(128),
   project_id: z.string().min(1).max(128).optional(),
@@ -25,7 +33,7 @@ const Change = z.strictObject({
   list: z.enum(RULE_LISTS).optional(),
   glob: z.string().min(1).max(512).optional(),
   value: z.unknown().optional(),
-});
+}));
 type Change = z.infer<typeof Change>;
 const Item = z.strictObject({ item_id: z.string().min(1).max(64), path: z.string().min(1).max(1024), before: z.string().nullable(), after: z.string().nullable(), status: z.enum(["pending", "approved", "rejected"]), change: Change });
 type Item = z.infer<typeof Item>;
@@ -73,7 +81,8 @@ export function itemsOf(base: EditableView["clients"], edit: ProposedEdit["clien
     if (!b && a) items.push(makeItem(at, null, canon(a), { kind: "client_add", client_id: id, value: a }));
     else if (b && !a) items.push(makeItem(at, "present", null, { kind: "client_remove", client_id: id }));
     else if (b && a) {
-      items.push(...fieldItems(at, b, a, ["client_id", "projects"], (field, value) => ({ kind: "client_set", client_id: id, field, value })));
+      // An edit that omits auto_update keeps it, so it is nothing to review.
+      items.push(...fieldItems(at, b, { ...a, auto_update: a["auto_update"] ?? b["auto_update"] }, ["client_id", "projects"], (field, value) => ({ kind: "client_set", client_id: id, field, value })));
       const [bp, ap] = [new Map((b.projects as Entry[]).map((p) => [p.project_id as string, p])), new Map((a.projects as Entry[]).map((p) => [p.project_id as string, p]))];
       for (const pid of [...new Set([...bp.keys(), ...ap.keys()])].sort()) {
         const [pb, pa] = [bp.get(pid), ap.get(pid)];
@@ -244,7 +253,7 @@ export class ProposalStore {
   }
 
   #write(stored: StoredProposal): void {
-    writeFileAtomic(this.#deps.path, `${JSON.stringify(stored, null, 2)}\n`);
+    writeFileDurable(this.#deps.path, `${JSON.stringify(stored, null, 2)}\n`);
   }
 
   #remove(): void {

@@ -16,7 +16,7 @@ const PRIVATE_ROOT = "/srv/admin-private-root";
 async function start(initialConfig = false) {
   const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-admin-")), "config.json");
   const config = new ServerConfigStore(file);
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a" });
   let syncs = 0;
   const realSync = connections.syncAllPolicies.bind(connections);
   connections.syncAllPolicies = () => (syncs++, realSync());
@@ -26,8 +26,12 @@ async function start(initialConfig = false) {
   await Promise.all([server, service].map((s) => new Promise<void>((r) => s.listen(0, "127.0.0.1", () => r()))));
   const a = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const d = `http://127.0.0.1:${(service.address() as AddressInfo).port}`;
-  const put = (body: unknown) => fetch(`${a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  if (initialConfig) await put({ mcp_bearer: MCP_BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_only" }] }] });
+  // A fresh whole-snapshot edit: it carries the current revision unless the body brings its own (a stale-write test).
+  const put = async (body: object) => {
+    const { revision } = (await (await fetch(`${a}/admin/api/config`)).json()) as { revision: string };
+    return fetch(`${a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision, ...body }) });
+  };
+  if (initialConfig) await put({ mcp_bearer: MCP_BEARER, clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: false, execute: false } }] }] });
   const close = async () => {
     connections.stop();
     for (const s of [server, service]) {
@@ -55,11 +59,11 @@ test("autosave: a valid edit persists and syncs policies once, an invalid one ch
   const rt = await start(true);
   const afterSetup = rt.syncs();
   const before = readFileSync(rt.file, "utf8");
-  const edit = { clients: [{ client_id: "laptop", display_name: "Laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_write" }] }] };
+  const edit = { clients: [{ client_id: "laptop", display_name: "Laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] };
   const ok = await rt.put(edit);
   assert.equal(ok.status, 200);
   assert.equal(rt.syncs(), afterSetup + 1);
-  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.mode, "read_write");
+  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.capabilities.write, true);
   const saved = readFileSync(rt.file, "utf8");
   assert.notEqual(saved, before);
   const secret = "too short";
@@ -69,7 +73,7 @@ test("autosave: a valid edit persists and syncs policies once, an invalid one ch
   assert.equal(body.ok, false);
   assert.ok(!JSON.stringify(body).includes(secret), "a submitted secret is not echoed");
   assert.equal(readFileSync(rt.file, "utf8"), saved, "the file is unchanged");
-  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.mode, "read_write", "the active snapshot is unchanged");
+  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.capabilities.write, true, "the active snapshot is unchanged");
   assert.equal(rt.syncs(), afterSetup + 1, "no sync after a refusal");
   assert.equal((await fetch(`${rt.a}/admin/api/config`, { method: "PUT", body: "{not json" })).status, 400);
   await rt.close();
@@ -110,14 +114,14 @@ test("admin proposal endpoints: diff, approve once, stale conflict, reject, unkn
   const first = rt.proposals.propose(edit("read_write")) as { proposal_id: string };
   const shown = (await body("/admin/api/proposal")).json.proposal as { proposal_id: string; diff: { path: string }[] };
   assert.equal(shown.proposal_id, first.proposal_id);
-  assert.deepEqual(shown.diff.map((d) => d.path), ["clients[laptop].projects[web].mode"]);
+  assert.deepEqual(shown.diff.map((d) => d.path), ["clients[laptop].projects[web].capabilities"]);
   const before = rt.syncs();
   assert.equal((await body(`/admin/api/proposal/${first.proposal_id}/approve`, "POST")).status, 200);
   assert.equal(rt.syncs(), before + 1, "exactly one sync for an approval");
-  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.mode, "read_write");
+  assert.equal(rt.config.snapshot().clients[0]?.projects[0]?.capabilities.write, true);
   const second = rt.proposals.propose(edit("read_only")) as { proposal_id: string };
   assert.equal((await rt.put(edit("read_write"))).status, 200);
-  rt.config.applyEdit({ clients: [{ client_id: "laptop", display_name: "changed", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_write" }] }] });
+  rt.config.applyEdit({ clients: [{ client_id: "laptop", display_name: "changed", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] });
   const stale = await body(`/admin/api/proposal/${second.proposal_id}/approve`, "POST");
   assert.equal(stale.status, 409);
   assert.equal(rt.syncs(), before + 1 + 1, "only the PUT synced; the stale approval did not");
@@ -143,7 +147,7 @@ test("the page is vanilla: no framework or remote script, no generic Save button
   const html = await (await fetch(`${rt.a}/admin`)).text();
   assert.ok(!/>\s*Save\s*</i.test(html), "no generic Save button");
   assert.ok(!/<script[^>]*\ssrc=|react|vue|svelte|angular|jquery/i.test(html));
-  assert.ok(html.includes("/admin/api/clients") && html.includes("/rotate-key") && html.includes('"/enable"') && html.includes('"/disable"'), "the Clients screen drives the lifecycle API");
+  assert.ok(html.includes("/admin/api/clients") && html.includes('clientRoute(c.client_id, "rotate-key")') && html.includes('on ? "enable" : "disable"'), "the Clients screen drives the lifecycle API");
   assert.ok(html.includes("/admin/api/proposal") && !html.includes("mcp_bearer_sha256"), "the proposal review is a card of the Projects screen and calls only the proposal API");
   assert.equal((await fetch(`${rt.a}/`, { redirect: "manual" })).status, 302);
   await rt.close();
@@ -158,6 +162,30 @@ test("static owner audit: admin holds no schema, store, session or health calcul
   assert.ok(!/node:fs|syncAllPolicies|ServerConfigStore\(/.test(dataPlane), "the listener only mounts the admin owner, it owns none of it");
 });
 
+test("Clients API: Enabled leaves out live Incompatible Clients and keeps their Access; compatible, offline, Pending and Disabled are unchanged", async () => {
+  const rt = await start(true);
+  const ids = ["a", "b", "c", "compatible", "offline"];
+  for (const id of ids) {
+    rt.config.registerPendingClient(id, newIdentity().publicKey, id);
+    assert.equal((await fetch(`${rt.a}/admin/api/clients/${id}/enable`, { method: "POST" })).status, 200);
+  }
+  rt.config.registerPendingClient("waiting", newIdentity().publicKey, "waiting");
+  const session = (client_id: string, compatible: boolean) => ({ client_id, compatible, online: true, client_build: compatible ? "srv-a" : "old", update_capable: false, connected_since: 1 });
+  type View = { clients: { client_id: string; status: string }[]; counts: Record<string, number> };
+  const view = async (sessions: ReturnType<typeof session>[]) => {
+    rt.connections.status = () => sessions as unknown as ReturnType<typeof rt.connections.status>;
+    return (await (await fetch(`${rt.a}/admin/api/clients`)).json()) as View;
+  };
+  const rollout = await view(["a", "b", "c"].map((id) => session(id, false)));
+  assert.deepEqual(rollout.counts, { total: 7, enabled: 2, pending: 1, disabled: 1, online: 0, incompatible: 3, offline: 4 });
+  assert.ok(rollout.clients.filter((c) => ids.includes(c.client_id)).every((c) => c.status === "enabled"), "Access stays on");
+  const allIncompatible = await view(ids.map((id) => session(id, false)));
+  assert.deepEqual([allIncompatible.counts.enabled, allIncompatible.counts.incompatible], [0, 5]);
+  const mixed = await view([session("a", false), session("compatible", true)]);
+  assert.deepEqual(mixed.counts, { total: 7, enabled: 4, pending: 1, disabled: 1, online: 1, incompatible: 1, offline: 5 });
+  await rt.close();
+});
+
 test("Clients API: one safe list with counts that add up; Enable and Disable persist through the config owner; Rotate Key refuses what is not an online Enabled Client; nothing leaks a key", async () => {
   const rt = await start(true);
   const identity = newIdentity();
@@ -165,7 +193,7 @@ test("Clients API: one safe list with counts that add up; Enable and Disable per
   const list = async () => (await (await fetch(`${rt.a}/admin/api/clients`)).json()) as { clients: { client_id: string; display_name?: string; status: string; online: boolean; fingerprint: string | null; last_seen: number | null }[]; counts: Record<string, number> };
   let view = await list();
   assert.deepEqual(view.counts, { total: 2, enabled: 0, pending: 1, disabled: 1, online: 0, incompatible: 0, offline: 2 });
-  assert.equal(view.counts.pending! + view.counts.enabled! + view.counts.disabled!, view.counts.total, "the statuses always add up");
+  assert.equal(view.counts.pending! + view.counts.enabled! + view.counts.disabled!, view.counts.total, "with no Incompatible Client the statuses add up");
   const box = view.clients.find((c) => c.client_id === "box")!;
   assert.deepEqual([box.display_name, box.status, box.online], ["Friendly box", "pending", false]);
   assert.match(box.fingerprint!, /^ed25519:[0-9a-f]{64}$/);
@@ -247,7 +275,13 @@ test("Client Auto Update API: PUT changes only that Client's policy through the 
   const put = (body: unknown, target = url) => fetch(target, { method: "PUT", headers: { "content-type": "application/json" }, body: typeof body === "string" ? body : JSON.stringify(body) });
   const listed = async () => ((await (await fetch(`${rt.a}/admin/api/clients`)).json()) as { clients: { client_id: string; auto_update: boolean }[] }).clients.find((c) => c.client_id === "box")?.auto_update;
   const others = () => JSON.stringify({ ...rt.config.snapshot().clients.find((c) => c.client_id === "box"), auto_update: null });
-  assert.equal(await listed(), false, "default OFF");
+  assert.equal(await listed(), true, "a new Client is ON");
+  const current = (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string; clients: { client_id: string; display_name?: string; enabled: boolean; projects: unknown[] }[] };
+  const clients = current.clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, ...(display_name ? { display_name } : {}), enabled, projects }));
+  const saved = await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: current.revision, runtime: { auto_update_concurrency: 4 }, clients }) });
+  assert.equal(saved.status, 200);
+  assert.equal(await listed(), true, "a settings save that omits auto_update keeps it ON");
+  assert.equal((await put({ auto_update: false })).status, 200);
   const kept = others();
   const before = rt.syncs();
   assert.equal((await put({ auto_update: true })).status, 200);
@@ -274,7 +308,7 @@ test("runtime knobs over the Admin API: the state serves the autosave debounce, 
   const rt = await start(true);
   const debounce = async () => ((await (await fetch(`${rt.a}/admin/api/state`)).json()) as { runtime: { admin_autosave_debounce_ms: number } }).runtime.admin_autosave_debounce_ms;
   assert.equal(await debounce(), RUNTIME_DEFAULTS.admin_autosave_debounce_ms, "the canonical default before any override");
-  const clients = [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_only" }] }];
+  const clients = [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: false, execute: false } }] }];
   const syncs = rt.syncs();
   assert.equal((await rt.put({ runtime: { ...RUNTIME_DEFAULTS, admin_autosave_debounce_ms: 900 }, clients })).status, 200);
   assert.equal(await debounce(), 900, "applied live, no restart");
@@ -287,13 +321,18 @@ test("runtime knobs over the Admin API: the state serves the autosave debounce, 
   const view = (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { runtime: { admin_autosave_debounce_ms: number } };
   assert.equal(view.runtime.admin_autosave_debounce_ms, 900);
   assert.equal(readFileSync(rt.file, "utf8").includes('"admin_autosave_debounce_ms": 900'), true, "persisted in the one config file");
+  const cadence = async () => ((await (await fetch(`${rt.a}/admin/api/state`)).json()) as { runtime: { admin_refresh_interval_ms: number } }).runtime.admin_refresh_interval_ms;
+  assert.equal(await cadence(), RUNTIME_DEFAULTS.admin_refresh_interval_ms, "the refresh cadence defaults to the canonical 5 seconds");
+  assert.equal((await rt.put({ runtime: { ...RUNTIME_DEFAULTS, admin_autosave_debounce_ms: 900, admin_refresh_interval_ms: 15_000 }, clients })).status, 200);
+  assert.equal(await cadence(), 15_000, "a change reaches the state the shell polls, with no restart");
+  assert.equal((await rt.put({ runtime: { ...RUNTIME_DEFAULTS, admin_refresh_interval_ms: 500 }, clients })).status, 422, "below the minimum is refused");
   await rt.close();
 });
 
 test("admin proposal item endpoints: review one rule at a time, approve-all as a convenience, MCP has no approval path", async () => {
   const rt = await start(true);
   const body = (path: string, method = "GET") => fetch(`${rt.a}${path}`, { method }).then(async (r) => ({ status: r.status, json: JSON.parse((await r.text()) || "{}") as Record<string, unknown> }));
-  const edit = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, mode: "read_only", deny_globs: ["a/**", "b/**", "c/**"] }] }] };
+  const edit = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: false, execute: false }, deny_globs: ["a/**", "b/**", "c/**"] }] }] };
   const made = rt.proposals.propose(edit) as { proposal_id: string };
   const shown = (await body("/admin/api/proposal")).json.proposal as { items: { item_id: string; path: string; status: string }[] };
   assert.equal(shown.items.length, 3);
@@ -338,5 +377,45 @@ test("retire: removes exactly one Client by id, forgets its runtime facts, audit
   assert.deepEqual(forgotten, ["box"], "only the retired Client's session is touched");
   assert.ok(!readFileSync(rt.file, "utf8").includes(identity.publicKey), "no tombstone");
   assert.equal((await post("box")).status, 422, "already retired");
+  await rt.close();
+});
+
+// Issue #287: a whole-snapshot autosave read before a dedicated change must not overwrite it.
+test("config revision: a stale whole-snapshot edit after a dedicated rename or Auto Update change is refused with 409, nothing changes and nothing syncs", async () => {
+  const rt = await start(true);
+  const read = async () => (await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string; clients: { client_id: string; display_name?: string; enabled: boolean; auto_update?: boolean; projects: { capabilities: { write: boolean } }[] }[] };
+  const staleProjects = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] };
+  for (const [what, dedicated, kept] of [
+    ["rename", () => fetch(`${rt.a}/admin/api/clients/laptop/display-name`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ display_name: "Newer name" }) }), (v: Awaited<ReturnType<typeof read>>) => v.clients[0]?.display_name === "Newer name"],
+    ["auto-update", () => fetch(`${rt.a}/admin/api/clients/laptop/auto-update`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ auto_update: false }) }), (v: Awaited<ReturnType<typeof read>>) => v.clients[0]?.auto_update === false],
+  ] as const) {
+    const snapshotA = await read();
+    assert.equal((await dedicated()).status, 200, `${what} through its own endpoint`);
+    const file = readFileSync(rt.file, "utf8");
+    const syncs = rt.syncs();
+    const stale = await rt.put({ ...staleProjects, revision: snapshotA.revision });
+    assert.equal(stale.status, 409, `${what}: the stale snapshot is refused`);
+    assert.deepEqual(await stale.json(), { ok: false, stale: true, problems: ["the configuration changed since it was read: reload it and edit again"] });
+    const after = await read();
+    assert.ok(kept(after), `${what}: the newer fact is preserved`);
+    assert.equal(after.clients[0]?.projects[0]?.capabilities.write, false, `${what}: the stale project edit is not applied`);
+    assert.equal(readFileSync(rt.file, "utf8"), file, `${what}: nothing was persisted`);
+    assert.equal(rt.syncs(), syncs, `${what}: no policy sync`);
+  }
+  for (const missing of [{}, { revision: "" }, { revision: 7 }]) assert.equal((await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...staleProjects, ...missing }) })).status, 409, JSON.stringify(missing));
+  await rt.close();
+});
+
+test("config revision: a fresh edit succeeds, returns the new revision, and the old revision is stale afterwards", async () => {
+  const rt = await start(true);
+  const before = ((await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string }).revision;
+  assert.equal(typeof before, "string");
+  const edit = { clients: [{ client_id: "laptop", enabled: false, projects: [{ project_id: "web", physical_root: PRIVATE_ROOT, capabilities: { read: true, write: true, execute: false } }] }] };
+  const ok = await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: before, ...edit }) });
+  assert.equal(ok.status, 200);
+  const next = ((await ok.json()) as { config: { revision: string } }).config.revision;
+  assert.notEqual(next, before, "a successful write renews the revision");
+  assert.equal(((await (await fetch(`${rt.a}/admin/api/config`)).json()) as { revision: string }).revision, next);
+  assert.equal((await fetch(`${rt.a}/admin/api/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: before, ...edit }) })).status, 409, "the old revision cannot write again");
   await rt.close();
 });

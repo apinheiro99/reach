@@ -24,11 +24,11 @@ REACH Clients
 explicitly configured project roots
 ```
 
-The Server is the operational configuration authority. Each Client executes requests on its host and enforces the security invariants; it also keeps local root anchors, the physical roots it will ever expose, and rejects any configuration or request that escapes them. Details: [docs/architecture.md](docs/architecture.md).
+The Server is the operational configuration authority. Each Client executes requests on its host and enforces the security invariants; it accepts any existing absolute project root the Server sets and rejects any request that escapes it. What it can reach on the host is bounded by the OS account it runs as. Details: [docs/architecture.md](docs/architecture.md).
 
 ## What REACH is not
 
-Not SSH, not an arbitrary shell runner, not a secrets manager, not generic remote administration, not a container orchestrator and not a database-backed control plane.
+Not SSH, not an implicit or unscoped shell (bounded command execution is approved only as an explicit per-project capability, [ADR-0006](docs/decisions/ADR-0006-read-write-execute-client-local-execution.md), not implemented yet), not a secrets manager, not generic remote administration, not a container orchestrator and not a database-backed control plane.
 
 ## Requirements
 

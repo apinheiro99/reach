@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { FsError } from "../src/filesystem/index.ts";
+import { RUNTIME_KNOBS } from "../src/runtime-settings.ts";
+import { WIRE_MAX_COMMAND, WIRE_MAX_TEXT } from "../src/wire/ids.ts";
 import {
   BuildCompatibility,
   ClientHello,
@@ -15,9 +17,11 @@ import {
   FS_ERROR_CODES,
   MUTATION_INDETERMINATE_ERROR,
   HandshakeReply,
-  incompatibleBuildError,
+  incompatibleError,
+  PROTOCOL_VERSION,
+  capabilityDenial,
   isMutation,
-  MUTATING_OPERATIONS,
+  requiredCapability,
   Operation,
   OperationResult,
   parseWire,
@@ -56,14 +60,22 @@ test("handshake: a valid hello parses; empty identity or build, malformed key or
   for (const bad of [{ kind: "challenge" }, { kind: "challenge", nonce: "short" }, { kind: "challenge", nonce: "N".repeat(43), extra: 1 }]) assert.equal(ServerChallenge.safeParse(bad).success, false);
 });
 
-test("there is no protocol field or version negotiation anywhere in the contract", () => {
+test("one protocol version axis: an optional positive integer on the hello, exact value only, and no ranges or negotiation anywhere in the contract", () => {
+  assert.equal(PROTOCOL_VERSION, 1);
+  assert.ok(ClientHello.safeParse({ ...hello, protocol_version: PROTOCOL_VERSION }).success);
+  assert.ok(ClientHello.safeParse(hello).success, "a pre-protocol hello still parses, so the Server can keep it management-only for Update Client");
+  for (const bad of ["1", "1.0.0", 0, -1, 1.5, null, { min: 1 }]) assert.equal(ClientHello.safeParse({ ...hello, protocol_version: bad }).success, false, JSON.stringify(bad));
   assert.equal(ClientHello.safeParse({ ...hello, protocol: 1 }).success, false);
-  assert.equal(ClientHello.safeParse({ ...hello, protocol_version: "1.0.0" }).success, false);
-  assert.equal(RequestEnvelope.safeParse(request({ op: "git_status" }, { protocol: 1 })).success, false);
+  // One-way migration boundary: a pre-protocol Server's hello schema is this strict schema without protocol_version, so it rejects a protocol-aware hello.
+  const PreProtocolClientHello = ClientHello.omit({ protocol_version: true });
+  assert.ok(PreProtocolClientHello.safeParse(hello).success, "the legacy schema still accepts a pre-protocol hello");
+  assert.equal(PreProtocolClientHello.safeParse({ ...hello, protocol_version: PROTOCOL_VERSION }).success, false, "a pre-protocol Server refuses a protocol-aware Client before admission");
+  assert.equal(HandshakeReply.safeParse({ kind: "welcome", server_build: "b", compatible: true, protocol_version: 1 }).success, false, "the welcome stays the frame pre-protocol Clients parse");
+  assert.equal(RequestEnvelope.safeParse(request({ op: "git_read", git: { action: "status" } }, { protocol: 1 })).success, false);
   const dir = path.join(import.meta.dirname, "../src/wire");
   for (const file of readdirSync(dir)) {
     const text = readFileSync(path.join(dir, file), "utf8");
-    assert.ok(!/protocol_version|protocolVersion|semver|negotiat.*\(/i.test(text.replace(/\/\/.*$/gm, "")), `${file} must not define version negotiation`);
+    assert.ok(!/semver|min_protocol|max_protocol|protocol_range|negotiat.*\(/i.test(text.replace(/\/\/.*$/gm, "")), `${file} must not define version ranges or negotiation`);
   }
 });
 
@@ -80,13 +92,13 @@ test("a submitted value is never echoed: validation errors name paths and codes 
   assert.ok(!JSON.stringify(stripped).includes("cred-marker"));
 });
 
-test("handshake replies: welcome or a compact rejection carrying the build identifiers", () => {
+test("handshake replies: welcome or a compact rejection carrying the protocol versions and build identifiers", () => {
   assert.ok(HandshakeReply.safeParse({ kind: "welcome", server_build: "build-2026.11.0001", compatible: true }).success);
   assert.equal(HandshakeReply.safeParse({ kind: "welcome", server_build: "b", compatible: false }).success, false, "a welcome is always compatible");
-  const reject = { kind: "reject", server_build: "build-2026.11.0009", error: incompatibleBuildError("build-2026.11.0001", "build-2026.11.0009") };
+  const reject = { kind: "reject", server_build: "build-2026.11.0009", error: incompatibleError(null, PROTOCOL_VERSION, "build-2026.11.0001", "build-2026.11.0009") };
   assert.ok(HandshakeReply.safeParse(reject).success);
   assert.equal(reject.error.code, "INCOMPATIBLE_BUILD");
-  assert.deepEqual(reject.error.details, { client_build: "build-2026.11.0001", server_build: "build-2026.11.0009" });
+  assert.deepEqual(reject.error.details, { client_protocol: "missing", server_protocol: PROTOCOL_VERSION, client_build: "build-2026.11.0001", server_build: "build-2026.11.0009" });
   assert.ok(BuildCompatibility.safeParse({ compatible: false, error: reject.error }).success);
   assert.equal(BuildCompatibility.safeParse({ compatible: false }).success, false);
   assert.equal(BuildCompatibility.safeParse({ compatible: true, range: ">=1" }).success, false, "no ranges or negotiation data");
@@ -108,7 +120,7 @@ test("request envelope: needs request_id, project_id and a known typed operation
   assert.equal(RequestEnvelope.safeParse(request({ op: "fs_list" })).success, true);
 });
 
-const policyFrame = { kind: "policy_sync", policies: [{ project_id: "p1", physical_root: "/srv/p1", mode: "read_only" }] };
+const policyFrame = { kind: "policy_sync", policies: [{ project_id: "p1", physical_root: "/srv/p1", capabilities: { read: true, write: false, execute: false } }] };
 const responseFrame = { kind: "response", request_id: "req-1", ok: true, result: { op: "fs_write", path: "a.txt", bytes: 3 } };
 
 test("direction: the Client sends hello and responses, the Server sends challenge, welcome, reject, policy and requests", () => {
@@ -130,8 +142,8 @@ test("policy_sync: strict full snapshot, bounded, with absolute roots", () => {
   assert.equal(PolicySync.safeParse(policyFrame).success, true);
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [] }).success, true, "an empty snapshot removes every project");
   assert.equal(PolicySync.safeParse({ ...policyFrame, extra: 1 }).success, false);
-  assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [{ project_id: "p", physical_root: "rel", mode: "read_only" }] }).success, false);
-  const many = Array.from({ length: POLICY_SYNC_MAX_PROJECTS + 1 }, (_, i) => ({ project_id: `p${i}`, physical_root: "/r", mode: "read_only" }));
+  assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: [{ project_id: "p", physical_root: "rel", capabilities: { read: true, write: false, execute: false } }] }).success, false);
+  const many = Array.from({ length: POLICY_SYNC_MAX_PROJECTS + 1 }, (_, i) => ({ project_id: `p${i}`, physical_root: "/r", capabilities: { read: true, write: false, execute: false } }));
   assert.equal(PolicySync.safeParse({ kind: "policy_sync", policies: many }).success, false);
 });
 
@@ -178,20 +190,48 @@ test("every filesystem operation validates its arguments; mutations are distinct
     { op: "fs_read", path: "x".repeat(5000) },
   ];
   for (const op of bad) assert.equal(Operation.safeParse(op).success, false, JSON.stringify(op).slice(0, 60));
-  assert.deepEqual([...MUTATING_OPERATIONS], ["fs_write", "fs_edit", "fs_remove"]);
+  const ops = Operation.options.map((o) => o.shape.op.value);
+  assert.deepEqual(ops.filter((op) => requiredCapability(op) === "write"), ["fs_write", "fs_edit", "fs_remove"]);
+  assert.deepEqual(ops.filter((op) => requiredCapability(op) === "execute"), ["exec_run"]);
+  assert.equal(isMutation("exec_run"), false, "a command never enters the filesystem mutation queue");
+  assert.equal(capabilityDenial({ read: false, write: true, execute: true }, "git_read")?.code, "DENIED", "capabilities never imply each other");
+  assert.equal(capabilityDenial({ read: false, write: true, execute: false }, "fs_write"), null);
   assert.equal(isMutation("fs_write"), true);
   assert.equal(isMutation("fs_read"), false);
-  assert.equal(isMutation("git_diff"), false);
+  assert.equal(isMutation("git_read"), false);
 });
 
-test("git operations are read-only and typed", () => {
-  for (const op of [{ op: "git_status" }, { op: "git_diff", base: "HEAD~1", head: "HEAD", staged: false, paths: ["a"], stat: true }, { op: "git_log", rev: "main", count: 3 }, { op: "git_show", rev: "HEAD", stat: true }]) {
-    assert.ok(Operation.safeParse(op).success, op.op);
+test("git_read is the one Git operation: read-only, typed, needing Read and never Execute", () => {
+  for (const git of [{ action: "status" }, { action: "diff", base: "HEAD~1", head: "HEAD", staged: false, paths: ["a"], stat: true }, { action: "log", rev: "main", count: 3 }, { action: "show", rev: "HEAD", stat: true }]) {
+    assert.ok(Operation.safeParse({ op: "git_read", git }).success, git.action);
   }
-  assert.equal(Operation.safeParse({ op: "git_show" }).success, false, "show needs a rev");
-  assert.equal(Operation.safeParse({ op: "git_log", count: 0 }).success, false);
-  const names = Operation.options.map((o) => o.shape.op.value).filter((n) => n.startsWith("git_"));
-  assert.deepEqual(names, ["git_status", "git_diff", "git_log", "git_show"]);
+  assert.equal(Operation.safeParse({ op: "git_read", git: { action: "show" } }).success, false, "show needs a rev");
+  assert.equal(Operation.safeParse({ op: "git_read", git: { action: "log", count: 0 } }).success, false);
+  assert.deepEqual(Operation.options.map((o) => o.shape.op.value).filter((n) => n.startsWith("git")), ["git_read"]);
+  assert.equal(requiredCapability("git_read"), "read");
+  assert.equal(capabilityDenial({ read: true, write: false, execute: false }, "git_read"), null, "Read alone allows git_read");
+  assert.equal(capabilityDenial({ read: true, write: false, execute: false }, "exec_run")?.code, "DENIED", "the same project still refuses exec_run");
+});
+
+test("git_read takes one optional project-relative repo selector", () => {
+  assert.ok(Operation.safeParse({ op: "git_read", repo: "reach-mcp", git: { action: "status" } }).success);
+  assert.ok(Operation.safeParse({ op: "git_read", repo: "nested/repo", git: { action: "log" } }).success);
+  for (const repo of ["/abs", "C:/x", "..", "a/../b", "\\server"]) {
+    assert.equal(Operation.safeParse({ op: "git_read", repo, git: { action: "status" } }).success, false, repo);
+  }
+  assert.equal(Operation.safeParse({ op: "git_read", git: { action: "status", repo: "a" } }).success, false, "the selector is not part of the action");
+});
+
+test("git_read cannot express a mutation, a raw command or extra arguments", () => {
+  for (const action of ["commit", "add", "reset", "checkout", "switch", "merge", "rebase", "push", "fetch", "pull", "config", "clean", "stash", "tag", "branch", "apply", "rm", "mv"]) {
+    assert.equal(Operation.safeParse({ op: "git_read", git: { action } }).success, false, action);
+  }
+  for (const extra of [{ args: ["--exec=x"] }, { command: "git status" }, { flags: ["-c"] }, { cwd: "." }]) {
+    assert.equal(Operation.safeParse({ op: "git_read", git: { action: "status", ...extra } }).success, false, JSON.stringify(extra));
+    assert.equal(Operation.safeParse({ op: "git_read", git: { action: "status" }, ...extra }).success, false, JSON.stringify(extra));
+  }
+  assert.equal(Operation.safeParse({ op: "git_read", git: "status" }).success, false, "no string form");
+  for (const op of ["git_status", "git_diff", "git_log", "git_show"]) assert.equal(Operation.safeParse({ op }).success, false, `${op} is gone`);
 });
 
 test("results: image bytes travel as base64 with metadata, never as a Buffer", () => {
@@ -216,9 +256,10 @@ test("results: pdf pagination, read, search, list, find and git shapes validate 
   assert.equal(OperationResult.safeParse({ op: "fs_list", path: ".", entries: [{ path: "a", type: "symlink" }], truncated: false }).success, false);
   assert.ok(OperationResult.safeParse({ op: "fs_find", path: ".", pattern: "a", matches: [], truncated: false, scanned: 4 }).success);
   assert.ok(OperationResult.safeParse({ op: "fs_search", path: ".", mode: "text", summary: [{ pattern: "a", matches: 2 }], matches: [{ pattern: "a", path: "a", line: 1, text: "a" }], truncated: false, files_scanned: 1, files_skipped: { too_large: 0, binary: 0, secret_content: 0 }, stopped_by: null }).success);
-  assert.ok(OperationResult.safeParse({ op: "git_status", branch: "main", clean: false, entries: [{ status: " M", path: "a" }], hidden_by_policy: 1 }).success);
-  assert.ok(OperationResult.safeParse({ op: "git_log", commits: [{ hash: "a".repeat(40), author: "T", date: "2026-01-01T00:00:00Z", subject: "s" }], truncated: false }).success);
-  assert.ok(OperationResult.safeParse({ op: "git_diff", output: "diff", truncated: false }).success);
+  assert.ok(OperationResult.safeParse({ op: "git_read", git: { action: "status", branch: "main", clean: false, entries: [{ status: " M", path: "a" }], hidden_by_policy: 1 } }).success);
+  assert.ok(OperationResult.safeParse({ op: "git_read", git: { action: "log", commits: [{ hash: "a".repeat(40), author: "T", date: "2026-01-01T00:00:00Z", subject: "s" }], truncated: false } }).success);
+  assert.ok(OperationResult.safeParse({ op: "git_read", git: { action: "diff", output: "diff", truncated: false } }).success);
+  assert.equal(OperationResult.safeParse({ op: "git_read", git: { action: "diff", commits: [], truncated: false } }).success, false, "each action keeps its own shape");
   assert.ok(OperationResult.safeParse({ op: "fs_remove", path: "a", moved_to: ".lixeira/2026-11-15/a" }).success);
   assert.ok(OperationResult.safeParse({ op: "fs_edit", path: "a", bytes: 3, replacements: 1 }).success);
   assert.equal(OperationResult.safeParse({ op: "anything" }).success, false);
@@ -299,6 +340,7 @@ test("update frames: the command carries only the Server-minted id, a state is o
   for (const state of ["staging", "restarting"]) assert.equal(ClientUpdateState.safeParse({ kind: "update_state", update_id: "u", state }).success, true);
   for (const reason of PreHandoffFailure.options) assert.equal(ClientUpdateState.safeParse({ kind: "update_state", update_id: "u", state: "failed", reason }).success, true);
   assert.deepEqual(PreHandoffFailure.options, UPDATE_FAILURES.filter((r) => r !== "apply"), "`apply` is the wrapper's reason and the Client never reports it as a state");
+  assert.ok(PreHandoffFailure.options.includes("busy"), "busy is a Client refusal before any handoff (Issue #286)");
   for (const bad of [{ kind: "update_state", state: "staging" }, { kind: "update_state", update_id: "u", state: "failed" }, { kind: "update_state", update_id: "u", state: "failed", reason: "apply" }, { kind: "update_state", update_id: "u", state: "failed", reason: "C:\\some\\path" }, { kind: "update_state", update_id: "u", state: "restarting", reason: "manifest" }, { kind: "update_state", update_id: "u", state: "applied" }, { kind: "update_state", update_id: "u", state: "done" }]) assert.equal(ClientUpdateState.safeParse(bad).success, false);
   assert.equal(SessionMessage.safeParse({ kind: "update_state", update_id: "u", state: "staging" }).success, true);
   assert.equal(SessionMessage.safeParse({ kind: "update_state", state: "staging" }).success, false);
@@ -314,7 +356,7 @@ test("update apply request and receipt: one closed logical schema for Linux and 
   assert.equal(UpdateApplyRequest.safeParse({ ...base, state: "applied" }).success, false, "the request is intent only: it has no outcome");
   assert.equal(UpdateApplyResult.safeParse({ ...base, state: "applied" }).success, true);
   assert.equal(UpdateApplyResult.safeParse({ ...base, state: "failed", reason: "apply" }).success, true);
-  for (const bad of [{ ...base, state: "failed" }, { ...base, state: "failed", reason: "staging" }, { ...base, state: "applied", reason: "apply" }, { ...base, state: "restarting" }, { ...base, state: "applied", at: "2026-11-24T00:00:00Z" }, { ...base, state: "applied", path: "/opt/x" }, { ...base, artifact_sha256: "A".repeat(64), state: "applied" }, { ...base, schema_version: 2, state: "applied" }]) assert.equal(UpdateApplyResult.safeParse(bad).success, false, JSON.stringify(bad));
+  for (const bad of [{ ...base, state: "failed" }, { ...base, state: "failed", reason: "staging" }, { ...base, state: "failed", reason: "busy" }, { ...base, state: "applied", reason: "apply" }, { ...base, state: "restarting" }, { ...base, state: "applied", at: "2026-11-24T00:00:00Z" }, { ...base, state: "applied", path: "/opt/x" }, { ...base, artifact_sha256: "A".repeat(64), state: "applied" }, { ...base, schema_version: 2, state: "applied" }]) assert.equal(UpdateApplyResult.safeParse(bad).success, false, JSON.stringify(bad));
   assert.equal(ClientUpdateReceipt.safeParse({ kind: "update_receipt", receipt: { ...base, state: "applied" } }).success, true);
   assert.equal(SessionMessage.safeParse({ kind: "update_receipt", receipt: { ...base, state: "applied" } }).success, true);
   assert.deepEqual([UPDATE_APPLY_REQUEST_FILE, UPDATE_APPLY_RESULT_FILE], ["update/apply-request.json", "update/apply-result.json"]);
@@ -365,4 +407,37 @@ test("policy outcome frames: applied or refused with a closed reason and optiona
   for (const good of [{ kind: "policy_result", state: "applied" }, { ...refused, project_id: "web" }, ...POLICY_REFUSAL_REASONS.map((reason) => ({ ...refused, reason }))]) assert.equal(SessionMessage.safeParse(good).success, true, JSON.stringify(good));
   for (const bad of [{ kind: "policy_result", state: "refused" }, { ...refused, reason: "DENIED" }, { ...refused, reason: "/srv/web is outside" }, { ...refused, message: "x" }, { ...refused, root: "/srv" }, { kind: "policy_result", state: "applied", reason: "INTERNAL" }]) assert.equal(ClientPolicyResult.safeParse(bad).success, false, JSON.stringify(bad));
   assert.equal(ServerMessage.safeParse(refused).success, false, "the Server never sends an outcome");
+});
+
+test("exec_run: one bounded command, a relative cwd and a bounded timeout; the result is typed and strict", () => {
+  const max = RUNTIME_KNOBS.exec_default_timeout_ms.max;
+  const ok = (value: object) => Operation.safeParse({ op: "exec_run", command: "ls", ...value }).success;
+  assert.ok(ok({}) && ok({ cwd: "sub/dir", timeout_ms: max }) && ok({ cwd: "a..b" }));
+  for (const bad of [{ command: "" }, { command: "x".repeat(WIRE_MAX_COMMAND + 1) }, { cwd: "/etc" }, { cwd: "C:\\x" }, { cwd: "\\\\host\\x" }, { cwd: "a/../.." }, { timeout_ms: 0 }, { timeout_ms: max + 1 }, { env: {} }, { stdin: "x" }, { user: "root" }]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
+  const result = { op: "exec_run", exit_code: null, signal: "SIGKILL", timed_out: true, stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: true };
+  assert.ok(OperationResult.safeParse(result).success && OperationResult.safeParse({ ...result, exit_code: 1, signal: null }).success);
+  for (const bad of [{ ...result, stdout: "x".repeat(WIRE_MAX_TEXT + 1) }, { ...result, command: "ls" }, { ...result, timed_out: undefined }]) assert.equal(OperationResult.safeParse(bad).success, false);
+});
+
+import { capabilitiesOfMode as modeCaps, capabilityDenial as denialOf, EffectiveProjectPolicy as Policy, ProjectPolicyInput as PolicyInput, requiredCapability as needs, RequestEnvelope as Envelope } from "../src/wire/index.ts";
+
+test("privileged_execute is its own grant: false by default and in every legacy mapping, never implied by execute", () => {
+  assert.equal(needs("exec_run_privileged"), "privileged_execute");
+  assert.equal(needs("exec_run"), "execute");
+  const older = Policy.parse({ project_id: "p", physical_root: "/srv/p", capabilities: { read: true, write: true, execute: true } });
+  assert.equal(older.capabilities.privileged_execute, false, "a record written before the grant existed denies it");
+  assert.equal(modeCaps("read_write").privileged_execute, false);
+  assert.equal(PolicyInput.parse({ project_id: "p", physical_root: "/srv/p", mode: "read_write" }).capabilities.privileged_execute, false);
+  assert.equal(denialOf({ read: true, write: true, execute: true }, "exec_run_privileged")?.code, "DENIED");
+  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_run_privileged"), null);
+  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_run")?.code, "DENIED", "and it does not imply execute");
+  const edited = PolicyInput.parse({ project_id: "p", physical_root: "/srv/p", capabilities: { read: true, write: false, execute: false, privileged_execute: true } });
+  assert.equal(edited.capabilities.privileged_execute, true, "an edit keeps it independently");
+});
+
+test("a request envelope carries only the Server-minted authorization shape; the operation itself has no proof field", () => {
+  const op = { op: "exec_run_privileged", command: "id" };
+  assert.equal(Envelope.safeParse({ kind: "request", request_id: "r", project_id: "p", operation: { ...op, signature: "A".repeat(86) } }).success, false);
+  assert.equal(Envelope.safeParse({ kind: "request", request_id: "r", project_id: "p", operation: op, privileged_authorization: { expires_at_ms: 1, signature: "A".repeat(86) } }).success, true);
+  assert.equal(Envelope.safeParse({ kind: "request", request_id: "r", project_id: "p", operation: op, privileged_authorization: { expires_at_ms: 1, signature: "A".repeat(86), command: "x" } }).success, false);
 });

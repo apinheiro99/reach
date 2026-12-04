@@ -2,6 +2,7 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
 import fs, { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -179,7 +180,8 @@ const CLOCK = new Date(2026, 9, 1, 12, 0, 0).getTime();
 function failTrashRename<T>(errno: string, body: () => T): T {
   const original = fs.renameSync;
   const stub = mock.method(fs, "renameSync", (from: string, to: string) => {
-    if (to.split(path.sep).includes(TRASH_DIR)) throw Object.assign(new Error(`${errno}: simulated`), { code: errno });
+    // The trash move is the only rename whose source is not a write's temp file (paths may be pinned /proc/self/fd forms).
+    if (!path.basename(from).endsWith(".tmp")) throw Object.assign(new Error(`${errno}: simulated`), { code: errno });
     return original(from, to);
   });
   syncBuiltinESMExports();
@@ -299,7 +301,7 @@ test("trash belongs to the physical writable root: two roots each trash only int
   assert.deepEqual(readdirSync(b.area).sort(), [TRASH_DIR]);
 });
 
-test("purge: counts calendar days from the folder name, keeps malformed and non-directory entries", () => {
+test("purge: counts calendar days from the folder name, keeps malformed and non-directory entries", async () => {
   let clock = new Date(2026, 9, 1, 23, 30, 0).getTime();
   const { area, writer } = setup({ trashRetentionDays: 15 }, () => clock);
   writer.write("a.txt", "a");
@@ -317,10 +319,75 @@ test("purge: counts calendar days from the folder name, keeps malformed and non-
   assert.deepEqual(writer.purgeTrash(), ["2026-10-01"], "16 days old goes, newer stays");
   assert.ok(existsSync(path.join(trash, "2026-10-11")));
   for (const name of ["keep-me-not-a-date", "stray-file.txt", "2020-13-40", "2020-02-31", "2020-1-1", "2020-01-01-old"]) assert.ok(existsSync(path.join(trash, name)), name);
+  await new Promise((r) => setTimeout(r, 50)); // let the background run of the earlier days finish
   clock = new Date(2026, 10, 30, 12, 0, 0).getTime();
   writer.write("c.txt", "c");
-  assert.equal(existsSync(path.join(trash, "2026-10-11")), false, "any write purges expired trash");
+  await eventually(() => !existsSync(path.join(trash, "2026-10-11")), "a write triggers the background purge of expired trash");
   assert.ok(existsSync(path.join(area, "c.txt")), "live files are never purged");
+});
+
+test("purge: a later-day trigger during an in-flight cleanup is coalesced into exactly one follow-up", async () => {
+  let clock = new Date(2026, 9, 1, 12).getTime();
+  const { area, writer } = setup({ trashRetentionDays: 2 }, () => clock);
+  const trash = path.join(area, TRASH_DIR);
+  mkdirSync(trash);
+  mkdirSync(path.join(trash, "2026-09-01"));
+  mkdirSync(path.join(trash, "2026-10-01"));
+  const real = fsPromises.readdir;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let runs = 0;
+  const stub = mock.method(fsPromises, "readdir", async (...args: Parameters<typeof fsPromises.readdir>) => {
+    runs++;
+    if (runs === 1) await gate;
+    return real(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    writer.write("a.txt", "a");
+    assert.equal(runs, 1, "the first cleanup started and is blocked");
+    clock = new Date(2026, 9, 10, 12).getTime();
+    writer.write("b.txt", "b");
+    writer.write("c.txt", "c");
+    writer.remove("c.txt");
+    assert.ok(existsSync(path.join(area, "b.txt")), "the foreground write completed while cleanup is blocked");
+    assert.equal(runs, 1, "no overlapping run");
+    release();
+    await eventually(() => !existsSync(path.join(trash, "2026-10-01")), "the follow-up purges the day that expired later");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(runs, 2, "several triggers during the run collapse into exactly one follow-up");
+    assert.ok(!existsSync(path.join(trash, "2026-09-01")), "the first run purged its own expired day");
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("purge: a failed cleanup does not suppress a later retry on the same day", async () => {
+  const clock = new Date(2026, 9, 10, 12).getTime();
+  const { area, writer } = setup({ trashRetentionDays: 2 }, () => clock);
+  const trash = path.join(area, TRASH_DIR);
+  mkdirSync(trash);
+  mkdirSync(path.join(trash, "2026-09-01"));
+  const realRm = fsPromises.rm;
+  let fail = true;
+  const stub = mock.method(fsPromises, "rm", async (...args: Parameters<typeof fsPromises.rm>) => {
+    if (fail) throw new Error("boom");
+    return realRm(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    writer.write("a.txt", "a");
+    assert.ok(existsSync(path.join(area, "a.txt")), "a maintenance failure never fails the mutation");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(existsSync(path.join(trash, "2026-09-01")), "the failed run removed nothing");
+    fail = false;
+    writer.write("b.txt", "b");
+    await eventually(() => !existsSync(path.join(trash, "2026-09-01")), "a later trigger retries after the failure");
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("purge: a symlink named like an old date is not followed or removed; retention is configurable", () => {
@@ -333,6 +400,88 @@ test("purge: a symlink named like an old date is not followed or removed; retent
   mkdirSync(path.join(trash, "2029-12-31"));
   assert.deepEqual(writer.purgeTrash(), ["2029-12-29"]);
   assert.equal(read(outside, "notes.txt"), "outside data\n");
+});
+
+/** Polls until `cond` holds (background cleanup is async and never awaited by the mutation). */
+async function eventually(cond: () => boolean, message: string): Promise<void> {
+  for (let i = 0; i < 400 && !cond(); i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(cond(), message);
+}
+
+/** Holds every background rm until released; counts the runs. */
+function blockedRm(): { started: () => number; release: () => void; restore: () => void } {
+  const original = fsPromises.rm;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const stub = mock.method(fsPromises, "rm", async (...args: Parameters<typeof fsPromises.rm>) => {
+    await gate;
+    return original(...args);
+  });
+  syncBuiltinESMExports();
+  return {
+    started: () => stub.mock.callCount(),
+    release,
+    restore: () => {
+      stub.mock.restore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+/** A writer whose trash holds `days` expired day folders (2026-01-01, 2026-01-02, ...) at a controllable clock. */
+function expiredTrash(days: number): { area: string; trash: string; writer: FilesystemWriter; setClock: (d: Date) => void } {
+  let clock = new Date(2026, 5, 1, 12).getTime();
+  const { area, writer } = setup({ trashRetentionDays: 2 }, () => clock);
+  const trash = path.join(area, TRASH_DIR);
+  for (let d = 1; d <= days; d++) mkdirSync(path.join(trash, `2026-01-0${d}`, "x"), { recursive: true });
+  return { area, trash, writer, setClock: (d) => (clock = d.getTime()) };
+}
+
+test("cleanup: write, edit and remove return before a blocked background purge finishes; triggers coalesce", async () => {
+  const { area, trash, writer } = expiredTrash(2);
+  const rm = blockedRm();
+  try {
+    writer.write("a.txt", "one");
+    await eventually(() => rm.started() === 1, "the first mutation starts one background run");
+    assert.equal(read(area, "a.txt"), "one", "write finished while the purge is still blocked");
+    writer.edit("a.txt", "one", "two");
+    assert.equal(read(area, "a.txt"), "two", "edit finished while the purge is still blocked");
+    const moved = writer.remove("a.txt");
+    assert.ok(existsSync(path.join(area, moved.movedTo)), "remove moved the entry while the purge is still blocked");
+    for (let i = 0; i < 20; i++) writer.write(`n${i}.txt`, "x");
+    assert.equal(rm.started(), 1, "no overlapping or queued run while one is in flight");
+    rm.release();
+    await eventually(() => !existsSync(path.join(trash, "2026-01-01")), "the run completes after release");
+  } finally {
+    rm.restore();
+  }
+  assert.ok(existsSync(path.join(trash, "2026-01-02")), "one run removes at most one expired day");
+});
+
+test("cleanup: one attempt per local day, the backlog resumes on a later day, and failures never fail a mutation", async () => {
+  const { area, trash, writer, setClock } = expiredTrash(3);
+  writer.write("a.txt", "a");
+  await eventually(() => !existsSync(path.join(trash, "2026-01-01")), "first day: oldest expired folder removed");
+  writer.write("b.txt", "b");
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(existsSync(path.join(trash, "2026-01-02")), "same day: no second run");
+  setClock(new Date(2026, 5, 2, 9));
+  writer.write("c.txt", "c");
+  await eventually(() => !existsSync(path.join(trash, "2026-01-02")), "later day: the next expired folder goes");
+  assert.ok(existsSync(path.join(trash, "2026-01-03")));
+  setClock(new Date(2026, 5, 3, 9));
+  const stub = mock.method(fsPromises, "rm", async () => {
+    throw Object.assign(new Error("EIO: simulated"), { code: "EIO" });
+  });
+  syncBuiltinESMExports();
+  try {
+    writer.write("d.txt", "d");
+    await eventually(() => stub.mock.callCount() === 1, "the failing run happened");
+    assert.equal(read(area, "d.txt"), "d", "the mutation succeeded despite the cleanup failure");
+  } finally {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test("windows policy is inherited: ADS, device names and drive forms are refused", () => {

@@ -4,7 +4,7 @@ This file defines only the production deployment contract. Architecture and secu
 
 ## Topology
 
-One REACH installation is one Compose project with exactly two services:
+One REACH production installation is one Compose project with exactly two services (`compose.yaml` plus `compose.tunnel.yaml`):
 
 ```text
 ChatGPT
@@ -38,6 +38,8 @@ End users do not compile REACH.
 
 The operator supplies one durable host path, `REACH_PRIVATE_PATH` (root `.env`, see `.env.example`; a GitLab variable in the pipeline), mounted into the Server as `/reach-private`. It is the single persistent/private mount for installation-specific runtime data: the Server keeps `config.json`, `proposal.json` and `logs/` there. The tunnel inputs (`REACH_TUNNEL_BINARY`, `REACH_TUNNEL_DIR`) stay separate and are never part of it.
 
+The controller is also the only writer of a small, non-secret status projection, `<state>/status/server-status.json` (schema 1: tunnel mode `secure-mcp-tunnel` or `off`, the current build id, commit, image, release digest, deployment time and host `private_path`, the previous build, the deployment order and the check names and results that promoted it). It is written atomically after a promotion or a verified rollback, never after a failed candidate. Compose mounts only that `status` directory into the Server, read-only, at `/reach-deployment` (`REACH_STATUS_PATH`, always set by the controller; the Server gets `--deployment-status /reach-deployment/server-status.json`), never the state, lock or evidence files. The Admin screens read it through `GET /admin/api/deployment`; a missing, malformed or other-build projection is shown as unavailable or stale, never guessed, and the checks are worded "at deployment", not as a live heartbeat.
+
 The deployment controller (`deploy.ts`, `--private-path` on `deploy` and `rollback`) is the owner of the root: an existing directory is reused, a missing one is created owner-only, and anything else stops the command before Docker. The container writes as uid 1000, so the directory must be owned by that uid: a missing root is created directly when the deployer is uid 1000, or by root which then hands only that new directory to uid 1000; any other deployer must create it first. An existing directory with another owner is refused, never chowned or widened with chmod.
 
 A deployer that is neither uid 1000 nor root (the CI runner) prepares a fresh host once, as root, before its first deploy:
@@ -62,17 +64,62 @@ No trusted-network auto-admission, manual key copy, TLS/WSS requirement or third
 
 ## CI/CD
 
-Canonical production flow:
+Canonical delivery flow (Story #242):
 
 ```text
-validation -> Build Release -> Deploy Production
+validation -> Build Release -> Deploy STAGING -> STAGING runtime gates -> promote same release -> Deploy PROD -> PROD smoke
 ```
+
+STAGING gates use direct Server/Admin/API access. The Secure MCP Tunnel is a PROD-only validation path. No rebuild is allowed between the green STAGING release and PROD promotion.
+
+GitLab shows exactly eight stages, in the real delivery order. A stage starts only after every blocking job of the previous one has passed:
+
+| # | Stage | Jobs |
+|---|---|---|
+| 1 | `validate` | the nine validation jobs (parallel) |
+| 2 | `tag` | `ci-tag-green` / `ci-tag-red` |
+| 3 | `release` | `Build Release`, then `Publish GitHub` (default branch only) |
+| 4 | `deploy_staging` | `Deploy Staging` |
+| 5 | `verify_staging` | `Staging Gate` |
+| 6 | `e2e_staging` | `Staging E2E` |
+| 7 | `deploy_production` | `Deploy Production` (default branch), `Deploy Candidate` (Sprint branch), `Rollback Production` (manual) |
+| 8 | `evidence` | `Delivery Evidence` |
+
+`needs` only carries the `Build Release` artifact and names a job's explicit prerequisites; it never points to a later stage and never skips one.
+
+What a push runs depends on the branch:
+
+| Branch | Stages |
+|---|---|
+| Task (and any other non-delivery branch) | validate, tag |
+| Sprint (receives each completed Story) | validate, tag, release, deploy_staging, verify_staging, e2e_staging, deploy_production (`Deploy Candidate`), evidence |
+| default (receives each completed Sprint) | validate, tag, release (with `Publish GitHub`), deploy_staging, verify_staging, e2e_staging, deploy_production (`Deploy Production`), evidence |
+
+### Orchestration
+
+Deploy and rollback jobs run on the ordinary `reach` runner, which is only a transport: `scripts/git-ci/remote-deploy.ts` copies the pipeline's release and the controller to a temporary directory of the target host over SSH, runs `deploy.ts` there, returns its evidence and removes that directory. State, private root and tunnel inputs never leave the target. A target host needs Node >=24, Docker and an account allowed to use it.
+
+The job's GitLab environment (`staging` or `production`) selects the environment-scoped variables `REACH_DEPLOY_HOST`, `REACH_DEPLOY_USER`, `REACH_DEPLOY_ROOT`, `REACH_DEPLOY_SSH_KEY_B64` (protected + masked, one distinct key per environment) and `REACH_DEPLOY_KNOWN_HOSTS` (file with the pinned host key), plus `REACH_PRIVATE_PATH`, `REACH_ADMIN_BIND` and `REACH_ADMIN_ALLOW_FROM`. Host keys are verified, never learned from the network. `<root>/state` holds the deployment state; production also reads `<root>/bin/tunnel-client` and `<root>/tunnel`. Task branches are unprotected and therefore cannot receive the protected deployment keys.
+
+Staging gate: after `Deploy Staging`, the job `Staging Gate` runs `scripts/git-ci/staging-gate.ts` on the runner and reads the running Server over the network: `/release/manifest` must report the build id and commit of this pipeline's release, `/health` must give the data-plane challenge below, and `GET /admin/api/clients` must answer 200 with the same build. Only readiness is polled, a bounded number of times. Both production deploy jobs need the gate; its evidence is kept as an artifact. The runner must be admitted by the staging Admin allowlist.
+
+Staging E2E: after the gate, the job `Staging E2E` runs the blocking regression suite against the same running Server (real test Clients and the direct Admin API, no tunnel); both production deploy jobs need it too. See [staging-e2e.md](staging-e2e.md).
+
+Automatic promotion (no button, no rebuild): `Deploy Production` (default branch) and `Deploy Candidate` (Sprint branch) run only after `Build Release`, `Staging Gate` and `Staging E2E` are green. All three deploy jobs consume the one `release/` directory that `Build Release` produced for the pipeline, through the one transport (`remote-deploy.ts`), so STAGING and PRODUCTION receive the same artifact; each deploy evidence records `release_sha256` (the digest of that release's manifest) next to the candidate build id and commit, and the same digest in both is the proof of an unrebuilt promotion. Freshness is owned by the controller's persisted `deployment_order`, not by pipeline completion order: a candidate whose order is not newer than the highest one ever promoted on that host is refused before Docker is touched, and a rollback keeps the mark. Production deploy and rollback share the `reach-production` resource group.
+
+PRODUCTION post-deploy smoke (part of the same transaction, so a failure restores the previous known-good release and names it as `previous_known_good` in the evidence): in addition to health, running identity and the data-plane challenge, a tunnel installation must pass `smoke-mcp-route` (`GET /mcp` without credential answers the Bearer challenge, the route the tunnel forwards to) and `smoke-tunnel-ready` (the tunnel client answers `/readyz` on its `health.listen_addr` `127.0.0.1:8082`, asked inside the `reach-tunnel` container). Nothing is invoked through the tunnel and no credential is used; STAGING has no tunnel and runs neither check. The smoke does not issue a request from OpenAI's side, so end-to-end ChatGPT-originated MCP traffic stays an operator acceptance item.
+
+Manual rollback: the job `Rollback Production` (default branch pipeline, manual, never blocking, same `reach-production` group as deploys) runs `remote-deploy.ts rollback` on the production target. It takes no release and builds nothing: the controller restores its own recorded `previous` deployment (the image of that build, still present on the host), swaps `current` and `previous`, and leaves `deployment_order` untouched, so an older pipeline can still not promote afterwards. Its evidence (`deploy-evidence/evidence.json` of that job) names `from` and `to` by build id, commit, image and `release_sha256`. It does not wait for or depend on any staging gate.
+
+Delivery evidence (stage `evidence`, the last one): it is a collector, never a gate. A green `Delivery Evidence` means the record was written, NOT that validation or deployment succeeded; read the record (or the upstream jobs) for the outcome. Every delivery-branch pipeline keeps, as artifacts for 14 days, `gate-evidence/staging.json` (Staging Gate), `e2e-evidence/staging-e2e.json` (Staging E2E), `deploy-evidence/evidence.json` (the deploy that job ran, with the PRODUCTION smoke checks, `previous_known_good` and any automatic restore) and `delivery-evidence/summary.json`, the one-page link of them made by the `Delivery Evidence` job: pipeline, commit, release build id and manifest digest, gate and E2E results, PRODUCTION result and checks, and the previous known-good. It copies identities and results by name and never a whole record, and it runs even when a gate or the deploy failed ("not-run" for what never ran). No secret, key, host or private path is read into it.
+
+Ordering: `reach-staging` and `reach-production` are independent GitLab resource groups, and rollback shares the production one. Because a lock does not order pipelines, the job passes `--order $CI_PIPELINE_IID` and the controller refuses, before changing anything, a deploy that is not newer than the highest order already promoted on that host. A rollback keeps that mark.
 
 Rollback remains explicit. The existing deployment controller remains the single deployment transaction owner.
 
 ### GitHub publication
 
-`Publish GitHub` runs on the `docker-prod` runner for successful default-branch push pipelines only, after `ci-tag-green` and `Build Release`, and before `Deploy Production`, which needs it. The script is `scripts/git-ci/publish-github.ts`. Publication uses operator-owned host material exactly like the RAG deployment pattern: the job sets its publication root from `REACH_PUBLICATION_PATH`, falling back to `$HOME/reach-prod/reach-private`, then reads `credentials/github/reach-mcp` and `config/github.env` (`REACH_GITHUB_OWNER`, `REACH_GITHUB_REPO`, optional `REACH_GITHUB_REPOSITORY`). The private/public key pair is generated once on the PROD host; the public key is registered on the GitHub `reach-mcp` repository as a Deploy Key with write access, while the private key remains only on the runner host with mode `0600`. Nothing from those files is tracked, logged or stored as a GitHub token. SSH uses `IdentitiesOnly` and host verification stays on. The tag is the green tag of the pipeline (`vYYYY.MM.NNNNNN`), fetched from GitLab and checked against the tested commit; `-fail` tags are never published. `CI_JOB_TOKEN` remains a GitLab-internal credential and is not used for GitHub publication.
+`Publish GitHub` runs in the `release` stage on the `docker-prod` runner for successful default-branch push pipelines only, after `ci-tag-green` and `Build Release`, and before `Deploy Production`, which needs it. The script is `scripts/git-ci/publish-github.ts`. Publication uses operator-owned host material exactly like the RAG deployment pattern: the job sets its publication root from `REACH_PUBLICATION_PATH`, falling back to `$HOME/reach-prod/reach-private`, then reads `credentials/github/reach-mcp` and `config/github.env` (`REACH_GITHUB_OWNER`, `REACH_GITHUB_REPO`, optional `REACH_GITHUB_REPOSITORY`). The private/public key pair is generated once on the PROD host; the public key is registered on the GitHub `reach-mcp` repository as a Deploy Key with write access, while the private key remains only on the runner host with mode `0600`. Nothing from those files is tracked, logged or stored as a GitHub token. SSH uses `IdentitiesOnly` and host verification stays on. The tag is the green tag of the pipeline (`vYYYY.MM.NNNNNN`), fetched from GitLab and checked against the tested commit; `-fail` tags are never published. `CI_JOB_TOKEN` remains a GitLab-internal credential and is not used for GitHub publication.
 
 ## Data-plane promotion contract
 
@@ -100,6 +147,25 @@ Everything else fails the smoke:
 | any other status | not the contract |
 
 No status range counts as success. The deployment controller (`deploy.ts`) enforces this contract in its `smoke-data-plane` check; a candidate that fails it is not promoted and the previous known-good deployment is restored.
+
+## Staging environment
+
+Staging is a direct-access, **server-only** installation on its own host: the same release artifact, `deploy.ts` and `compose.yaml`, with no staging-specific controller and no rebuild. It runs no Secure MCP Tunnel and holds no tunnel credential; the Server, the Admin and the API are reached directly over the controlled network. The tunnel is a production-only concern.
+
+Deploy and rollback pass `--tunnel off`: only `compose.yaml` is loaded, no tunnel input is required and a tunnel left over in the Compose project is removed. Without the flag the tunnel inputs stay mandatory and `compose.tunnel.yaml` is added.
+
+| Staging-owned host input | Content |
+|---|---|
+| `--state` | deployment records and evidence of this host |
+| `--private-path` | the Server persistent root (configuration, proposal, logs, Server identity) |
+| `--admin-bind`, `--admin-allow-from` | the staging Admin exposure |
+
+Rules:
+
+- The state and root paths are directories of the staging host, outside the container; recreating it keeps the data.
+- Staging has its own MCP bearer, Server identity and Client enrolments. Nothing writable, no credential and no identity is shared with or copied from production; a host cloned from production is not reused as is: its containers and runtime directories are left alone.
+- The private recovery repository is seed and backup material only. It is never mounted as the live runtime and a deployment does not need it.
+- A fresh host is prepared once with `bootstrap`; the first configuration (`config.json` with the hash of the staging bearer) is placed in the private root, otherwise the data-plane smoke correctly refuses promotion (setup mode, `503`).
 
 ## Acceptance
 

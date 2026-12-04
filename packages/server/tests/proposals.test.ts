@@ -6,6 +6,7 @@ import path from "node:path";
 import { hashCredential, ProposalStore } from "../src/index.ts";
 import { CLIENT_MARKER, MCP_MARKER, startRuntime } from "./runtime-fixture.ts";
 import { LAPTOP } from "./identity-fixture.ts";
+import { capabilitiesOfMode } from "@reach-mcp/shared/wire";
 
 type Rt = Awaited<ReturnType<typeof startRuntime>>;
 const proposalFile = (rt: Rt) => path.join(path.dirname(rt.file), "proposal.json");
@@ -15,8 +16,11 @@ const plain = (c: ReturnType<Rt["config"]["editableView"]>["clients"][number]) =
 
 /** The current editable Clients, with one project's mode changed: a small, valid AI edit. */
 const edit = (rt: Rt, mode: "read_only" | "read_write" = "read_write") => ({
-  clients: rt.config.editableView().clients.map(plain).map((c) => ({ ...c, projects: c.projects.map((p) => (p.project_id === "api" ? { ...p, mode } : p)) })),
+  clients: rt.config.editableView().clients.map(plain).map((c) => ({ ...c, projects: c.projects.map((p) => (p.project_id === "api" ? { ...p, capabilities: capabilitiesOfMode(mode) } : p)) })),
 });
+
+/** The stable diff text of a capabilities value. */
+const caps = (write: boolean) => JSON.stringify({ execute: false, privileged_execute: false, read: true, write });
 
 function spySync(rt: Rt) {
   const counter = { n: 0 };
@@ -35,9 +39,9 @@ test("propose: stores only a redacted base and a secret-free edit, and changes n
   assert.deepEqual(Object.keys(JSON.parse(stored)).sort(), ["base", "created_at", "items", "proposal_id"]);
   for (const secret of [hashCredential(MCP_MARKER), hashCredential(CLIENT_MARKER), MCP_MARKER, CLIENT_MARKER, "sha256", "mcp_bearer"]) assert.ok(!stored.includes(secret), `proposal file leaked ${secret}`);
   assert.equal(readFileSync(rt.file, "utf8"), before, "the config file is untouched");
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only", "the active snapshot is untouched");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, false, "the active snapshot is untouched");
   assert.equal(sync.n, 0, "no policy sync on a proposal");
-  assert.deepEqual(rt.proposals.pending()?.diff, [{ path: "clients[laptop].projects[api].mode", before: '"read_only"', after: '"read_write"' }]);
+  assert.deepEqual(rt.proposals.pending()?.diff, [{ path: "clients[laptop].projects[api].capabilities", before: caps(false), after: caps(true) }]);
   await rt.close();
 });
 
@@ -60,10 +64,20 @@ test("approve: activates through the config owner, syncs policies exactly once, 
   const sync = spySync(rt);
   assert.deepEqual(rt.proposals.approve(id), { status: "approved", remaining: 0 });
   assert.equal(sync.n, 1);
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_write");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, true);
   assert.equal(rt.config.admissionOf("laptop")?.publicKey, LAPTOP.publicKey, "public keys survive an approved edit");
   assert.equal(rt.proposals.pending(), null);
   assert.equal(rt.proposals.approve(id).status, "not_found");
+  await rt.close();
+});
+
+test("approve: a proposal that omits auto_update neither reviews nor changes it", async () => {
+  const rt = await startRuntime();
+  rt.config.setClientAutoUpdate("laptop", true);
+  const id = (rt.proposals.propose(edit(rt)) as { proposal_id: string }).proposal_id;
+  assert.deepEqual(rt.proposals.pending()?.diff.map((d) => d.path), ["clients[laptop].projects[api].capabilities"]);
+  assert.deepEqual(rt.proposals.approve(id), { status: "approved", remaining: 0 });
+  assert.equal(rt.config.editableView().clients[0]?.auto_update, true);
   await rt.close();
 });
 
@@ -75,7 +89,7 @@ test("approve: a proposal made stale by a human edit is refused, stays pending a
   const sync = spySync(rt);
   assert.deepEqual(rt.proposals.approve(id), { status: "stale" });
   assert.equal(sync.n, 0);
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, false);
   assert.equal(rt.config.editableView().clients[0]?.display_name, "edited by a human");
   assert.equal(rt.proposals.pending()?.proposal_id, id, "left for a human to reject");
   await rt.close();
@@ -105,7 +119,7 @@ test("approve: an activation failure keeps the proposal pending, the old config 
   const result = apart.approve(id);
   assert.equal(result.status, "invalid");
   assert.equal(sync.n, 0);
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only", "the old snapshot stays active");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, false, "the old snapshot stays active");
   assert.equal(apart.pending()?.proposal_id, id, "still pending");
   await rt.close();
 });
@@ -118,7 +132,7 @@ test("a pending proposal survives a restart; a malformed file is no proposal and
   writeFileSync(proposalFile(rt), '{"proposal_id": "x", "edit": ');
   assert.equal(restarted.pending(), null);
   assert.equal(restarted.approve("x").status, "not_found");
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, false);
   assert.equal(restarted.unusable(), true, "an unreadable file is a visible state, not absence");
   assert.equal(restarted.propose(edit(rt)).status, "invalid", "the slot stays closed: the unusable file is never overwritten");
   assert.equal(readFileSync(proposalFile(rt), "utf8"), '{"proposal_id": "x", "edit": ');
@@ -170,7 +184,7 @@ test("a tampered proposal file fails closed: unknown or secret fields anywhere m
     assert.ok(!JSON.stringify(get.body).includes(LEAK), `${name}: no MCP leak`);
   }
   assert.equal(sync.n, 0);
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only", "config untouched");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, false, "config untouched");
   assert.equal(rt.config.mcpBearerDigest(), hashCredential(MCP_MARKER));
   assert.equal(rt.proposals.unusable(), true);
   assert.equal(rt.proposals.propose(edit(rt)).status, "invalid", "the unusable file keeps the slot closed");
@@ -195,7 +209,7 @@ test("MCP: reach_config_get reads redacted config and the pending summary; reach
   for (const secret of [hashCredential(MCP_MARKER), hashCredential(CLIENT_MARKER), "sha256"]) assert.ok(!text.includes(secret));
   const made = await rt.rpc("tools/call", { name: "reach_config_propose", arguments: edit(rt) }, MCP_MARKER, 3);
   assert.equal(made.body.result.structuredContent.status, "pending");
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only", "proposing never activates");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, false, "proposing never activates");
   assert.equal(sync.n, 0);
   const after = await rt.rpc("tools/call", { name: "reach_config_get", arguments: {} }, MCP_MARKER, 4);
   assert.equal(after.body.result.structuredContent.pending.diff.length, 1);
@@ -292,7 +306,22 @@ test("a proposal that changes nothing is refused instead of creating an undecida
 });
 
 /** The previous on-disk format: the whole proposed edit next to the base, no items. */
-const legacyFile = (rt: Rt, extra: Record<string, unknown> = {}) => ({ proposal_id: "legacy-1", created_at: "2026-11-20T10:00:00.000Z", base: rt.config.editableView(), edit: edit(rt), ...extra });
+/** The same records as an older build stored them: `mode` instead of capabilities. */
+const asLegacy = <T>(value: T): T => JSON.parse(JSON.stringify(value), (_k, v: { capabilities?: { write: boolean } } | null) => {
+  if (!v?.capabilities) return v;
+  const { capabilities, ...rest } = v;
+  return { ...rest, mode: capabilities.write ? "read_write" : "read_only" };
+});
+const legacyFile = (rt: Rt, extra: Record<string, unknown> = {}) => ({ proposal_id: "legacy-1", created_at: "2026-11-20T10:00:00.000Z", base: asLegacy(rt.config.editableView()), edit: asLegacy(edit(rt)), ...extra });
+
+test("legacy proposal: a stored pending mode item is applied as the capabilities change it means, never granting Execute", async () => {
+  const rt = await startRuntime();
+  const item = { item_id: "i1", path: "clients[laptop].projects[api].mode", before: '"read_only"', after: '"read_write"', status: "pending", change: { kind: "project_set", client_id: "laptop", project_id: "api", field: "mode", value: "read_write" } };
+  writeFileSync(proposalFile(rt), JSON.stringify({ proposal_id: "old-1", created_at: "2026-11-20T10:00:00.000Z", base: asLegacy(rt.config.editableView()), items: [item] }));
+  assert.equal(rt.proposals.approveItem("old-1", "i1").status, "approved");
+  assert.deepEqual(rt.config.editableView().clients[0]?.projects[1]?.capabilities, { read: true, write: true, execute: false, privileged_execute: false });
+  await rt.close();
+});
 
 test("legacy proposal: a valid previous-format file migrates once, keeps its id and time, derives pending items and applies nothing", async () => {
   const rt = await startRuntime();
@@ -303,7 +332,7 @@ test("legacy proposal: a valid previous-format file migrates once, keeps its id 
   assert.equal(first?.proposal_id, "legacy-1");
   assert.equal(first?.created_at, "2026-11-20T10:00:00.000Z");
   assert.deepEqual(first?.items.map((i) => [i.item_id, i.status]), [["i1", "pending"]]);
-  assert.deepEqual(first?.diff, [{ path: "clients[laptop].projects[api].mode", before: '"read_only"', after: '"read_write"' }]);
+  assert.deepEqual(first?.diff, [{ path: "clients[laptop].projects[api].capabilities", before: caps(false), after: caps(true) }]);
   const migrated = JSON.parse(readFileSync(proposalFile(rt), "utf8"));
   assert.deepEqual(Object.keys(migrated).sort(), ["base", "created_at", "items", "proposal_id"], "the file is now the itemized format");
   assert.deepEqual(rt.proposals.pending(), first, "a second read is idempotent");
@@ -318,7 +347,7 @@ test("legacy proposal: after migration the slot stays closed and the item is dec
   writeFileSync(proposalFile(rt), JSON.stringify(legacyFile(rt)));
   assert.deepEqual(rt.proposals.propose(edit(rt, "read_only")), { status: "already_pending", proposal_id: "legacy-1" });
   assert.equal(rt.proposals.approveItem("legacy-1", "i1").status, "approved");
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_write");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, true);
   await rt.close();
 });
 
@@ -347,7 +376,7 @@ test("legacy proposal: a malformed or unmigratable previous-format file is an ex
     assert.equal(rt.proposals.propose(edit(rt)).status, "invalid", name);
     assert.equal(readFileSync(proposalFile(rt), "utf8"), text, `${name}: the file is left as found`);
   }
-  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.mode, "read_only");
+  assert.equal(rt.config.editableView().clients[0]?.projects[1]?.capabilities.write, false);
   await rt.close();
 });
 

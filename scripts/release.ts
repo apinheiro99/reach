@@ -22,7 +22,6 @@ const WINDOWS_NODE = { version: "26.13.1", url: "https://nodejs.org/dist/v26.13.
 /** package name -> source directory. The closure of each role is derived from its package.json dependencies. */
 const PACKAGES: Record<string, string> = {
   "@reach-mcp/shared": "packages/shared",
-  "@reach-mcp/git-compat": "packages/legacy/git-compat",
   "@reach-mcp/client": "packages/client",
   "@reach-mcp/server": "packages/server",
 };

@@ -3,14 +3,15 @@
 // follows a symlink and never opens any other path, then normalizes the lines the two writers already produce (logging.ts, audit.ts).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import path from "node:path";
+import { RUNTIME_DEFAULTS } from "@reach-mcp/shared/runtime-settings";
 
-export type LogSource = "server" | "audit";
+export type LogSource = "server" | "client" | "audit";
 export type LogSeverity = "info" | "success" | "warning" | "error";
-export type LogEvent = { time: string; source: LogSource; severity: LogSeverity; event: string; client: string | null; project: string | null; details: string };
+export type LogEvent = { time: string; source: LogSource; severity: LogSeverity; event: string; client: string | null; client_name?: string; project: string | null; details: string };
 export type LogLimits = { files: number; bytesPerFile: number; events: number };
-export const DEFAULT_LOG_LIMITS: LogLimits = { files: 6, bytesPerFile: 256 * 1024, events: 500 };
+export const DEFAULT_LOG_LIMITS: LogLimits = { files: 6, bytesPerFile: 256 * 1024, events: RUNTIME_DEFAULTS.admin_log_view_events };
 
-const CANONICAL = /^(reach|audit)(?:-\d{4}-\d{2}-\d{2}(?:-\d+\.log|\.log(?:\.\d+)?))$|^(reach|audit)\.log$/;
+export const CANONICAL = /^(reach|audit)(?:-\d{4}-\d{2}-\d{2}(?:-\d+\.log|\.log(?:\.\d+)?))$|^(reach|audit)\.log$/;
 const FIELD = 300;
 const OPERATIONAL = /^(\S+) (DEBUG|INFO|RUNNING|WARNING|ERROR|CRITICAL) (\S+)(?: request_id=(\S+))? ?(.*)$/;
 const SEVERITY: Record<string, LogSeverity> = { DEBUG: "info", INFO: "info", RUNNING: "info", WARNING: "warning", ERROR: "error", CRITICAL: "error" };
@@ -25,7 +26,8 @@ function parseOperational(line: string): LogEvent | null {
   const message = m[5] as string;
   return {
     time: m[1] as string,
-    source: "server",
+    // Forwarded Client lines are the `client` component (connections.ts); other lines merely mentioning a client_id are the Server's own.
+    source: m[3] === "client" ? "client" : "server",
     severity: SEVERITY[m[2] as string] as LogSeverity,
     event: clip(`${m[3]}: ${message.split(" ").filter((w) => !w.includes("=")).join(" ")}`.trim()),
     client: valueOf(message, "client_id"),
@@ -52,7 +54,7 @@ function parseAudit(line: string): LogEvent | null {
 }
 
 /** The last `bytes` of one canonical regular file; null for anything else (symlink, directory, vanished). Never follows a link. */
-function tail(file: string, bytes: number): string | null {
+export function tail(file: string, bytes: number): string | null {
   try {
     if (!lstatSync(file).isFile()) return null;
     const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
@@ -74,15 +76,15 @@ function tail(file: string, bytes: number): string | null {
 /** Newest files first: the active file, then rotated ones by date and suffix, most recent first. */
 const newestFirst = (a: string, b: string): number => (a.includes("-") === b.includes("-") ? (a < b ? 1 : -1) : a.includes("-") ? 1 : -1);
 
-/** The newest events of both logs, newest first and bounded: files, bytes per file and events are all capped. */
-export function readLogs(dir: string, limits: LogLimits = DEFAULT_LOG_LIMITS): { events: LogEvent[]; truncated: boolean } {
+/** The newest events of the chosen logs (both by default), newest first and bounded: files, bytes per file and events are all capped. */
+export function readLogs(dir: string, limits: LogLimits = DEFAULT_LOG_LIMITS, bases: readonly ("reach" | "audit")[] = ["reach", "audit"]): { events: LogEvent[]; truncated: boolean } {
   let names: string[];
   try {
     names = readdirSync(dir).filter((n) => CANONICAL.test(n));
   } catch {
     return { events: [], truncated: false };
   }
-  const chosen = (["reach", "audit"] as const).flatMap((base) => names.filter((n) => n.startsWith(`${base}.`) || n.startsWith(`${base}-`)).sort(newestFirst).slice(0, limits.files));
+  const chosen = bases.flatMap((base) => names.filter((n) => n.startsWith(`${base}.`) || n.startsWith(`${base}-`)).sort(newestFirst).slice(0, limits.files));
   const events: LogEvent[] = [];
   for (const name of chosen) {
     const text = tail(path.join(dir, name), limits.bytesPerFile);

@@ -9,13 +9,16 @@ DEFAULT_INSTALL_DIR=/opt/reach-mcp-client
 UNIT_NAME=reach-mcp-client.service
 UPDATE_PATH=reach-mcp-client-update.path
 UPDATE_SERVICE=reach-mcp-client-update.service
+PRIVILEGED_PATH=reach-mcp-client-privileged.path
+PRIVILEGED_SERVICE=reach-mcp-client-privileged.service
+DEFAULT_CONTROL_DIR=/etc/reach-mcp-client
 TOP=reach-client
 
 usage() {
   cat >&2 <<EOF
 usage: install-linux.sh --archive <reach-client-linux-x64.tgz> --bootstrap <abs-file> --build <id>
                         [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--node <abs-file>] [--user <name>]
-                        [--allow-insecure-ws] [--enable]
+                        [--control-dir <abs-dir>] [--allow-insecure-ws] [--enable]
   --install-dir  default $DEFAULT_INSTALL_DIR (an explicit operator choice, never a Server setting)
   --unit-dir     default /etc/systemd/system; the unit is written there, systemd is only touched with --enable
   --enable       daemon-reload, then enable and start $UNIT_NAME
@@ -28,12 +31,12 @@ die() {
   exit 2
 }
 
-archive="" bootstrap="" build="" install_dir="$DEFAULT_INSTALL_DIR" unit_dir=/etc/systemd/system node_bin="" run_user="" insecure=0 enable=0
+archive="" bootstrap="" build="" install_dir="$DEFAULT_INSTALL_DIR" unit_dir=/etc/systemd/system node_bin="" run_user="" control_dir="$DEFAULT_CONTROL_DIR" insecure=0 enable=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow-insecure-ws) insecure=1; shift; continue ;;
     --enable) enable=1; shift; continue ;;
-    --archive | --bootstrap | --build | --install-dir | --unit-dir | --node | --user) [ $# -ge 2 ] || usage ;;
+    --archive | --bootstrap | --build | --install-dir | --unit-dir | --node | --user | --control-dir) [ $# -ge 2 ] || usage ;;
     *) usage ;;
   esac
   case "$1" in
@@ -44,6 +47,7 @@ while [ $# -gt 0 ]; do
     --unit-dir) unit_dir="$2" ;;
     --node) node_bin="$2" ;;
     --user) run_user="$2" ;;
+    --control-dir) control_dir="$2" ;;
   esac
   shift 2
 done
@@ -67,6 +71,7 @@ check_path() {
 check_path --install-dir "$install_dir"
 check_path --bootstrap "$bootstrap"
 check_path --unit-dir "$unit_dir"
+check_path --control-dir "$control_dir"
 install_dir="${install_dir%/}"
 case "$bootstrap/" in
   "$install_dir"/*) die "--bootstrap must live outside the install directory (the bootstrap is not part of the install)" ;;
@@ -152,7 +157,8 @@ mv "$unit.tmp" "$unit"
 
 # The operator-triggered update. The Client runs as an unprivileged user and cannot replace this install, so the installer registers the
 # privileged half next to it: a path unit that fires when the Client creates the marker in its update directory, and a one-shot service
-# that runs the update script shipped in this install. The marker carries no data; the script re-verifies everything against the Server.
+# that runs the update script shipped in this install. The marker carries no data; the script takes the Server origin and trust key from the
+# root-only control file the public installer wrote, and re-verifies everything against that Server.
 state_dir="$(dirname "$bootstrap")"
 {
   echo "# Fires when the REACH Client asks for an update (it only creates the marker)."
@@ -174,18 +180,46 @@ state_dir="$(dirname "$bootstrap")"
   echo "[Service]"
   echo "Type=oneshot"
   echo "Environment=\"PATH=$(dirname "$node_bin"):/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\""
-  echo "ExecStart=/bin/sh \"$install_dir/deploy/apply-update-linux.sh\" --bootstrap \"$bootstrap\" --install-dir \"$install_dir\" --unit-dir \"$unit_dir\""
+  echo "ExecStart=/bin/sh \"$install_dir/deploy/apply-update-linux.sh\" --bootstrap \"$bootstrap\" --install-dir \"$install_dir\" --unit-dir \"$unit_dir\" --control \"${control_dir%/}/update-control.env\""
 } >"$unit_dir/$UPDATE_SERVICE.tmp"
 chmod 0644 "$unit_dir/$UPDATE_PATH.tmp" "$unit_dir/$UPDATE_SERVICE.tmp"
 mv "$unit_dir/$UPDATE_PATH.tmp" "$unit_dir/$UPDATE_PATH"
 mv "$unit_dir/$UPDATE_SERVICE.tmp" "$unit_dir/$UPDATE_SERVICE"
 
+# Privileged execution (ADR-0006): the one root broker. A separate fixed-purpose pair, never the update script: the path unit fires when the
+# Client creates the marker, the one-shot service runs the broker shipped in this install. The request in the state directory is transport only;
+# the broker runs it only under a valid Server trust signature checked against the root-only control file, once (replay ledger next to it).
+{
+  echo "# Fires when the REACH Client hands a Server-signed privileged command to the broker (it only creates the marker)."
+  echo "[Unit]"
+  echo "Description=REACH MCP Client privileged request"
+  echo
+  echo "[Path]"
+  echo "PathExists=$state_dir/privileged/run"
+  echo "Unit=$PRIVILEGED_SERVICE"
+  echo
+  echo "[Install]"
+  echo "WantedBy=multi-user.target"
+} >"$unit_dir/$PRIVILEGED_PATH.tmp"
+{
+  echo "# Runs one Server-signed privileged command as root through the REACH broker; started only by $PRIVILEGED_PATH."
+  echo "[Unit]"
+  echo "Description=REACH MCP Client privileged broker"
+  echo
+  echo "[Service]"
+  echo "Type=oneshot"
+  echo "ExecStart=\"$node_bin\" \"$install_dir/$TOP.mjs\" --privileged-broker --control-dir \"${control_dir%/}\" --state-dir \"$state_dir\""
+} >"$unit_dir/$PRIVILEGED_SERVICE.tmp"
+chmod 0644 "$unit_dir/$PRIVILEGED_PATH.tmp" "$unit_dir/$PRIVILEGED_SERVICE.tmp"
+mv "$unit_dir/$PRIVILEGED_PATH.tmp" "$unit_dir/$PRIVILEGED_PATH"
+mv "$unit_dir/$PRIVILEGED_SERVICE.tmp" "$unit_dir/$PRIVILEGED_SERVICE"
+
 # A running Client keeps its old files in memory, so a rerun (an update) restarts it onto the new install; a first install simply starts it.
 # The update wrapper sets REACH_NO_START=1: it commits the terminal apply result first and only then restarts the Client, so the new process can never connect before its receipt exists.
 if [ "$enable" = 1 ]; then
   systemctl daemon-reload
-  systemctl enable "$UNIT_NAME" "$UPDATE_PATH"
+  systemctl enable "$UNIT_NAME" "$UPDATE_PATH" "$PRIVILEGED_PATH"
   [ "${REACH_NO_START:-}" = 1 ] || systemctl restart "$UNIT_NAME"
-  systemctl start "$UPDATE_PATH"
+  systemctl start "$UPDATE_PATH" "$PRIVILEGED_PATH"
 fi
 echo "installed $install_dir, unit $unit"

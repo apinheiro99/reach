@@ -21,16 +21,16 @@ export async function startRuntime(extra: Partial<ConnectionOptions> = {}) {
     JSON.stringify({
       mcp_bearer_sha256: hashCredential(MCP_MARKER),
       clients: [
-        { client_id: "laptop", display_name: "Work laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: PHYSICAL_ROOT, mode: "read_write" }, { project_id: "api", physical_root: "/srv/api", mode: "read_only" }] },
-        { client_id: "idle", enabled: true, public_key: IDLE.publicKey, projects: [{ project_id: "p", physical_root: "/srv/p", mode: "read_only" }] },
+        { client_id: "laptop", display_name: "Work laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: PHYSICAL_ROOT, capabilities: { read: true, write: true, execute: false } }, { project_id: "api", physical_root: "/srv/api", capabilities: { read: true, write: false, execute: false } }] },
+        { client_id: "idle", enabled: true, public_key: IDLE.publicKey, projects: [{ project_id: "p", physical_root: "/srv/p", capabilities: { read: true, write: false, execute: false } }] },
       ],
     }),
   );
   const config = new ServerConfigStore(file);
   config.loadInitial();
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1", isBuildCompatible: () => true, ...extra });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-1", ...extra });
   const proposals = new ProposalStore({ path: path.join(path.dirname(file), "proposal.json"), config, connections });
-  const server = createHttpServer({ config, connections, proposals, serverBuild: "srv-1" });
+  const server = createHttpServer({ config, connections, proposals, serverBuild: "srv-1", ...(extra.transcripts ? { transcripts: extra.transcripts } : {}) });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.address() as AddressInfo).port;
   const sockets: WebSocket[] = [];
@@ -71,6 +71,42 @@ export async function startRuntime(extra: Partial<ConnectionOptions> = {}) {
     await new Promise<void>((r) => server.close(() => r()));
   };
   return { port, config, connections, proposals, file, connectClient, rpc, close };
+}
+
+/** Runs `body` on a fresh runtime and always closes it, so a failed assertion or setup never leaves handles open. */
+export async function withRuntime<T>(extra: Partial<ConnectionOptions>, body: (rt: Awaited<ReturnType<typeof startRuntime>>) => Promise<T>): Promise<T> {
+  const rt = await startRuntime(extra);
+  try {
+    return await body(rt);
+  } finally {
+    await rt.close();
+  }
+}
+
+/** A controllable clock for the registry's `now`/`schedule` seams; `advance` moves time and fires due timers in order. */
+export function fakeClock() {
+  let now = 1000;
+  let next = 0;
+  const timers = new Map<number, { at: number; fn: () => void }>();
+  return {
+    now: () => now,
+    schedule: (fn: () => void, ms: number) => {
+      const id = next++;
+      timers.set(id, { at: now + ms, fn });
+      return () => void timers.delete(id);
+    },
+    advance(ms: number) {
+      const target = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = target;
+    },
+  };
 }
 
 export const until = async (cond: () => boolean, what: string) => {

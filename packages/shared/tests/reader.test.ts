@@ -47,6 +47,8 @@ test("find: glob, substring, scoped path, no-result, limits and skipped symlinks
   assert.deepEqual(reader.find("src/**/app.ts").matches.map((m) => m.path), ["src/app.ts"]);
   assert.deepEqual(reader.find("app-link").matches, [], "symlink entries are not discoverable");
   assert.deepEqual(reader.find("definitely-not-here").matches, []);
+  assert.deepEqual(reader.find("README.md").matches.map((m) => m.path), ["README.md"], "an exact filename finds that file");
+  assert.deepEqual(reader.find("NOT-HERE.md").matches, [], "an exact no-match is an empty result, not an error");
   assert.ok(!reader.find("index.js").matches.length, "node_modules is skipped");
   assert.equal(reader.find("*", "", 2).matches.length, 2);
   assert.equal(reader.find("*").truncated, true, "maxSearchResults caps an unbounded glob");

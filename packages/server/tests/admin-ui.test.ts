@@ -2,18 +2,18 @@
 // snapshots: they fail when the menu is duplicated or reordered, when a primitive gets a second implementation, when a color
 // escapes the theme owner, or when the Overview loses its reference composition.
 import { test } from "node:test";
+import { ROUTES_JS } from "../src/admin-routes.ts";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ClientConnectionRegistry, createAdminHandler, ProposalStore, ServerConfigStore } from "../src/index.ts";
 import { renderAdminPage } from "../src/admin-page.ts";
 import { NAV_ITEMS } from "../src/admin-ui/nav.ts";
-import { REDRAW_JS } from "../src/admin-ui/components.ts";
+import { COMPONENT_JS, REDRAW_JS } from "../src/admin-ui/components.ts";
 import { CLIENTS_JS } from "../src/admin-ui/clients.ts";
-import { watchSources } from "../src/admin-ui/dev-reload.ts";
 
 const SRC = path.join(import.meta.dirname, "..", "src");
 const UI_DIR = path.join(SRC, "admin-ui");
@@ -26,7 +26,7 @@ const OTHER_THAN = (owner: string) => Object.entries({ ...uiSource, "admin-page.
 async function start(extra: Partial<Parameters<typeof createAdminHandler>[0]> = {}) {
   const file = path.join(mkdtempSync(path.join(tmpdir(), "reach-admin-ui-")), "config.json");
   const config = new ServerConfigStore(file);
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a" });
   const proposals = new ProposalStore({ path: path.join(path.dirname(file), "proposal.json"), config, connections });
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "srv-a", ...extra }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -96,7 +96,9 @@ test("layout: full viewport, Overview composition of six counters, three columns
   assert.match(page, /\.sidebar\{[^}]*position:sticky/);
   const overview = uiSource["overview.ts"] as string;
   assert.equal(overview.match(/UI\.stat\(/g)?.length, 6, "six counter cards");
-  for (const title of ["Client Status", "Recent Client Activity", "Server Health", "OpenAI Tunnel", "Private Mount", "Latest Actions"]) assert.ok(overview.includes(`title: "${title}"`), `${title} card`);
+  for (const title of ["Client Status", "Recent Client Activity", "Server Health"]) assert.ok(overview.includes(`title: "${title}"`), `${title} card`);
+  for (const title of ["OpenAI Tunnel", "Private Mount", "Latest Actions"]) assert.ok((uiSource["deployment.ts"] as string).includes(`title: "${title}"`), `${title} card`);
+  assert.ok(overview.includes("tunnelCard(dep") && overview.includes("privateMountCard(dep") && overview.includes("latestActionsCard(dep"), "the bottom row is the shared deployment cards");
 });
 
 test("background: one fixed network layer covers the whole viewport behind shell and content, and stops for reduced motion", () => {
@@ -118,12 +120,15 @@ test("background: the constellation covers the whole viewport height, not just t
   assert.ok(share(450, 601) >= 0.15, "lower quarter has nodes");
 });
 
-test("Overview shows only API facts: what the Server does not expose is an explicit unavailable state", () => {
+test("no mock state: no production Admin source carries a MOCK marker, value or primitive; everything is Server-owned", () => {
+  for (const [file, text] of Object.entries(uiSource)) assert.ok(!/UI\.mock\b|"MOCK"|\n\.mock[\s{]|\n {2}mock\(/.test(text), `${file} still has mock state`);
   const overview = uiSource["overview.ts"] as string;
-  assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 5, "failed state request, empty activity list, tunnel, mount and actions");
-  assert.ok(/Tunnel status is not exposed/.test(overview) && /Mount status and usage are not exposed/.test(overview) && /action history is not exposed/.test(overview));
-  assert.ok(!/Connected|Mounted|142\.6|42 ms|Argus|Prometheus|Tyga/.test(overview), "no mock telemetry from the reference image");
-  assert.ok(/api\("GET", "\/admin\/api\/state"\)/.test(overview) && /api\("GET", "\/admin\/api\/clients"\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.equal(overview.match(/UI\.unavailable\(/g)?.length, 2, "failed state request and empty activity list stay unavailable states");
+  assert.ok(/api\("GET", ROUTES\.state\)/.test(overview) && /api\("GET", ROUTES\.clients\)/.test(overview) && /api\("GET", ROUTES\.deployment\)/.test(overview), "data comes from the Server endpoints only, with one status owner for Clients");
+  assert.ok(!/fetch\(|UI\.mock\(/.test(uiSource["deployment.ts"] as string), "the deployment cards probe nothing from the browser and hold no mock");
+  assert.ok(overview.includes('donut([{ tone: "ok", count: online }, { tone: "warn", count: incompatible }, { tone: "bad", count: offline }], total)'), "the Client Status donut is the Server's operational partition");
+  for (const row of ['legendRow("ok", "Online", online)', 'legendRow("warn", "Incompatible", incompatible)', 'legendRow("bad", "Offline", offline)']) assert.ok(overview.includes(row), row);
+  assert.ok(!/total - online|by access status/.test(overview), "no browser-derived offline count and no access-status partition");
 });
 
 test("page: vanilla and self-contained, autosave states, no Save button, no framework, remote script or old logo mark", () => {
@@ -132,7 +137,7 @@ test("page: vanilla and self-contained, autosave states, no Save button, no fram
   assert.ok(!/<script[^>]*\ssrc=|<link[^>]*rel="stylesheet"|https?:\/\/(?!www\.w3\.org)/.test(page), "no remote or external resource");
   assert.ok(!/react|vue|svelte|angular|jquery|tailwind|vite/i.test(page));
   assert.ok(!/linked-?loop|link-?loop/i.test(page), "the rejected linked-loop mark is not referenced");
-  assert.ok(!page.includes("EventSource"), "no live reload outside DEV");
+  assert.ok(!page.includes("EventSource"), "no event stream in the page");
 });
 
 test("Clients screen: the approved reference as structure: six counters in order, one search, one status filter, the six columns, two unlabeled toggles and one Rotate Key per row, a highlighted Pending row, only canonical components", () => {
@@ -148,7 +153,7 @@ test("Clients screen: the approved reference as structure: six counters in order
   assert.equal(clients.match(/UI\.button\("Rotate Key"/g)?.length, 1, "one Rotate Key action");
   assert.ok(/tone: c\.status === "pending" \? "warn"/.test(clients) && /Awaiting approval\./.test(clients), "the Pending row is highlighted and says why");
   assert.ok(/STATE_PILL = \{ online: \["Online", "ok"/.test(clients) && /UI\.pill\(label, tone, icon\)/.test(clients), "status uses the canonical pill");
-  assert.ok(/api\("GET", "\/admin\/api\/clients"\)/.test(clients) && /api\("POST", path\)/.test(clients), "the screen only calls the Server lifecycle API");
+  assert.ok(/api\("GET", ROUTES\.clients\)/.test(clients) && /api\("POST", path\)/.test(clients), "the screen only calls the Server lifecycle API");
   assert.ok(!/status === "enabled" \? .*online|has_public_key|enabled:\s*true/.test(clients), "no status or count is computed from raw config in the UI");
   assert.equal(clients.match(/every\(load\)/g)?.length, 1, "automatic refresh reuses the shell's one poller");
   assert.ok(!/setInterval/.test(clients), "no second refresh timer owner");
@@ -168,27 +173,12 @@ test("logo: served from the approved REACH mark, byte for byte, and referenced b
   await rt.close();
 });
 
-test("DEV live reload: off by default, and when on the stream carries one instance id that the page compares to reload once", async () => {
-  const off = await start();
-  assert.equal((await fetch(`${off.url}/admin/api/dev-reload`)).status, 404, "no reload route in the default process");
-  assert.ok(!(await (await fetch(`${off.url}/admin`)).text()).includes("EventSource"));
-  await off.close();
-  const read1 = async (url: string) => {
-    const ctl = new AbortController();
-    const res = await fetch(`${url}/admin/api/dev-reload`, { signal: ctl.signal });
-    assert.equal(res.headers.get("content-type"), "text/event-stream");
-    const chunk = new TextDecoder().decode((await res.body!.getReader().read()).value);
-    ctl.abort();
-    return chunk;
-  };
-  const a = await start({ devLiveReload: true });
-  const b = await start({ devLiveReload: true });
-  assert.match(await (await fetch(`${a.url}/admin`)).text(), /new EventSource\("\/admin\/api\/dev-reload"\)/);
-  const first = await read1(a.url);
-  assert.equal(await read1(a.url), first, "the same process always answers the same instance id");
-  assert.notEqual(await read1(b.url), first, "a restarted process answers a different instance id, which is what makes the page reload");
-  await a.close();
-  await b.close();
+test("no dev live reload: the route, script, flag and source are gone from the Admin server", async () => {
+  const rt = await start();
+  assert.equal((await fetch(`${rt.url}/admin/api/dev-reload`)).status, 404, "no reload route");
+  assert.ok(!(await (await fetch(`${rt.url}/admin`)).text()).includes("EventSource"), "no reload script in the page");
+  await rt.close();
+  assert.ok(!Object.keys(uiSource).includes("dev-reload.ts"), "the reload source is deleted");
 });
 
 test("admin peers: with a peer policy an outside address gets 403 on every admin route, an allowed one is served", async () => {
@@ -198,22 +188,6 @@ test("admin peers: with a peer policy an outside address gets 403 on every admin
   const open = await start({ allowFrom: (peer) => peer === "127.0.0.1" || peer === "::ffff:127.0.0.1" });
   assert.equal((await fetch(`${open.url}/admin`)).status, 200);
   await open.close();
-});
-
-test("DEV source watcher: one polling watcher fires once when a source file time changes, which is what a network share needs", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "reach-watch-"));
-  const file = path.join(dir, "a.ts");
-  writeFileSync(file, "x");
-  let fired = 0;
-  watchSources([dir], () => fired++);
-  await new Promise((r) => setTimeout(r, 300)); // the watcher takes its baseline stat asynchronously; change the file only after it
-  const later = new Date(Date.now() + 60_000);
-  utimesSync(file, later, later);
-  await new Promise((r) => setTimeout(r, 2500));
-  assert.equal(fired, 1, "one change, one restart request");
-  utimesSync(file, new Date(Date.now() + 120_000), new Date(Date.now() + 120_000));
-  await new Promise((r) => setTimeout(r, 2200));
-  assert.equal(fired, 1, "never a second request from the same process");
 });
 
 test("identity badge: one primitive renders either an icon or an image, and Client identities use the canonical REACH mark", () => {
@@ -237,9 +211,9 @@ test("Clients status: Online, Offline and Incompatible come from the Server's fa
   assert.ok(/operationalState = \(c\) => \(!c\.online \? "offline" : c\.compatible === false \? "incompatible" : "online"\)/.test(clients), "a live compatible=false session is Incompatible, not Offline and not Online");
   assert.ok(/STATE_PILL = \{ online: \["Online", "ok", "wifi"\], offline: \["Offline", "bad", "wifi-off"\], incompatible: \["Incompatible", "warn", "alert"\] \}/.test(clients), "explicit text with an icon: color is never the only signal");
   assert.ok(!/STATUS_PILL|\["Enabled", "ok", "check"\]/.test(clients), "no administrative Status pill competes with health");
-  assert.ok(/state === "incompatible" \? detail\("Build " \+ c\.client_build \+ " is not accepted by this Server \(build " \+ serverBuild/.test(clients), "the reason shows the two builds the Server reported");
+  assert.ok(/state === "incompatible" \? detail\("Protocol " \+ \(c\.protocol_version \?\? "missing"\) \+ " \(build " \+ c\.client_build \+ "\) is not accepted by this Server \(protocol " \+ serverProtocol \+ ", build " \+ serverBuild/.test(clients), "the reason shows the two protocol versions and builds the Server reported");
   assert.ok(!/client_build\s*[!=]==?\s*serverBuild|serverBuild\s*[!=]==?/.test(clients), "the browser never compares builds");
-  assert.ok(/cellToggle\("Client access",[^\n]*c\.status === "enabled", \(on\) => act\(base \+ \(on \? "\/enable" : "\/disable"\)/.test(clients), "authorization is the unlabeled toggle calling enable/disable");
+  assert.ok(/cellToggle\("Client access",[^\n]*c\.status === "enabled", \(on\) => act\(clientRoute\(c\.client_id, on \? "enable" : "disable"\)/.test(clients), "authorization is the unlabeled toggle calling enable/disable");
   assert.ok(/toggle\.querySelector\("input"\)\.setAttribute\("aria-label", name\)/.test(clients), "the unlabeled toggle keeps an accessible name");
   assert.ok(/Awaiting approval\./.test(clients) && /tone: c\.status === "pending" \? "warn"/.test(clients), "Pending stays visible as an onboarding note, apart from health");
   for (const filter of ['["online", "Online"]', '["offline", "Offline"]', '["incompatible", "Incompatible"]']) assert.ok(clients.includes(filter), `filter ${filter}`);
@@ -248,13 +222,14 @@ test("Clients status: Online, Offline and Incompatible come from the Server's fa
 test("Clients actions: Update Client only when the Server's facts allow it and through the Server endpoint; Rotate Key needs a compatible online Client", () => {
   const clients = uiSource["clients.ts"] as string;
   assert.equal(clients.match(/UI\.button\("Update Client"/g)?.length, 1, "one Update Client action");
-  assert.ok(/act\(base \+ "\/update", "Update requested[^"]*"\)/.test(clients), "it calls the Server update endpoint and nothing else");
+  assert.ok(/act\(clientRoute\(c\.client_id, "update"\), "Update requested[^"]*"\)/.test(clients), "it calls the Server update endpoint and nothing else");
   assert.ok(/updateBlock = \(c\) => \(!c\.online \?[^;]*c\.update_available === false \?[^;]*c\.update_capable !== true \?[^;]*c\.current_update \? "An update is already in progress"/.test(clients), "online, update_capable and no attempt in flight (a terminal failure allows a retry), each with a truthful reason");
   assert.ok(/update\.disabled = true; update\.title = blocked/.test(clients), "an unavailable update is disabled with its reason");
   assert.ok(/if \(state !== "online"\) \{ rotate\.disabled = true;/.test(clients) && /An incompatible client cannot rotate its key/.test(clients), "an incompatible management-only Client does not offer Rotate Key");
   assert.ok(/restarting: "Restarting: update result pending"/.test(clients) && !/restarting: "Update applied/.test(clients), "restarting is never labeled applied");
   assert.ok(/applied: "Update applied"/.test(clients) && /c\.last_update_result \? detail\(lastUpdateText\(c\.last_update_result, !!c\.current_update\)/.test(clients) && /"Previous update "/.test(clients), "the terminal result renders from the Server's own field, as the previous one while a retry runs");
   assert.ok(!/client_build\s*[!=]==?\s*serverBuild|update_available\s*=[^=]/.test(clients), "the browser compares no build");
+  assert.ok(!/protocol_version\s*[!=]==?|[!=]==?\s*serverProtocol/.test(clients), "the browser compares no protocol: compatibility is the Server's field");
   for (const text of ["Update requested\u2026", "Update failed"]) assert.ok(clients.includes(text.replace("\\u2026", "\u2026")), text);
   assert.ok(/api\("POST", path\)/.test(clients) && /r\.json\.problems \|\| \[r\.json\.result/.test(clients), "a Server refusal (409/422) is shown as it is");
 });
@@ -263,9 +238,9 @@ test("Clients Auto Update: one per-Client toggle on the shared primitive, a narr
   const clients = uiSource["clients.ts"] as string;
   assert.equal(clients.match(/cellToggle\("Auto Update"/g)?.length, 1, "one Auto Update toggle per row");
   assert.ok(/cellToggle\("Auto Update",[^\n]*c\.auto_update === true, \(on\) => saveAutoUpdate\(c\.client_id, on\)\)/.test(clients), "checked from the Server's c.auto_update");
-  assert.ok(/api\("PUT", "\/admin\/api\/clients\/" \+ encodeURIComponent\(clientId\) \+ "\/auto-update", \{ auto_update: on \}\)/.test(clients), "the narrow PUT with exactly { auto_update }");
+  assert.ok(/api\("PUT", clientRoute\(clientId, "auto-update"\), \{ auto_update: on \}\)/.test(clients), "the narrow PUT with exactly { auto_update }");
   assert.ok(/async function saveAutoUpdate[\s\S]*?await load\(true\);\s*\}/.test(clients), "success and failure both reload the canonical value");
-  assert.ok(!/\/admin\/api\/config/.test(clients), "the Clients screen never rewrites the whole configuration");
+  assert.ok(!/ROUTES\.config/.test(clients), "the Clients screen never rewrites the whole configuration");
   assert.equal(clients.match(/UI\.button\("Update Client"/g)?.length, 1, "manual Update Client stays, unchanged");
   assert.ok(!/update\.disabled = [^;]*auto_update/.test(clients), "Auto Update never disables the manual update");
   assert.ok(!/client_build\s*[!=]==?\s*serverBuild|setInterval|canary/i.test(clients), "no build comparison, polling scheduler or canary in the browser");
@@ -289,7 +264,7 @@ test("shared primitives: sticky table header and semantic toggle live once in co
 test("Clients API: the view carries the Server build and a counts partition that adds up with Incompatible", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "reach-148-"));
   const config = new ServerConfigStore(path.join(dir, "config.json"));
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-9" });
   const proposals = new ProposalStore({ path: path.join(dir, "proposal.json"), config, connections });
   const server = createServer(createAdminHandler({ config, connections, proposals, serverBuild: "srv-9" }));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
@@ -334,13 +309,13 @@ test("a periodic refresh keeps the list position: the table scroll container's s
   assert.doesNotThrow(() => redraw(host, "empty state"), "no scroll container yet: nothing to restore");
 });
 
-test("Clients and Projects redraw their table through the shared helper, and the refresh interval is untouched", () => {
-  for (const file of ["clients.ts", "projects.ts"]) {
+test("Clients, Projects and Logs redraw their table through the shared helper, and the refresh interval is untouched", () => {
+  for (const file of ["clients.ts", "projects.ts", "logs.ts"]) {
     const text = readFileSync(path.join(import.meta.dirname, "..", "src", "admin-ui", file), "utf8");
     assert.match(text, /UI\.redraw\(tableHost, UI\.card\(\{ variant: "table"/, `${file} redraws the table through UI.redraw`);
     assert.doesNotMatch(text, /tableHost\.replaceChildren\(UI\.card/, `${file} no longer rebuilds the table container directly`);
   }
-  assert.match(readFileSync(path.join(import.meta.dirname, "..", "src", "admin-ui", "shell.ts"), "utf8"), /setInterval\(\(\) => \{ fn\(\); refreshVersion\(\); \}, 5000\)/);
+  assert.match(readFileSync(path.join(import.meta.dirname, "..", "src", "admin-ui", "shell.ts"), "utf8"), /setInterval\(\(\) => \{ pollFn\(\); refreshVersion\(\); \}, refreshMs\)/);
 });
 
 test("Clients rows: the name is the identity, the id stays searchable in a tooltip, Online counts the session from connected_since, Update is off when the Server says current", () => {
@@ -380,7 +355,7 @@ test("Clients table: the unlabeled Access and Auto Update toggles render in thei
   } as Record<string, unknown>, { get: (t, k: string) => t[k] ?? ((...args: unknown[]) => node(k, args)) });
   const client = { client_id: "c1", status: "enabled", auto_update: false, online: true, fingerprint: "" };
   const api = async (...args: unknown[]) => { calls.push(args); return { ok: true, json: { server_build: "b", counts: {}, clients: [client] } }; };
-  const render = new Function("UI", "api", "say", "clock", "ago", "every", "document", `${CLIENTS_JS}; return renderClients;`)(
+  const render = new Function("UI", "api", "say", "clock", "ago", "every", "document", `${ROUTES_JS}${CLIENTS_JS}; return renderClients;`)(
     ui, api, () => {}, () => "", () => "", () => {}, { activeElement: null }) as (view: unknown) => Promise<void>;
   await render(node("view"));
 
@@ -393,16 +368,36 @@ test("Clients table: the unlabeled Access and Auto Update toggles render in thei
   assert.deepEqual(calls.filter((c) => c[0] !== "GET"), [["POST", "/admin/api/clients/c1/disable"], ["PUT", "/admin/api/clients/c1/auto-update", { auto_update: true }]]);
 });
 
+test("Projects access toggle: the accessible name identifies the Client, in both states, and shows no visible label", () => {
+  const nameOf = (checked: boolean, accessibleName?: string) => {
+    const attrs: Record<string, string> = {};
+    const el = (tag: string) => ({ tag, setAttribute: (k: string, v: string) => { attrs[k] = v; }, addEventListener() {} });
+    const ui = new Function(`${COMPONENT_JS}; return UI;`)() as { el: unknown; toggle(...args: unknown[]): unknown };
+    ui.el = el;
+    ui.toggle("", checked, () => {}, accessibleName);
+    return attrs["aria-label"];
+  };
+  assert.deepEqual([nameOf(true, "Client access: Argus"), nameOf(false, "Client access: Argus")], ["Client access: Argus", "Client access: Argus"]);
+  assert.deepEqual([nameOf(true), nameOf(false)], ["On", "Off"], "callers without a name keep their behaviour");
+  assert.match(uiSource["projects.ts"] as string, /UI\.toggle\("", c\.enabled, \(on\) => setAccess\(c, on\), "Client access: " \+ \(c\.display_name \|\| c\.client_id\)\)/);
+});
+
 test("Clients Status shows the standing policy refusal with project and count, and nothing once it is gone", () => {
-  const refusalText = new Function("ago", `${CLIENTS_JS}; return refusalText;`)(() => "5s ago") as (r: object) => string;
+  const refusalText = new Function("ago", `${ROUTES_JS}${CLIENTS_JS}; return refusalText;`)(() => "5s ago") as (r: object) => string;
   assert.equal(refusalText({ reason: "OUTSIDE_ROOT", project_id: "reach", refused_at: 1, occurrences: 4 }), "Policy refused: OUTSIDE_ROOT · project reach · repeated 4× · 5s ago");
   assert.equal(refusalText({ reason: "INTERNAL", refused_at: 1, occurrences: 1 }), "Policy refused: INTERNAL · 5s ago");
   assert.match(uiSource["clients.ts"] as string, /c\.policy_refusal \? detail\(refusalText\(c\.policy_refusal\), "bad"\) : "",/);
 });
 
 test("Clients Retire asks for an explicit confirmation naming the client id before it posts", () => {
-  const retireWarning = new Function(`${CLIENTS_JS}; return retireWarning;`)() as (c: object) => string;
+  const retireWarning = new Function(`${ROUTES_JS}${CLIENTS_JS}; return retireWarning;`)() as (c: object) => string;
   const text = retireWarning({ client_id: "box-1", display_name: "Box" });
   assert.match(text, /Retire client box-1 \(Box\)\?.*cannot be restored.*Pending/);
-  assert.match(uiSource["clients.ts"] as string, /if \(confirm\(retireWarning\(c\)\)\) act\(base \+ "\/retire"/);
+  assert.match(uiSource["clients.ts"] as string, /if \(confirm\(retireWarning\(c\)\)\) act\(clientRoute\(c\.client_id, "retire"\)/);
+});
+
+test("the served page script parses: a syntax error in any view would blank the whole Admin", () => {
+  const script = /<script>([\s\S]*)<\/script>/.exec(renderAdminPage())?.[1];
+  assert.ok(script);
+  assert.doesNotThrow(() => new Function(script));
 });

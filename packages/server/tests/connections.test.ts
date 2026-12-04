@@ -8,6 +8,7 @@ import WebSocket, { WebSocketServer } from "ws";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { ClientConnectionRegistry, createAdminHandler, hashCredential, ProposalStore, ServerConfigStore, type ConnectionOptions } from "../src/index.ts";
+import { PROTOCOL_VERSION } from "@reach-mcp/shared/wire";
 import { DESKTOP, LAPTOP, newIdentity, signedHello, type TestIdentity } from "./identity-fixture.ts";
 
 /** An editable view's client without the two read-only facts the edit schema does not accept. */
@@ -23,9 +24,9 @@ const configFile = path.join(dir, "config.json");
 const baseConfig = () => ({
   mcp_bearer_sha256: hashCredential("mcp-marker-" + "Kd40"),
   clients: [
-    { client_id: "laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", mode: "read_write" }, { project_id: "api", physical_root: "/srv/api", mode: "read_only" }] },
-    { client_id: "desktop", enabled: true, public_key: DESKTOP.publicKey, projects: [{ project_id: "web", physical_root: "/home/u/web", mode: "read_only" }] },
-    { client_id: "off", enabled: false, public_key: newIdentity().publicKey, projects: [{ project_id: "p", physical_root: "/x", mode: "read_only" }] },
+    { client_id: "laptop", enabled: true, public_key: LAPTOP.publicKey, projects: [{ project_id: "web", physical_root: "/srv/web", capabilities: { read: true, write: true, execute: false } }, { project_id: "api", physical_root: "/srv/api", capabilities: { read: true, write: false, execute: false } }] },
+    { client_id: "desktop", enabled: true, public_key: DESKTOP.publicKey, projects: [{ project_id: "web", physical_root: "/home/u/web", capabilities: { read: true, write: false, execute: false } }] },
+    { client_id: "off", enabled: false, public_key: newIdentity().publicKey, projects: [{ project_id: "p", physical_root: "/x", capabilities: { read: true, write: false, execute: false } }] },
   ],
 });
 const writeConfig = (config: unknown) => writeFileSync(configFile, JSON.stringify(config));
@@ -62,7 +63,7 @@ async function setup(extra: Partial<ConnectionOptions> = {}) {
   const config = new ServerConfigStore(configFile);
   config.loadInitial();
   const c = clock();
-  const registry = new ClientConnectionRegistry({ config, serverBuild: "srv-1", isBuildCompatible: (b) => b.startsWith("ok-"), now: c.now, schedule: c.schedule, requestTimeoutMs: 5000, maxPendingRequests: 3, ...extra });
+  const registry = new ClientConnectionRegistry({ config, serverBuild: "srv-1", now: c.now, schedule: c.schedule, requestTimeoutMs: 5000, maxPendingRequests: 3, ...extra });
   const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   wss.on("connection", (socket, req) => registry.accept(socket, req.socket.remoteAddress));
   await new Promise<void>((r) => wss.once("listening", () => r()));
@@ -78,7 +79,7 @@ async function setup(extra: Partial<ConnectionOptions> = {}) {
       const frame = JSON.parse(d.toString()) as Frame;
       frames.push(frame);
       if (frame.kind !== "challenge" || opts.hello === null) return;
-      const hello = opts.hello ?? signedHello(opts.identity ?? LAPTOP, id, frame.nonce!, { client_build: opts.build ?? "ok-1", ...opts.extra });
+      const hello = opts.hello ?? signedHello(opts.identity ?? LAPTOP, id, frame.nonce!, { client_build: opts.build ?? "ok-1", ...(opts.build?.startsWith("old-") ? PRE_PROTOCOL : {}), ...opts.extra });
       ws.send(typeof hello === "string" || Buffer.isBuffer(hello) ? hello : JSON.stringify(hello));
     });
     ws.on("error", () => undefined);
@@ -100,6 +101,8 @@ const until = async (cond: () => boolean, what: string) => {
 const answer = (client: { ws: WebSocket; frames: Frame[] }, request: { request_id?: string }, extra: object = {}) =>
   client.ws.send(JSON.stringify({ kind: "response", request_id: request.request_id, ok: true, result: { op: "fs_list", path: "", entries: [], truncated: false }, ...extra }));
 const requests = (client: { frames: Frame[] }) => client.frames.filter((f) => f.kind === "request");
+// An "old-" build stands for a pre-protocol Client: its hello carries no protocol_version (JSON drops the undefined field).
+const PRE_PROTOCOL = { protocol_version: undefined };
 const code = (frames: Frame[]) => frames.find((f) => f.kind === "reject")?.error?.code;
 
 test("admission: challenge first, then welcome and the full policy snapshot; the session is online", async () => {
@@ -275,16 +278,44 @@ test("Rotate Key: only the Client's public key comes back and is STAGED next to 
   await t.done();
 });
 
-test("build gate: an incompatible opaque build from a Client that is not Enabled is refused with both identifiers and no protocol number", async () => {
+test("protocol gate: a pre-protocol hello from a Client that is not Enabled is refused with both protocol versions and both builds, and never registered", async () => {
   const t = await setup();
-  const stranger = newIdentity();
-  const c = await t.connect({ id: "newbox", identity: stranger, build: "old-9" });
+  const c = await t.connect({ id: "newbox", identity: newIdentity(), build: "old-9" });
   await c.closed;
   const reject = c.frames.find((f) => f.kind === "reject")!;
-  assert.equal(reject.error!.code, "INCOMPATIBLE_BUILD");
-  assert.deepEqual(reject.error!.details, { client_build: "old-9", server_build: "srv-1" });
+  assert.equal(reject.error!.code, "INCOMPATIBLE_BUILD", "the code pre-protocol Clients already treat as terminal");
+  assert.deepEqual(reject.error!.details, { client_protocol: "missing", server_protocol: PROTOCOL_VERSION, client_build: "old-9", server_build: "srv-1" });
   assert.equal(reject.server_build, "srv-1");
-  assert.ok(!/protocol|version/i.test(JSON.stringify(reject)));
+  assert.deepEqual(t.registry.status(), []);
+  await t.done();
+});
+
+test("protocol gate: compatibility is exact protocol-version equality, independent of the build", async () => {
+  const t = await setup();
+  const otherBuild = await t.connect({ build: "any-other-build-7" });
+  await until(() => otherBuild.frames.length === 3, "welcome and policy");
+  assert.deepEqual(t.registry.status().map((s) => [s.client_build, s.protocol_version, s.compatible]), [["any-other-build-7", PROTOCOL_VERSION, true]], "a different build with the same protocol is compatible");
+  assert.equal(otherBuild.frames[2]!.kind, "policy_sync");
+  otherBuild.ws.close();
+  await otherBuild.closed;
+  await until(() => t.registry.status().length === 0, "closed");
+  const sameBuildOtherProtocol = await t.connect({ build: "srv-1", extra: { protocol_version: PROTOCOL_VERSION + 1 } });
+  await until(() => sameBuildOtherProtocol.frames.some((f) => f.kind === "welcome"), "welcome");
+  assert.deepEqual(t.registry.status().map((s) => [s.client_build, s.protocol_version, s.compatible]), [["srv-1", PROTOCOL_VERSION + 1, false]], "the same build with another protocol is incompatible");
+  const refused = await t.registry.route("laptop", "web", { op: "fs_list", path: "" });
+  assert.equal(!refused.ok && refused.error.code, "INCOMPATIBLE_BUILD");
+  assert.equal(!refused.ok && refused.error.details?.["client_protocol"], PROTOCOL_VERSION + 1);
+  assert.equal(t.registry.syncPolicy("laptop"), false);
+  await t.done();
+});
+
+test("protocol gate: a malformed protocol_version fails the hello closed and opens no session", async () => {
+  const t = await setup();
+  for (const bad of ["1", 0, 1.5, -1, null]) {
+    const c = await t.connect({ extra: { protocol_version: bad } });
+    await c.closed;
+    assert.equal(code(c.frames), "BAD_REQUEST", String(bad));
+  }
   assert.deepEqual(t.registry.status(), []);
   await t.done();
 });
@@ -391,7 +422,7 @@ test("syncPolicy sends the new full snapshot after a reload; a removed project d
   const c = await t.connect();
   await until(() => c.frames.length === 3, "admitted");
   const next = baseConfig();
-  next.clients[0]!.projects = [{ project_id: "only", physical_root: "/srv/only", mode: "read_only" }];
+  next.clients[0]!.projects = [{ project_id: "only", physical_root: "/srv/only", capabilities: { read: true, write: false, execute: false } }];
   writeConfig(next);
   t.config.reload();
   t.registry.syncAllPolicies();
@@ -417,6 +448,24 @@ test("routing fails before sending for unknown or disabled clients, unknown proj
   assert.match(await fail("desktop", "web"), /NOT_FOUND:client is offline/);
   assert.match(await fail("desktop", "api"), /unknown project/, "another client's project name is not valid here");
   assert.equal(requests(c).length, 0, "nothing reached the socket");
+  await t.done();
+});
+
+test("a missing capability answers DENIED before anything is sent; the current configuration decides", async () => {
+  const t = await setup();
+  const c = await t.connect();
+  await until(() => c.frames.length === 3, "admitted");
+  const denied = await t.registry.route("laptop", "api", { op: "fs_write", path: "a", content: "x" });
+  assert.ok(!denied.ok && denied.error.code === "DENIED");
+  const next = baseConfig();
+  next.clients[0]!.projects[0]!.capabilities = { read: false, write: true, execute: false };
+  writeConfig(next);
+  t.config.reload();
+  const revoked = await t.registry.route("laptop", "web", { op: "git_read", git: { action: "status" } });
+  assert.ok(!revoked.ok && revoked.error.code === "DENIED");
+  assert.equal(requests(c).length, 0, "nothing reached the socket");
+  void t.registry.route("laptop", "web", { op: "fs_write", path: "a", content: "x" });
+  await until(() => requests(c).length === 1, "an allowed operation is sent");
   await t.done();
 });
 
@@ -497,7 +546,7 @@ test("the pending bound and duplicate in-flight ids are refused deterministicall
 
 test("an invalid option is refused, and the connection registry keeps to routing: no filesystem, MCP, UI or database", () => {
   const config = new ServerConfigStore(configFile);
-  assert.throws(() => new ClientConnectionRegistry({ config, serverBuild: "s", isBuildCompatible: () => true, staleMs: 0 }), RangeError);
+  assert.throws(() => new ClientConnectionRegistry({ config, serverBuild: "s", staleMs: 0 }), RangeError);
   const src = path.join(import.meta.dirname, "..", "src");
   const text = readFileSync(path.join(src, "connections.ts"), "utf8");
   assert.ok(!/node:fs|node:child_process|sqlite|express|fastify|\/mcp\b/.test(text));
@@ -613,10 +662,62 @@ test("policy snapshots carry the live Client timing so a connected Client can fo
   const c = await t.connect();
   await until(() => c.frames.length === 3, "admitted");
   const live = { ...RUNTIME_DEFAULTS, heartbeat_interval_ms: 5_000, stale_ms: 20_000, reconnect_initial_ms: 200 };
-  t.config.applyEdit({ runtime: live, clients: t.config.editableView().clients.map(editableClient) });
+  const client_logging = { level: "DEBUG" as const };
+  t.config.applyEdit({ runtime: live, client_logging, clients: t.config.editableView().clients.map(editableClient) });
   t.registry.syncAllPolicies();
   await until(() => c.frames.length === 4, "second policy snapshot");
+  assert.deepEqual((c.frames[3] as { logging?: unknown }).logging, t.config.clientLoggingSettings());
+  assert.equal(t.config.clientLoggingSettings().level, "DEBUG");
   assert.deepEqual((c.frames[3] as { runtime?: unknown }).runtime, clientRuntimeOf(live));
+  await t.done();
+});
+
+test("forwarded Client log lines are attributed to the authenticated Client, written once and acknowledged", async () => {
+  const written: string[] = [];
+  const t = await setup({ logger: { log: (level, component, message) => void written.push(`${level} ${component} ${message}`) } });
+  const c = await t.connect();
+  await until(() => c.frames.length === 3, "admitted");
+  const line = "2026-01-01T00:00:00.000Z ERROR main startup failed";
+  for (let i = 0; i < 2; i++) c.ws.send(JSON.stringify({ kind: "log_events", lines: [line] }));
+  await until(() => c.frames.filter((f) => f.kind === "log_ack").length === 2, "both acknowledged");
+  assert.deepEqual(written.filter((w) => w.includes("startup failed")), [`ERROR client client_id=laptop ${line}`]);
+  await t.done();
+});
+
+test("log replay dedupe survives an ordinary reconnect, is dropped by retire, and never touches another Client (Issue #285)", async () => {
+  const written: string[] = [];
+  const t = await setup({ logger: { log: (level, component, message) => void written.push(`${level} ${component} ${message}`) } });
+  const line = "2026-01-01T00:00:00.000Z ERROR main startup failed";
+  const logged = (id: string) => written.filter((w) => w === `ERROR client client_id=${id} ${line}`).length;
+  const sendLine = async (c: Awaited<ReturnType<typeof t.connect>>, acks: number) => {
+    c.ws.send(JSON.stringify({ kind: "log_events", lines: [line] }));
+    await until(() => c.frames.filter((f) => f.kind === "log_ack").length === acks, "acknowledged");
+  };
+  const laptop = await t.connect();
+  const desktop = await t.connect({ id: "desktop", identity: DESKTOP });
+  await until(() => laptop.frames.length === 3 && desktop.frames.length === 3, "admitted");
+  await sendLine(laptop, 1);
+  await sendLine(desktop, 1);
+  laptop.ws.close();
+  await laptop.closed;
+  await until(() => !t.registry.status().some((s) => s.client_id === "laptop"), "laptop offline");
+  const again = await t.connect();
+  await until(() => again.frames.length === 3, "reconnected");
+  await sendLine(again, 1);
+  assert.equal(logged("laptop"), 1, "an ordinary reconnect replays the line without writing it twice");
+  t.config.retireClient("laptop");
+  t.registry.forget("laptop");
+  await again.closed;
+  const pending = await t.connect();
+  await pending.closed;
+  assert.equal(t.config.admissionOf("laptop")?.status, "pending");
+  t.config.setClientEnabled("laptop", true);
+  const reborn = await t.connect();
+  await until(() => reborn.frames.length === 3, "re-registered and admitted");
+  await sendLine(reborn, 1);
+  assert.equal(logged("laptop"), 2, "the same line in the new lifecycle is fresh and written once");
+  await sendLine(desktop, 2);
+  assert.equal(logged("desktop"), 1, "retiring laptop did not clear desktop's dedupe");
   await t.done();
 });
 
@@ -688,7 +789,7 @@ test("update: a state reported without an update asked is ignored, and the slot 
 });
 
 test("update: a Client already on the Server's build is refused as current and nothing is sent; the Admin view says so and keeps connected_since apart from the heartbeat", async () => {
-  const t = await setup({ isBuildCompatible: (b) => b.startsWith("ok-") || b === "srv-1" });
+  const t = await setup();
   const c = await t.connect({ build: "srv-1", extra: { update_capable: true } });
   await until(() => c.frames.length === 3, "admitted");
   assert.equal(t.registry.requestUpdate("laptop"), "current");
@@ -714,8 +815,11 @@ test("update: a Client already on the Server's build is refused as current and n
   assert.deepEqual([post.status, await post.json()], [409, { ok: false, result: "current" }], "the endpoint refuses explicitly");
   const old = await t.connect({ id: "desktop", identity: DESKTOP, build: "ok-0", extra: { update_capable: true } });
   await until(() => old.frames.length === 3, "second admitted");
-  const stale = ((await (await fetch(base)).json()) as { clients: { client_id: string; update_available: boolean | null }[] }).clients.find((x) => x.client_id === "desktop");
-  assert.equal(stale?.update_available, true, "a Client on another build can be updated");
+  const listing = (await (await fetch(base)).json()) as { server_protocol: number; clients: { client_id: string; compatible: boolean | null; protocol_version: number | null; update_available: boolean | null }[] };
+  const stale = listing.clients.find((x) => x.client_id === "desktop");
+  assert.equal(listing.server_protocol, PROTOCOL_VERSION, "the Server publishes its own protocol version");
+  assert.deepEqual([stale?.compatible, stale?.protocol_version], [true, PROTOCOL_VERSION], "another build on the same protocol is compatible");
+  assert.equal(stale?.update_available, true, "a Client on another build can be updated: update_available stays a build fact, never a protocol one");
   await new Promise<void>((r) => server.close(() => r()));
   server.closeAllConnections();
   await t.done();
@@ -734,7 +838,7 @@ test("update lifecycle: a state for another attempt id is ignored", async () => 
 });
 
 test("update lifecycle: reconnecting on the target build is NOT success; only a matching receipt applies it, a repeat is idempotent, a conflict changes nothing, a retry gets a fresh id", async () => {
-  const t = await setup({ isBuildCompatible: (b) => b.startsWith("ok-") || b === "srv-1" });
+  const t = await setup();
   const c = await t.connect({ extra: { update_capable: true } });
   await until(() => c.frames.length === 3, "admitted");
   assert.equal(t.registry.requestUpdate("laptop"), "accepted");
@@ -795,7 +899,7 @@ test("update lifecycle: after the Server lost its state an authenticated receipt
 });
 
 test("update view: a terminal result survives the disconnect, and a retry keeps it beside the new attempt until its own terminal result supersedes it", async () => {
-  const t = await setup({ isBuildCompatible: (b) => b.startsWith("ok-") || b === "srv-1" });
+  const t = await setup();
   const c = await t.connect({ extra: { update_capable: true } });
   await until(() => c.frames.length === 3, "admitted");
   assert.deepEqual(t.registry.updateView("laptop"), { current: null, last: null });
@@ -833,7 +937,7 @@ test("update view: a terminal result survives the disconnect, and a retry keeps 
 });
 
 test("update view: a failure reported before the handoff is also kept, and a request for the current build changes nothing", async () => {
-  const t = await setup({ isBuildCompatible: (b) => b.startsWith("ok-") || b === "srv-1" });
+  const t = await setup();
   const c = await t.connect({ extra: { update_capable: true } });
   await until(() => c.frames.length === 3, "admitted");
   assert.equal(t.registry.requestUpdate("laptop"), "accepted");
@@ -850,6 +954,20 @@ test("update view: a failure reported before the handoff is also kept, and a req
   await until(() => same.frames.length === 3, "on the server build");
   assert.equal(t.registry.requestUpdate("laptop"), "current");
   assert.deepEqual([t.registry.updateView("laptop").current, t.registry.updateView("laptop").last?.reason], [null, "verification"], "the refusal does not touch the terminal history, and the build alone creates no result");
+  await t.done();
+});
+
+test("update lifecycle: a Client busy with an older updater answers the new attempt failed/busy, which ends it and leaves no ghost attempt (Issue #286)", async () => {
+  const t = await setup();
+  const c = await t.connect({ extra: { update_capable: true } });
+  await until(() => c.frames.length === 3, "admitted");
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted");
+  await until(() => updateFrames(c).length === 1, "the command");
+  const id = updateIdOf(c);
+  updateState(c, id, { state: "failed", reason: "busy" });
+  await until(() => t.registry.updateView("laptop").last?.reason === "busy", "busy kept as the result of this attempt");
+  assert.deepEqual([t.registry.updateView("laptop").current, t.registry.updateView("laptop").last?.update_id], [null, id]);
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted", "the slot is free for a later retry");
   await t.done();
 });
 
@@ -921,7 +1039,7 @@ const optIn = (t: { config: ServerConfigStore; registry: ClientConnectionRegistr
   t.config.applyEdit({ clients: t.config.snapshot().clients.map((c) => ({ ...c, auto_update: ids.includes(c.client_id) })) });
   t.registry.syncAllPolicies();
 };
-const compatSrv = { isBuildCompatible: (b: string) => b.startsWith("ok-") || b === "srv-1" };
+const compatSrv = {};
 const settle = () => new Promise((r) => setTimeout(r, 40));
 
 test("auto update: only an opted-in, outdated, update-capable Client is asked, and the config change that opts it in is the trigger", async () => {
@@ -938,8 +1056,25 @@ test("auto update: only an opted-in, outdated, update-capable Client is asked, a
   await t.done();
 });
 
-test("auto update: one at a time; the next starts only after a durable applied receipt AND a healthy reconnect on the canonical build", async () => {
+const limitAutoUpdates = (t: Awaited<ReturnType<typeof setup>>, auto_update_concurrency: number) =>
+  t.config.applyEdit({ clients: t.config.snapshot().clients, runtime: { ...t.config.runtimeSettings(), auto_update_concurrency } });
+
+test("auto update: Clients update together within the configured bound, one attempt each; a stuck one only holds its own slot", async () => {
   const t = await setup(compatSrv);
+  const first = await t.connect({ extra: { update_capable: true } });
+  const second = await t.connect({ id: "desktop", identity: DESKTOP, extra: { update_capable: true } });
+  await until(() => first.frames.length === 3 && second.frames.length === 3, "admitted");
+  optIn(t, ["laptop", "desktop"]);
+  await until(() => updateFrames(first).length === 1 && updateFrames(second).length === 1, "the default bound starts both while neither has finished");
+  t.registry.syncAllPolicies();
+  await settle();
+  assert.deepEqual([updateFrames(first).length, updateFrames(second).length], [1, 1], "one attempt per Client");
+  await t.done();
+});
+
+test("auto update: bound one: the next starts only after a durable applied receipt AND a healthy reconnect on the canonical build", async () => {
+  const t = await setup(compatSrv);
+  limitAutoUpdates(t, 1);
   const first = await t.connect({ extra: { update_capable: true } });
   const second = await t.connect({ id: "desktop", identity: DESKTOP, extra: { update_capable: true } });
   await until(() => first.frames.length === 3 && second.frames.length === 3, "admitted");
@@ -963,8 +1098,9 @@ test("auto update: one at a time; the next starts only after a durable applied r
   await t.done();
 });
 
-test("auto update: a terminal failure pauses the rollout with no automatic retry, and a manual update is unchanged", async () => {
+test("auto update: a terminal failure frees its slot for the next Client and is never retried; a manual update is unchanged", async () => {
   const t = await setup(compatSrv);
+  limitAutoUpdates(t, 1);
   const first = await t.connect({ extra: { update_capable: true } });
   const second = await t.connect({ id: "desktop", identity: DESKTOP, extra: { update_capable: true } });
   await until(() => first.frames.length === 3 && second.frames.length === 3, "admitted");
@@ -972,11 +1108,11 @@ test("auto update: a terminal failure pauses the rollout with no automatic retry
   await until(() => updateFrames(first).length === 1, "asked");
   updateState(first, updateIdOf(first), { state: "failed", reason: "verification" });
   await until(() => t.registry.status().find((s) => s.client_id === "laptop")?.update?.state === "failed", "failed");
+  await until(() => updateFrames(second).length === 1, "the next Client takes the freed slot");
   t.registry.syncAllPolicies();
   await settle();
-  assert.deepEqual([updateFrames(first).length, updateFrames(second).length], [1, 0], "no retry of the failed Client and no next Client");
-  assert.equal(t.registry.requestUpdate("desktop"), "accepted", "the manual path still works");
-  await until(() => updateFrames(second).length === 1, "manual command");
+  assert.deepEqual([updateFrames(first).length, updateFrames(second).length], [1, 1], "no retry of the failed Client");
+  assert.equal(t.registry.requestUpdate("laptop"), "accepted", "the manual path still works");
   await t.done();
 });
 

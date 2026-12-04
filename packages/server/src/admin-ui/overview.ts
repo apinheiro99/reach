@@ -1,6 +1,5 @@
-// The Overview view: six counters, three status cards and three platform cards, built only from UI.* components and only from
-// facts the Server already answers (/admin/api/state and /admin/api/clients). What the API does not expose yet (the OpenAI
-// tunnel, the private mount, recent administrative actions) is shown as an explicit "not exposed yet" state, never invented.
+// The Overview view: six counters, three status cards and three platform cards, built only from UI.* components. Live facts come
+// from the Server (/admin/api/state, /admin/api/clients and /admin/api/deployment); the deployment cards are built in deployment.ts.
 export const OVERVIEW_CSS = `
 .ov-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--gap)}
 .ov-mid{display:grid;grid-template-columns:435fr 450fr 435fr;gap:var(--gap);flex:1.15 1 0;min-height:17rem}
@@ -48,20 +47,20 @@ function donut(parts, total) {
 }
 
 async function renderOverview(view) {
-  const [state, list] = await Promise.all([api("GET", "/admin/api/state"), api("GET", "/admin/api/clients")]);
-  if (!state.ok || !list.ok) { view.replaceChildren(UI.card({ title: "Overview", icon: "info", children: [UI.unavailable("The Server did not answer the state request.")] })); return; }
+  const [state, list, deployment] = await Promise.all([api("GET", ROUTES.state), api("GET", ROUTES.clients), api("GET", ROUTES.deployment)]);
+  if (!state.ok || !list.ok || !deployment.ok) { view.replaceChildren(UI.card({ title: "Overview", icon: "info", children: [UI.unavailable("The Server did not answer the state request.")] })); return; }
   const h = state.json.health;
+  const dep = deployment.json;
   const clients = list.json.clients;
-  const { total, online, enabled, pending, disabled } = list.json.counts;
-  const count = { enabled, pending, disabled };
+  const { total, online, incompatible, offline, enabled, pending, disabled } = list.json.counts;
 
   const stats = UI.el("div", { className: "ov-stats" },
     UI.stat({ icon: "users", value: total, label: "Total Clients" }),
-    UI.stat({ icon: "check-circle", value: count.enabled, label: "Enabled", tone: "ok" }),
-    UI.stat({ icon: "clock", value: count.pending, label: "Pending", tone: "warn" }),
-    UI.stat({ icon: "ban", value: count.disabled, label: "Disabled", tone: "bad" }),
+    UI.stat({ icon: "check-circle", value: enabled, label: "Enabled", tone: "ok" }),
+    UI.stat({ icon: "clock", value: pending, label: "Pending", tone: "warn" }),
+    UI.stat({ icon: "ban", value: disabled, label: "Disabled", tone: "bad" }),
     UI.stat({ icon: "wifi", value: online, label: "Online", tone: "ok" }),
-    UI.stat({ icon: "wifi-off", value: total - online, label: "Offline" }));
+    UI.stat({ icon: "wifi-off", value: offline, label: "Offline" }));
 
   const legendRow = (tone, label, n) => {
     const row = UI.row({ title: label, aside: n + " (" + (total ? Math.round((n / total) * 100) : 0) + "%)" });
@@ -70,9 +69,9 @@ async function renderOverview(view) {
     row.prepend(dot);
     return row;
   };
-  const legend = UI.el("div", { className: "legend" }, legendRow("ok", "Enabled", count.enabled), legendRow("warn", "Pending", count.pending), legendRow("bad", "Disabled", count.disabled));
-  const status = UI.card({ icon: "users", title: "Client Status", subtitle: "Distribution of clients by access status", children: [
-    UI.el("div", { className: "donut-wrap" }, donut([{ tone: "ok", count: count.enabled }, { tone: "warn", count: count.pending }, { tone: "bad", count: count.disabled }], total), legend)] });
+  const legend = UI.el("div", { className: "legend" }, legendRow("ok", "Online", online), legendRow("warn", "Incompatible", incompatible), legendRow("bad", "Offline", offline));
+  const status = UI.card({ icon: "users", title: "Client Status", subtitle: "Distribution of clients by operational status", children: [
+    UI.el("div", { className: "donut-wrap" }, donut([{ tone: "ok", count: online }, { tone: "warn", count: incompatible }, { tone: "bad", count: offline }], total), legend)] });
 
   const name = (c) => c.display_name || c.client_id;
   const recent = clients.filter((c) => c.last_seen).sort((a, b) => b.last_seen - a.last_seen).slice(0, 4);
@@ -88,10 +87,6 @@ async function renderOverview(view) {
     healthRow("wifi", "Client connections", UI.pill(h.clients.connected + " connected", h.clients.connected ? "ok" : undefined)),
     healthRow("pulse", "Requests", UI.pill(h.requests.completed + " done" + (failed ? " · " + failed + " failed" : ""), failed ? "warn" : "ok"))] });
 
-  const tunnel = UI.card({ icon: "tunnel", title: "OpenAI Tunnel", subtitle: "Connection to OpenAI (ChatGPT / Assistants)", children: [UI.unavailable("Tunnel status is not exposed by the Server yet")] });
-  const mount = UI.card({ icon: "folder", title: "Private Mount", subtitle: "Project storage (persistent)", children: [UI.unavailable("Mount status and usage are not exposed by the Server yet")] });
-  const actions = UI.card({ icon: "bolt", title: "Latest Actions", subtitle: "Recent administrative actions on clients and platform", children: [UI.unavailable("The action history is not exposed by the Server yet")] });
-
-  view.replaceChildren(stats, UI.el("div", { className: "ov-mid" }, status, activity, health), UI.el("div", { className: "ov-bottom" }, tunnel, mount, actions));
+  view.replaceChildren(stats, UI.el("div", { className: "ov-mid" }, status, activity, health), UI.el("div", { className: "ov-bottom" }, tunnelCard(dep, state.json.health.server_build), privateMountCard(dep), latestActionsCard(dep)));
 }
 `;

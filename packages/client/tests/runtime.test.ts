@@ -59,7 +59,7 @@ test("the client process exits with the dedicated refused code and a safe diagno
       const frame = JSON.parse(data.toString()) as { kind: string; client_nonce?: string };
       const nonce = String(frame.client_nonce);
       if (frame.kind === "auth_begin") return void socket.send(JSON.stringify({ kind: "server_auth", proof: serverProof("auth", nonce, challenge) }));
-      socket.send(JSON.stringify({ kind: "reject", error: { code: "INCOMPATIBLE_BUILD", message: "client build is not accepted" }, proof: serverProof("reject:INCOMPATIBLE_BUILD", nonce, challenge) }));
+      socket.send(JSON.stringify({ kind: "reject", error: { code: "INCOMPATIBLE_BUILD", message: "client build is not accepted", details: { client_build: "old-build", server_build: "new-build" } }, proof: serverProof("reject:INCOMPATIBLE_BUILD", nonce, challenge) }));
     });
   });
   const file = bootstrapFile(`ws://127.0.0.1:${(wss.address() as { port: number }).port}/client`);
@@ -71,5 +71,7 @@ test("the client process exits with the dedicated refused code and a safe diagno
   await new Promise<void>((resolve) => wss.close(() => resolve()));
   assert.equal(status, 3, "a distinct exit code the service unit does not restart on");
   assert.ok(stderr.includes("INCOMPATIBLE_BUILD") && stderr.includes("client build is not accepted"), stderr);
+  assert.ok(stderr.includes("client_build=old-build") && stderr.includes("server_build=new-build"), "the diagnostic names both builds");
+  assert.equal(stderr.match(/INCOMPATIBLE_BUILD/g)?.length, 1, "one diagnostic, not a duplicate");
   assert.ok(!stderr.includes(CREDENTIAL), "the diagnostic never carries the private key");
 });

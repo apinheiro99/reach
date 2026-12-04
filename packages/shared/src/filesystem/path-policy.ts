@@ -63,12 +63,8 @@ const INHERITED_DENY_GLOBS = [
 const ENV_GLOBS = ["**/.env", "**/.env.*", "**/*.env"];
 const ENV_TEMPLATE_BASENAME = /^(?:\.env\.(?:example|sample|template|dist|defaults?)|(?:example|sample|template)\.env|\.env\.[a-z0-9_-]+\.(?:example|sample|template))$/i;
 
-const regexCache = new Map<string, RegExp>();
-
 /** Glob to RegExp over a posix relative path. `**` crosses `/`, `*` and `?` do not. Case-insensitive. */
 export function globToRegExp(glob: string): RegExp {
-  const cached = regexCache.get(glob);
-  if (cached) return cached;
   let re = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i] as string;
@@ -83,9 +79,7 @@ export function globToRegExp(glob: string): RegExp {
     } else if (c === "?") re += "[^/]";
     else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   }
-  const compiled = new RegExp(`^${re}$`, "i");
-  regexCache.set(glob, compiled);
-  return compiled;
+  return new RegExp(`^${re}$`, "i");
 }
 
 export type PathPolicy = { isDenied(relPath: string): boolean; denyGlobs: string[] };

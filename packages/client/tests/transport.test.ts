@@ -7,10 +7,11 @@ import path from "node:path";
 import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { importPrivateKey } from "@reach-mcp/shared/identity";
 import { generateIdentityKey, newNonce, verifyClientAuth } from "@reach-mcp/shared/identity";
-import { ClientHello } from "@reach-mcp/shared/wire";
+import { ClientHello, PROTOCOL_VERSION } from "@reach-mcp/shared/wire";
 import { clientNonceOf, SERVER_KEY, serverProof } from "./proof-fixture.ts";
 import { signTrustRotation } from "@reach-mcp/shared/identity";
 import { ClientDispatcher, ClientTransport, loadBootstrap, parseBootstrap, type FrameHandler, type TransportOptions } from "../src/index.ts";
+import { LogOutbox } from "../src/client-log.ts";
 
 const KEY = generateIdentityKey();
 /** The Client private key: the secret that must never appear in any state, error, URL or frame. */
@@ -132,6 +133,7 @@ test("auth: no credential on the upgrade or in the URL, one hello signed over th
   assert.equal(seen.headers["sec-websocket-protocol"], undefined, "no subprotocol");
   const hello = ClientHello.parse(seen.frames[0]);
   assert.deepEqual([hello.client_id, hello.client_build, hello.public_key], ["laptop-1", "build-1", KEY.publicKey]);
+  assert.equal(hello.protocol_version, PROTOCOL_VERSION, "the hello declares the shared protocol version, independent of the build");
   assert.equal(verifyClientAuth(hello.public_key, seen.nonce, hello.client_nonce!, "laptop-1", hello.signature), true, "the signature proves possession over this connection's challenge");
   assert.equal(hello.display_name, suggestClientDisplayName(), "the hello carries the hostname suggestion, never part of the signed identity");
   assert.ok(!JSON.stringify(seen.frames).includes(CRED), "the private key never travels");
@@ -422,7 +424,7 @@ const readyProject = path.join(root, "proj");
 mkdirSync(readyProject, { recursive: true });
 writeFileSync(path.join(readyProject, "a.txt"), "alpha\n");
 const policyFrame = (...policies: object[]) => ({ kind: "policy_sync", policies });
-const goodPolicy = { project_id: "p1", physical_root: readyProject, mode: "read_only" };
+const goodPolicy = { project_id: "p1", physical_root: readyProject, capabilities: { read: true, write: false, execute: false } };
 const request = (id: string, operation: object, project_id = "p1") => ({ kind: "request", request_id: id, project_id, operation });
 const outcomesOf = (seen: Seen) => (seen.frames as { kind: string }[]).filter((f) => f.kind === "policy_result");
 const responsesOf = (seen: Seen) => (seen.frames as { kind: string }[]).filter((f) => f.kind === "response") as unknown as { request_id: string; ok: boolean; result?: { op: string }; error?: { code: string } }[];
@@ -433,7 +435,7 @@ const welcomingServer = (frames: () => unknown[]) =>
 
 test("admitted: policy_sync then requests execute and each response carries its own request_id and op", async () => {
   const srv = await welcomingServer(() => [policyFrame(goodPolicy), request("a", { op: "fs_list" }), request("b", { op: "fs_read", path: "a.txt" }), request("c", { op: "fs_read", path: "missing.txt" }), request("d", { op: "fs_list" }, "unknown")]);
-  const dispatcher = new ClientDispatcher({ anchors: [root] });
+  const dispatcher = new ClientDispatcher();
   const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));
   t.start();
   await until(() => srv.seen[0]?.frames.length === 6, "the policy outcome and four responses");
@@ -469,25 +471,17 @@ test("admitted: slow and fast requests never cross their responses", async () =>
   await srv.close();
 });
 
-test("admitted: a project root inside the local anchor keeps the session, a root wider than the anchor drops it (the reach-mcp-dev flapping)", async () => {
-  const anchored = new ClientDispatcher({ anchors: [readyProject] });
-  const inside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: readyProject, mode: "read_only" })]);
-  const ok = new ClientTransport(boot(inside.port), opts(clock(), { handler: anchored }));
-  ok.start();
-  await until(() => anchored.projects().includes("reach"), "the in-anchor policy was applied");
-  assert.equal(ok.snapshot().state, "connected", "no drop, no reconnect loop");
-  assert.equal(inside.seen.length, 1, "one connection only");
-  ok.stop();
-  await inside.close();
-
-  const wider = new ClientDispatcher({ anchors: [readyProject] });
-  const outside = await welcomingServer(() => [policyFrame({ project_id: "reach", physical_root: path.dirname(readyProject), mode: "read_only" })]);
-  const bad = new ClientTransport(boot(outside.port), opts(clock(), { handler: wider }));
-  bad.start();
-  await until(() => bad.snapshot().state === "backoff", "the wider root is refused and the session dropped");
-  assert.deepEqual(wider.projects(), [], "nothing was applied");
-  bad.stop();
-  await outside.close();
+test("admitted: widening a project root to its parent keeps the session (the reach-mcp-dev flapping)", async () => {
+  const dispatcher = new ClientDispatcher();
+  const reachPolicy = (physical_root: string) => policyFrame({ project_id: "reach", physical_root, capabilities: { read: true, write: false, execute: false } });
+  const srv = await welcomingServer(() => [reachPolicy(readyProject), reachPolicy(path.dirname(readyProject))]);
+  const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));
+  t.start();
+  await until(() => srv.seen[0] !== undefined && outcomesOf(srv.seen[0]).length === 2, "both policies answered");
+  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }, { kind: "policy_result", state: "applied" }]);
+  assert.equal(t.snapshot().state, "connected", "no drop, no reconnect loop");
+  t.stop();
+  await srv.close();
 });
 
 test("admitted: a handler that throws anything else is reported INTERNAL without its text, then the Client reconnects; later frames are ignored", async () => {
@@ -508,16 +502,16 @@ test("admitted: a handler that throws anything else is reported INTERNAL without
 });
 
 test("admitted: a refused snapshot drops the connection and keeps the last good snapshot; a malformed frame fails closed without echo", async () => {
-  const escape = { project_id: "bad", physical_root: path.dirname(root), mode: "read_only" };
+  const escape = { project_id: "bad", physical_root: path.join(root, "nowhere"), capabilities: { read: true, write: false, execute: false } };
   const srv = await welcomingServer(() => [policyFrame(goodPolicy), policyFrame(goodPolicy, escape)]);
-  const dispatcher = new ClientDispatcher({ anchors: [root] });
+  const dispatcher = new ClientDispatcher();
   const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: dispatcher }));
   t.start();
   await until(() => t.snapshot().state === "backoff", "dropped after the refused snapshot");
   assert.equal(t.snapshot().lastError?.message, "policy snapshot refused");
   assert.deepEqual(dispatcher.projects(), ["p1"], "the previous snapshot is untouched");
   await until(() => outcomesOf(srv.seen[0]!).length === 2, "the refusal was written before the close");
-  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }, { kind: "policy_result", state: "refused", reason: "OUTSIDE_ROOT", project_id: "bad" }]);
+  assert.deepEqual(outcomesOf(srv.seen[0]!), [{ kind: "policy_result", state: "applied" }, { kind: "policy_result", state: "refused", reason: "NOT_FOUND", project_id: "bad" }]);
   t.stop();
   await srv.close();
 
@@ -610,7 +604,7 @@ test("rotate_key: the Client answers with only a candidate public key, keeps the
   writeFileSync(file, readFileSync(file, "utf8").replace("127.0.0.1:1", `127.0.0.1:${srv.port}`));
   const bootstrap = loadBootstrap(file, { allowInsecureWs: true });
   const c = clock();
-  const t = new ClientTransport(bootstrap, opts(c, { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const t = new ClientTransport(bootstrap, opts(c, { handler: new ClientDispatcher() }));
   t.start();
   await until(() => srv.seen[0]?.frames.length === 2, "the rotated answer");
   const answer = srv.seen[0]!.frames[1] as { kind: string; rotation_id: string; public_key: string };
@@ -638,7 +632,7 @@ test("rotate_key: the Client answers with only a candidate public key, keeps the
 test("rotate_committed for a rotation that was never asked fails closed and keeps the identity", async () => {
   const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "rotate_committed", rotation_id: "rot-0" })); }));
   const bootstrap = boot(srv.port);
-  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher() }));
   t.start();
   await until(() => t.snapshot().lastError?.message === "unexpected rotation commit", "commit refused");
   assert.equal(bootstrap.publicKey(), KEY.publicKey);
@@ -649,7 +643,7 @@ test("rotate_committed for a rotation that was never asked fails closed and keep
 test("rotate_key without a writable bootstrap fails closed without echoing anything and keeps the old identity", async () => {
   const srv = await server((s) => s.once("message", () => { welcome(s); s.send(JSON.stringify({ kind: "rotate_key", rotation_id: "rot-9" })); }));
   const bootstrap = boot(srv.port);
-  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const t = new ClientTransport(bootstrap, opts(clock(), { handler: new ClientDispatcher() }));
   t.start();
   await until(() => t.snapshot().lastError?.message === "key rotation failed", "rotation refused");
   assert.equal(bootstrap.publicKey(), KEY.publicKey, "the identity was not replaced");
@@ -684,16 +678,83 @@ test("transient loss and Pending/Disabled refusals never tell the owner of a ter
 test("live runtime from the Server: the welcome and a later policy snapshot replace the heartbeat and backoff, re-arming one heartbeat and never two", async () => {
   const live = { heartbeat_interval_ms: 7_000, stale_ms: 20_000, reconnect_initial_ms: 250, reconnect_max_ms: 5_000, reconnect_jitter: 0 };
   const later = { ...live, heartbeat_interval_ms: 9_000 };
-  const srv = await server((s) => s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, runtime: live, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), runtime: later })); }));
+  const logging = { level: "DEBUG", max_bytes: 4096, retention_days: 2 };
+  const srv = await server((s) => s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, runtime: live, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), runtime: later, logging })); }));
   const c = clock();
-  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher({ anchors: [root] }) }));
+  const applied: unknown[] = [];
+  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher(), onLogging: (settings) => applied.push(settings) }));
   try {
     t.start();
     await until(() => t.snapshot().state === "connected" && c.pending().length === 1 && c.pending()[0] === 9_000, "the later heartbeat interval replaced the first");
     assert.deepEqual(c.pending(), [9_000], "exactly one heartbeat timer");
+    assert.deepEqual(applied, [logging], "the Server's Client logging policy reaches the Client");
     for (const s of srv.sockets) s.terminate();
     await until(() => t.snapshot().state === "backoff", "backoff after loss");
     assert.deepEqual(c.pending(), [250], "the next retry uses the Server's reconnect_initial_ms with no jitter");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
+test("log forwarding under overflow: one batch until its delayed ACK, a lost connection replays that exact batch first (Issue #294)", async () => {
+  const outbox = new LogOutbox(Array.from({ length: 200 }, (_, i) => `old ${i}`));
+  const received: string[][][] = [];
+  const sockets: import("ws").WebSocket[] = [];
+  const logging = { level: "RUNNING", max_bytes: 4096, retention_days: 2 };
+  const srv = await server((s) => {
+    const mine: string[][] = [];
+    received.push(mine);
+    sockets.push(s);
+    s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), logging })); });
+    s.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as { kind: string; lines?: string[] };
+      if (frame.kind === "log_events") mine.push(frame.lines!);
+    });
+  });
+  const c = clock();
+  const t = new ClientTransport(boot(srv.port), opts(c, { handler: new ClientDispatcher(), outbox }));
+  try {
+    t.start();
+    await until(() => received[0]?.length === 1, "batch A");
+    const a = received[0]![0]!;
+    for (let i = 0; i < 120; i++) outbox.push(`new ${i}`);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(received[0]!.length, 1, "no second batch while A is unacknowledged");
+    sockets[0]!.terminate();
+    await until(() => t.snapshot().state === "backoff", "backoff after loss");
+    c.advance(1_000);
+    await until(() => received[1]?.length === 1, "replay on the new connection");
+    assert.deepEqual(received[1]![0], a, "the unacknowledged batch goes first, unchanged");
+    sockets[1]!.send(JSON.stringify({ kind: "log_ack" }));
+    await until(() => received[1]!.length === 2, "the next batch after the ACK");
+    assert.deepEqual([received[1]![1]![0], received[1]![1]!.length], ["old 170", 50], "the ACK removed A only; overflow had evicted the oldest unsent lines");
+  } finally {
+    t.stop();
+    await srv.close();
+  }
+});
+
+test("log lines are forwarded only after a snapshot with a logging policy, and the next batch waits for the acknowledgement", async () => {
+  const outbox = new LogOutbox(["earlier line"]);
+  const received: unknown[] = [];
+  const logging = { level: "RUNNING", max_bytes: 4096, retention_days: 2 };
+  const srv = await server((s) => {
+    s.once("message", () => { s.send(JSON.stringify({ kind: "welcome", server_build: "srv-1", compatible: true, proof: proofOf(s, "welcome") })); s.send(JSON.stringify({ ...policyFrame(), logging })); });
+    s.on("message", (data) => {
+      const frame = JSON.parse(data.toString()) as { kind: string };
+      if (frame.kind !== "log_events") return;
+      received.push(frame);
+      s.send(JSON.stringify({ kind: "log_ack" }));
+    });
+  });
+  const t = new ClientTransport(boot(srv.port), opts(clock(), { handler: new ClientDispatcher(), outbox }));
+  try {
+    t.start();
+    await until(() => received.length === 1, "the earlier tail");
+    outbox.push("live line");
+    await until(() => received.length === 2, "the live line");
+    assert.deepEqual(received, [{ kind: "log_events", lines: ["earlier line"] }, { kind: "log_events", lines: ["live line"] }]);
   } finally {
     t.stop();
     await srv.close();

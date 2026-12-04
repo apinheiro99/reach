@@ -2,13 +2,17 @@
 // deployment host; the host, credentials and paths are operator inputs (flags / environment), never defaults of this repository.
 //   node deploy/prod/deploy.ts deploy   --release <dir> --state <dir> --private-path <dir> --admin-bind <addr> --admin-allow-from <addr-or-cidr,...> [options]
 //   node deploy/prod/deploy.ts rollback --state <dir> --private-path <dir> --admin-bind <addr> --admin-allow-from <list> ... (uses the recorded previous deployment)
+//   (deploy and rollback: --tunnel off instead of the two tunnel flags runs the Server alone, for a direct-access installation)
 //   node deploy/prod/deploy.ts status   --state <dir>
 //   node deploy/prod/deploy.ts bootstrap --private-path <dir> --deployer-gid <gid>     (once per fresh host, as root)
 // The Server's whole persistent state (configuration, proposal, logs) lives under ONE host directory, --private-path, mounted at /reach-private.
 // State (<state>/state.json) keeps two known-good deployments, `current` and `previous`, each: build_id, repository_commit, image,
 // private_path (a path only, never contents), deployed_at. A candidate becomes `current` only after the Server answers healthy,
 // reports exactly the candidate's build id and commit, and the smoke checks pass; the switch is one atomic rename.
+// --order <n> (the pipeline sequence) keeps `deployment_order`, the highest order ever promoted: a deploy that is not newer is refused before
+// anything changes. Rollback is explicit, takes no order and keeps the mark, so the pipeline it undid cannot come back by itself.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, chownSync, closeSync, constants, copyFileSync, existsSync, fchmodSync, fchownSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -16,9 +20,15 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as sleepMs } from "node:timers/promises";
 import { MANIFEST_NAME, SERVED_DIR, verifyRelease, type Untrusted } from "../../scripts/release/manifest.ts";
 import { buildImage } from "./build-image.ts";
+import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 
 const COMPOSE_FILE = path.join(import.meta.dirname, "compose.yaml");
+/** Added unless the installation is server-only (direct access, no tunnel). */
+const TUNNEL_COMPOSE_FILE = path.join(import.meta.dirname, "compose.tunnel.yaml");
 const STATE_FILE = "state.json";
+/** The controller's sanitized status projection for the Server: its own directory, so the Server container mounts only this, read-only, and never the state, lock or evidence. */
+const STATUS_DIR = "status";
+const STATUS_FILE = "server-status.json";
 const LOCK_FILE = "deploy.lock";
 const STATE_SCHEMA = 2;
 /** The node user of the production image: it writes the private root. */
@@ -28,6 +38,8 @@ export type Deps = {
   run: (cmd: string, args: string[], env: Record<string, string>) => unknown;
   /** One probe, redirects not followed; `challenge` is the WWW-Authenticate header. */
   http: (url: string) => Promise<{ status: number; body: string; challenge?: string | null }>;
+  /** Runs one command and says only whether it exited 0 (the output is never kept). */
+  probe: (cmd: string, args: string[]) => boolean;
   sleep: (ms: number) => Promise<unknown>;
   now: () => string;
   uid: () => number;
@@ -47,16 +59,22 @@ export type Options = {
   release?: string;
   tunnelBinary?: string;
   tunnelDir?: string;
+  /** Direct-access installation: only the Server runs and no tunnel input exists. */
+  serverOnly?: boolean;
   adminBind?: string;
   adminAllowFrom?: string;
   privatePath?: string;
   containerUid?: number;
   deployerGid?: number;
+  /** Monotonic pipeline sequence of the candidate. */
+  order?: number;
 };
-type DeploymentRecord = { build_id: string; repository_commit: string; image: string; private_path: string | null; deployed_at: string | null };
-type State = { schema_version: number; current: DeploymentRecord | null; previous: DeploymentRecord | null; legacy?: { config?: string; proposal?: string } | null };
+/** `release_sha256` (digest of the release manifest) is recorded on every deploy so a rollback and the evidence can name the exact artifact; a record written before it existed simply lacks it. */
+type DeploymentRecord = { build_id: string; repository_commit: string; image: string; private_path: string | null; deployed_at: string | null; release_sha256?: string };
+type State = { schema_version: number; current: DeploymentRecord | null; previous: DeploymentRecord | null; deployment_order?: number; legacy?: { config?: string; proposal?: string } | null };
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+const isOrder = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
 
 /** Problems of one persisted deployment record (empty = valid). */
 const recordProblems = (name: string, r: Untrusted): string[] =>
@@ -103,15 +121,29 @@ const readState = (dir: string): State => {
   const problems =
     state === null || typeof state !== "object"
       ? ["the state must be an object"]
-      : [...(state.schema_version === STATE_SCHEMA ? [] : [`unsupported schema_version ${JSON.stringify(state.schema_version)}`]), ...recordProblems("current", state.current), ...recordProblems("previous", state.previous)];
+      : [...(state.schema_version === STATE_SCHEMA ? [] : [`unsupported schema_version ${JSON.stringify(state.schema_version)}`]), ...recordProblems("current", state.current), ...recordProblems("previous", state.previous), ...(state.deployment_order === undefined || isOrder(state.deployment_order) ? [] : ["deployment_order must be a positive integer"])];
   if (problems.length > 0) throw new Error(`deployment state ${file} is invalid: refusing to continue\n${problems.join("\n")}`);
   return state;
 };
 
+/** The one durable, non-secret projection the Server reads (read-only): deployment identity, tunnel mode and the verification that promoted it. Written only after a promotion or a verified rollback. */
+function writeStatusAtomic(opts: Options, state: { current: DeploymentRecord; previous: DeploymentRecord | null; deployment_order?: number }, verification: { at: string; checks: Check[] }) {
+  const dir = path.join(opts.state, STATUS_DIR);
+  mkdirSync(dir, { recursive: true });
+  const record = (d: DeploymentRecord) => ({ build_id: d.build_id, repository_commit: d.repository_commit, image: d.image, deployed_at: d.deployed_at, private_path: d.private_path, ...(d.release_sha256 === undefined ? {} : { release_sha256: d.release_sha256 }) });
+  const status = {
+    schema_version: 1,
+    tunnel: opts.serverOnly ? "off" : "secure-mcp-tunnel",
+    current: record(state.current),
+    previous: state.previous === null ? null : { build_id: state.previous.build_id, repository_commit: state.previous.repository_commit },
+    ...(state.deployment_order === undefined ? {} : { deployment_order: state.deployment_order }),
+    verification: { at: verification.at, ok: verification.checks.every((c) => c.ok), checks: verification.checks.map(({ name, ok }) => ({ name, ok })) },
+  };
+  writeFileDurable(path.join(dir, STATUS_FILE), `${JSON.stringify(status, null, 2)}\n`, { mode: 0o644 });
+}
+
 function writeStateAtomic(dir: string, state: unknown) {
-  const tmp = path.join(dir, `${STATE_FILE}.tmp`);
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`);
-  renameSync(tmp, path.join(dir, STATE_FILE));
+  writeFileDurable(path.join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`, { mode: 0o644 });
 }
 
 /** One deployment at a time: the lock file is created exclusively and removed when the command ends. */
@@ -134,6 +166,14 @@ export const defaultDeps = (): Deps => ({
   http: async (url) => {
     const res = await globalThis.fetch(url, { redirect: "manual", signal: globalThis.AbortSignal.timeout(4000) });
     return { status: res.status, body: await res.text(), challenge: res.headers.get("www-authenticate") };
+  },
+  probe: (cmd, args) => {
+    try {
+      execFileSync(cmd, args, { stdio: "ignore", timeout: 10_000 });
+      return true;
+    } catch {
+      return false;
+    }
   },
   sleep: (ms) => sleepMs(ms),
   now: () => new Date().toISOString(),
@@ -237,6 +277,12 @@ function migrateLegacyData(deps: Deps, opts: Options, legacy: NonNullable<State[
   }
 }
 
+/** A candidate must be newer than every deployment ever promoted here; once a host records an order, an unordered deploy is refused too. */
+function assertNewer(opts: Options, state: State) {
+  const mark = state.deployment_order;
+  if (mark !== undefined && (opts.order === undefined || opts.order <= mark)) throw new Error(`deployment order ${opts.order ?? "(none)"} is not newer than ${mark}, already deployed here: refusing a stale deployment, nothing was changed`);
+}
+
 /** Everything that must hold before Docker is touched: the root exists with the right owner and, on the first run after the layout change, carries the old data. */
 function prepareRoot(deps: Deps, opts: Options, state: State) {
   assertSamePrivateRoot(opts, state.current);
@@ -293,15 +339,26 @@ export function bootstrapPrivateRoot(opts: Pick<Options, "privatePath" | "deploy
   }
 }
 
-/** Compose is the only runtime definition; the deployment only chooses the image and the external inputs. */
+/** Compose is the only runtime definition; the deployment only chooses the image and the external inputs. Server-only also removes a tunnel left over in the project. */
 function apply(deps: Deps, opts: Options, d: DeploymentRecord) {
-  deps.run(opts.docker, ["compose", "-p", opts.project, "-f", COMPOSE_FILE, "up", "-d"], {
-    REACH_IMAGE: d.image, REACH_PRIVATE_PATH: opts.privatePath as string,
+  // Docker would create a missing bind-mount source as a root-owned directory: the status directory exists before the Server mounts it.
+  const statusPath = path.join(opts.state, STATUS_DIR);
+  mkdirSync(statusPath, { recursive: true });
+  const files = opts.serverOnly ? [COMPOSE_FILE] : [COMPOSE_FILE, TUNNEL_COMPOSE_FILE];
+  deps.run(opts.docker, ["compose", "-p", opts.project, ...files.flatMap((file) => ["-f", file]), "up", "-d", ...(opts.serverOnly ? ["--remove-orphans"] : [])], {
+    REACH_IMAGE: d.image, REACH_PRIVATE_PATH: opts.privatePath as string, REACH_STATUS_PATH: statusPath,
     REACH_PORT: String(opts.port), REACH_ADMIN_PORT: String(opts.adminPort),
     REACH_ADMIN_BIND: opts.adminBind as string, REACH_ADMIN_ALLOW_FROM: opts.adminAllowFrom as string,
-    REACH_TUNNEL_BINARY: opts.tunnelBinary as string, REACH_TUNNEL_DIR: opts.tunnelDir as string,
+    ...(opts.serverOnly ? {} : { REACH_TUNNEL_BINARY: opts.tunnelBinary as string, REACH_TUNNEL_DIR: opts.tunnelDir as string }),
   });
 }
+
+/** The data-plane promotion contract (docs/production-deployment.md): exactly the unauthenticated Bearer challenge with an empty body. */
+export const isDataPlaneChallenge = (res: { status: number; body: string; challenge?: string | null }) => res.status === 401 && res.challenge === "Bearer" && res.body === "";
+
+/** The Secure MCP Tunnel container of a tunnel installation and the readiness probe of its client (health.listen_addr 127.0.0.1:8082 in tunnel-client.yaml), run inside that container. */
+const TUNNEL_CONTAINER = "reach-tunnel";
+const TUNNEL_READY_SCRIPT = 'fetch("http://127.0.0.1:8082/readyz").then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))';
 
 /** Health, running identity and smoke for one deployment. Returns { ok, checks[] } with no secret material. */
 type Check = { name: string; ok: boolean; [k: string]: unknown };
@@ -327,18 +384,30 @@ async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{
   const smoke = await deps.http(`http://127.0.0.1:${opts.port}/health`).catch(() => ({ status: 0, body: "", challenge: null }));
   const bearer_challenge = smoke.challenge === "Bearer";
   const empty_body = smoke.body === "";
-  checks.push({ name: "smoke-data-plane", ok: smoke.status === 401 && bearer_challenge && empty_body, data_plane_status: smoke.status, bearer_challenge, empty_body });
+  checks.push({ name: "smoke-data-plane", ok: isDataPlaneChallenge(smoke), data_plane_status: smoke.status, bearer_challenge, empty_body });
+  if (!opts.serverOnly) {
+    // Production only: the /mcp route the tunnel forwards to answers the same unauthenticated challenge, and the tunnel client itself reports ready (connected to its control plane with this Server as target). Nothing is invoked and no credential is used.
+    const mcp = await deps.http(`http://127.0.0.1:${opts.port}/mcp`).catch(() => ({ status: 0, body: "", challenge: null }));
+    checks.push({ name: "smoke-mcp-route", ok: isDataPlaneChallenge(mcp), mcp_status: mcp.status });
+    let tunnelReady = false;
+    for (let i = 0; i < opts.retries && !tunnelReady; i++) {
+      tunnelReady = deps.probe(opts.docker, ["exec", TUNNEL_CONTAINER, "node", "-e", TUNNEL_READY_SCRIPT]);
+      if (!tunnelReady) await deps.sleep(opts.intervalMs);
+    }
+    checks.push({ name: "smoke-tunnel-ready", ok: tunnelReady, container: TUNNEL_CONTAINER });
+  }
   return { ok: checks.every((c) => c.ok), checks };
 }
 
-const brief = (d: DeploymentRecord | null) => (d === null ? null : { build_id: d.build_id, repository_commit: d.repository_commit, image: d.image });
+const brief = (d: DeploymentRecord | null) => (d === null ? null : { build_id: d.build_id, repository_commit: d.repository_commit, image: d.image, ...(d.release_sha256 === undefined ? {} : { release_sha256: d.release_sha256 }) });
 
-async function restore(deps: Deps, opts: Options, d: DeploymentRecord) {
+async function restore(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{ result: string; checks: Check[] }> {
   try {
     apply(deps, opts, d);
-    return (await verify(deps, opts, d)).ok ? "restored" : "restore-unhealthy";
+    const { ok, checks } = await verify(deps, opts, d);
+    return { result: ok ? "restored" : "restore-unhealthy", checks };
   } catch {
-    return "restore-failed";
+    return { result: "restore-failed", checks: [] };
   }
 }
 
@@ -356,14 +425,17 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     if (problems.length > 0) throw new Error(`release is not verified, nothing is deployed:\n${problems.join("\n")}`);
     const { release } = JSON.parse(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME), "utf8"));
     const image = `${opts.imageRepo}:${release.build_id}`;
-    const candidate: DeploymentRecord = { build_id: release.build_id, repository_commit: release.repository_commit, image, private_path: opts.privatePath as string, deployed_at: null };
+    // The same release directory has the same manifest bytes in every environment: this digest in the STAGING and PRODUCTION evidence proves one artifact was promoted, never rebuilt.
+    const release_sha256 = createHash("sha256").update(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME))).digest("hex");
+    const candidate: DeploymentRecord = { build_id: release.build_id, repository_commit: release.repository_commit, image, private_path: opts.privatePath as string, deployed_at: null, release_sha256 };
     const state = readState(opts.state);
     const previousGood = state.current;
+    assertNewer(opts, state);
     prepareRoot(deps, opts, state);
     const report = { command: "deploy", started_at, candidate: brief(candidate), previous_known_good: brief(previousGood) };
     let outcome: { ok: boolean; checks: Check[] };
     try {
-      assertInputFiles(opts);
+      if (!opts.serverOnly) assertInputFiles(opts);
       buildImage({ releaseDir: opts.release as string, tag: image, docker: opts.docker });
       apply(deps, opts, candidate);
       outcome = await verify(deps, opts, candidate);
@@ -372,10 +444,12 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     }
     if (outcome.ok) {
       candidate.deployed_at = deps.now();
-      writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: candidate, previous: previousGood });
+      const deployment_order = opts.order ?? state.deployment_order;
+      writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: candidate, previous: previousGood, deployment_order });
+      writeStatusAtomic(opts, { current: candidate, previous: previousGood, ...(deployment_order === undefined ? {} : { deployment_order }) }, { at: candidate.deployed_at, checks: outcome.checks });
       return { exit: 0, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "promoted", checks: outcome.checks }) };
     }
-    const rollback = previousGood === null ? "no-previous-known-good" : await restore(deps, opts, previousGood);
+    const rollback = previousGood === null ? "no-previous-known-good" : (await restore(deps, opts, previousGood)).result;
     return { exit: 1, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "candidate-failed", checks: outcome.checks, rollback }) };
   });
 }
@@ -389,9 +463,11 @@ export async function rollback(opts: Options, deps: Deps = defaultDeps()) {
     const target = state.previous;
     prepareRoot(deps, opts, state);
     const report = { command: "rollback", started_at, from: brief(state.current), to: brief(target) };
-    const result = await restore(deps, opts, target);
+    const { result, checks } = await restore(deps, opts, target);
     if (result !== "restored") return { exit: 1, evidence: finish(opts.state, opts.evidence, deps, { ...report, result }) };
-    writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current: { ...target, private_path: opts.privatePath, deployed_at: deps.now() }, previous: state.current });
+    const current = { ...target, private_path: opts.privatePath as string, deployed_at: deps.now() };
+    writeStateAtomic(opts.state, { schema_version: STATE_SCHEMA, current, previous: state.current, deployment_order: state.deployment_order });
+    writeStatusAtomic(opts, { current, previous: state.current, ...(state.deployment_order === undefined ? {} : { deployment_order: state.deployment_order }) }, { at: current.deployed_at, checks });
     return { exit: 0, evidence: finish(opts.state, opts.evidence, deps, { ...report, result: "restored" }) };
   });
 }
@@ -420,13 +496,24 @@ export function parseArgs(argv: string[]): Options {
     port: Number(flags.port ?? 8787), adminPort: Number(flags["admin-port"] ?? 8788),
     retries: Number(flags.retries ?? 30), intervalMs: Number(flags["interval-ms"] ?? 2000), ...(flags.evidence === undefined ? {} : { evidence: path.resolve(flags.evidence) }),
   };
-  const tunnel = () => ({ tunnelBinary: path.resolve(need("tunnel-binary")), tunnelDir: path.resolve(need("tunnel-dir")) });
+  // The tunnel is required unless the installation says it has none; naming tunnel inputs together with that is a contradiction.
+  const tunnel = () => {
+    if (flags.tunnel === undefined) return { tunnelBinary: path.resolve(need("tunnel-binary")), tunnelDir: path.resolve(need("tunnel-dir")) };
+    if (flags.tunnel !== "off") throw new Error("--tunnel only accepts off");
+    if (flags["tunnel-binary"] !== undefined || flags["tunnel-dir"] !== undefined) throw new Error("--tunnel off takes no --tunnel-binary or --tunnel-dir");
+    return { serverOnly: true };
+  };
   // The Admin exposure and the private root are deployment policy: every command that applies Compose names them, an unset CI variable (empty value) is refused, and there is no default.
   const policy = () => {
     for (const name of ["admin-bind", "admin-allow-from", "private-path"]) if (need(name) === "") throw new Error(`--${name} must not be empty`);
     return { adminBind: flags["admin-bind"], adminAllowFrom: flags["admin-allow-from"], privatePath: path.resolve(flags["private-path"] as string) };
   };
-  if (command === "deploy") return { command, ...opts, release: path.resolve(need("release")), ...tunnel(), ...policy() };
+  const order = () => {
+    if (flags.order === undefined) return {};
+    if (!/^[1-9][0-9]*$/.test(flags.order)) throw new Error("--order must be a positive integer");
+    return { order: Number(flags.order) };
+  };
+  if (command === "deploy") return { command, ...opts, release: path.resolve(need("release")), ...tunnel(), ...policy(), ...order() };
   if (command === "rollback") return { command, ...opts, ...tunnel(), ...policy() };
   if (command === "status") return { command, ...opts };
   throw new Error("usage: deploy.ts deploy|rollback|status --state <dir> ... | bootstrap --private-path <dir> --deployer-gid <gid>");

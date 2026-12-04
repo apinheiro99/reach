@@ -6,6 +6,7 @@ import { WebSocketServer } from "ws";
 import { authenticateBearer } from "./auth.ts";
 import type { ClientConnectionRegistry } from "./connections.ts";
 import type { ServerConfigStore } from "./config.ts";
+import type { ExecTranscripts } from "./exec-transcripts.ts";
 import { buildHealth } from "./health.ts";
 import { buildMcpServer } from "./mcp.ts";
 import type { ProposalStore } from "./proposals.ts";
@@ -17,6 +18,7 @@ export type HttpServerDeps = {
   connections: ClientConnectionRegistry;
   proposals: ProposalStore;
   serverBuild: string;
+  transcripts?: ExecTranscripts;
   /** Injected build metadata; omitted means the health snapshot reports null. */
   repositoryCommit?: string;
   uptimeSeconds?: () => number;
@@ -44,7 +46,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     const pathname = pathOf(req);
     if (pathname === HEALTH_PATH) {
       if (req.method !== "GET") return void res.writeHead(405).end();
-      const auth = deps.config.isActive() ? authenticateBearer(deps.config, req.headers) : 503; // fail closed: no health body without an active configuration
+      const auth = deps.config.isActive() ? authenticateBearer(() => deps.config.mcpBearerDigest(), req.headers) : 503; // fail closed: no health body without an active configuration
       if (auth !== 200) return void res.writeHead(auth, auth === 401 ? { "WWW-Authenticate": "Bearer" } : {}).end();
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(buildHealth({ ...deps, uptimeSeconds })));
       return;
@@ -55,7 +57,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
       res.writeHead(404).end();
       return;
     }
-    const auth = authenticateBearer(deps.config, req.headers);
+    const auth = authenticateBearer(() => deps.config.mcpBearerDigest(), req.headers);
     if (auth !== 200) {
       res.writeHead(auth, auth === 401 ? { "WWW-Authenticate": "Bearer" } : {}).end(); // 503: no active configuration, and the SDK is never created
       return;

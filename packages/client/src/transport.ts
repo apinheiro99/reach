@@ -3,12 +3,14 @@
 // Liveness uses ws ping/pong control frames. The Server opens every connection with a fresh challenge; the Client answers with ONLY its own
 // nonce, verifies the Server's signed proof against the pinned key, and only then sends its hello (public key and Ed25519 signature over both nonces).
 // Nothing built here (state, error, log) ever holds the private key.
+import { NO_LOGGER, type Level, type Logger, type LoggingSettings } from "@reach-mcp/shared/logging";
 import { followTrustRotations, newNonce, verifyServerAuth } from "@reach-mcp/shared/identity";
 import { RUNTIME_DEFAULTS, type ClientRuntime } from "@reach-mcp/shared/runtime-settings";
 import WebSocket from "ws";
 import type { RawData } from "ws";
-import { ClientAuthBegin, ClientHello, HandshakeReply, parseWire, PostWelcomeMessage, type ClientPolicyResult, type PolicySync, type RequestEnvelope, type ResponseEnvelope, type ServerProof, type UpdateApplyResult, type WireError } from "@reach-mcp/shared/wire";
+import { ClientAuthBegin, ClientHello, HandshakeReply, PROTOCOL_VERSION, parseWire, PostWelcomeMessage, type ClientPolicyResult, type PolicySync, type RequestEnvelope, type ResponseEnvelope, type ServerProof, type UpdateApplyResult, type WireError } from "@reach-mcp/shared/wire";
 import type { Bootstrap } from "./bootstrap.ts";
+import type { LogOutbox } from "./client-log.ts";
 import { PolicyRefused } from "./dispatcher.ts";
 import { suggestClientDisplayName } from "./display-name.ts";
 import { UpdateError } from "./updater.ts";
@@ -39,10 +41,18 @@ export type TransportOptions = {
   receipt?: () => UpdateApplyResult | null;
   /** Opaque build identifier of this Client, sent as-is in the hello. */
   build: string;
+  /** The wire protocol version the hello declares; default the shared PROTOCOL_VERSION. Only fixtures that stand in for another peer set it (null: a pre-protocol hello). */
+  protocolVersion?: number | null;
   /** Called once when the Server's admission answer is terminal (see TERMINAL_REJECTS), so the process owner can surface it; never for transient loss. */
   onTerminal?: (error: WireError) => void;
   /** Called when the Server key was pinned for the first time (a Client from before pinning) or moved by a verified rotation, so the process owner can log it. */
   onPin?: (event: "first" | "rotated") => void;
+  /** Receives the Server's Client logging policy whenever a policy snapshot carries one. */
+  onLogging?: (settings: LoggingSettings) => void;
+  /** Lifecycle events only: never a frame, a request, a key or a path's contents. */
+  logger?: Logger;
+  /** Local log lines to forward, only to a Server whose policy snapshot carries a Client logging policy (an older one would drop the connection). */
+  outbox?: LogOutbox;
   /** Delays in ms; `jitter` is the fraction (0..1) a delay may shrink or grow. */
   backoff?: { initialMs: number; maxMs: number; jitter: number };
   /** Ping every `intervalMs`; the connection is stale when nothing came back for `staleMs`. */
@@ -91,15 +101,22 @@ export class ClientTransport {
   #cancelHandshake: (() => void) | null = null;
   readonly #bootstrap: Bootstrap;
   readonly #build: string;
+  readonly #protocolVersion: number | null;
   #backoff: { initialMs: number; maxMs: number; jitter: number };
   #heartbeat: { intervalMs: number; staleMs: number };
   readonly #handshakeTimeoutMs: number;
   readonly #handler: FrameHandler | undefined;
   readonly #updater: UpdateRunner | undefined;
   readonly #receipt: (() => UpdateApplyResult | null) | undefined;
-  #updating = false;
+  /** The update_id of the one physical updater running, kept across reconnects because that updater keeps running; null when none. */
+  #updating: string | null = null;
   readonly #onTerminal: ((error: WireError) => void) | undefined;
   readonly #onPin: ((event: "first" | "rotated") => void) | undefined;
+  readonly #onLogging: ((settings: LoggingSettings) => void) | undefined;
+  readonly #logger: Logger;
+  readonly #outbox: LogOutbox | undefined;
+  /** The socket whose Server takes log lines. */
+  #logSocket: WebSocket | null = null;
   readonly #now: () => number;
   readonly #schedule: Schedule;
   readonly #random: () => number;
@@ -108,6 +125,7 @@ export class ClientTransport {
   constructor(bootstrap: Bootstrap, options: TransportOptions) {
     this.#bootstrap = bootstrap;
     this.#build = options.build;
+    this.#protocolVersion = options.protocolVersion === undefined ? PROTOCOL_VERSION : options.protocolVersion;
     this.#backoff = options.backoff ?? DEFAULT_BACKOFF;
     this.#heartbeat = options.heartbeat ?? DEFAULT_HEARTBEAT;
     this.#handler = options.handler;
@@ -115,6 +133,10 @@ export class ClientTransport {
     this.#receipt = options.receipt;
     this.#onTerminal = options.onTerminal;
     this.#onPin = options.onPin;
+    this.#onLogging = options.onLogging;
+    this.#logger = options.logger ?? NO_LOGGER;
+    this.#outbox = options.outbox;
+    if (this.#outbox) this.#outbox.onLine = () => this.#forwardLogs();
     this.#handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
     validateTiming(this.#backoff, this.#heartbeat, this.#handshakeTimeoutMs);
     this.#now = options.now ?? Date.now;
@@ -151,6 +173,9 @@ export class ClientTransport {
     this.#answered = false;
     this.#nonces = null;
     this.#rotation = null;
+    this.#logSocket = null;
+    this.#outbox?.reset();
+    this.#log("DEBUG", `connecting attempt=${this.#attempts + 1}`);
     const socket = this.#createSocket(this.#bootstrap.endpoint);
     this.#socket = socket;
     socket.on("open", () => this.#onOpen(socket));
@@ -199,10 +224,12 @@ export class ClientTransport {
       this.#lastError = null;
       this.#lastHealthyAt = this.#now();
       if (reply.data.runtime) this.#applyRuntime(socket, reply.data.runtime);
+      this.#log("RUNNING", `connected server_build=${reply.data.server_build}`);
       this.#reportReceipt(socket);
       return;
     }
     this.#lastError = reply.data.error;
+    this.#log(TERMINAL_REJECTS.has(reply.data.error.code) ? "ERROR" : "WARNING", `the Server refused the connection: ${reply.data.error.code}: ${reply.data.error.message}`);
     if (TERMINAL_REJECTS.has(reply.data.error.code)) {
       this.#stopHeartbeat();
       this.#state = "terminal_error";
@@ -253,7 +280,7 @@ export class ClientTransport {
     this.#answered = true;
     const display = suggestClientDisplayName();
     const suggestedName = display ? { display_name: display } : {};
-    const hello = ClientHello.parse({ kind: "hello", client_id: this.#bootstrap.clientId, client_build: this.#build, public_key: this.#bootstrap.publicKey(), signature: this.#bootstrap.sign(nonces.server, nonces.client), client_nonce: nonces.client, ...suggestedName, ...(this.#bootstrap.machineUuid ? { machine_uuid: this.#bootstrap.machineUuid } : {}), ...(this.#updater ? { update_capable: true } : {}) });
+    const hello = ClientHello.parse({ kind: "hello", client_id: this.#bootstrap.clientId, client_build: this.#build, public_key: this.#bootstrap.publicKey(), signature: this.#bootstrap.sign(nonces.server, nonces.client), client_nonce: nonces.client, ...suggestedName, ...(this.#bootstrap.machineUuid ? { machine_uuid: this.#bootstrap.machineUuid } : {}), ...(this.#updater ? { update_capable: true } : {}), ...(this.#protocolVersion !== null ? { protocol_version: this.#protocolVersion } : {}) });
     socket.send(JSON.stringify(hello));
   }
 
@@ -264,14 +291,22 @@ export class ClientTransport {
     if (message.data.kind === "rotate_key") return this.#rotateKey(socket, message.data.rotation_id);
     if (message.data.kind === "rotate_committed") return this.#commitRotation(socket, message.data.rotation_id);
     if (message.data.kind === "update") return this.#update(socket, message.data.update_id);
+    if (message.data.kind === "log_ack") {
+      this.#outbox?.acknowledge();
+      return this.#forwardLogs();
+    }
     if (message.data.kind === "policy_sync") {
+      if (message.data.logging) this.#onLogging?.(message.data.logging);
       if (message.data.runtime) this.#applyRuntime(socket, message.data.runtime);
       try {
         this.#handler.applyPolicy(message.data);
       } catch (error) {
         return this.#refusePolicy(socket, error);
       }
-      return this.#sendPolicyResult(socket, { kind: "policy_result", state: "applied" });
+      this.#log("INFO", `policy applied projects=${message.data.policies.length}`);
+      this.#sendPolicyResult(socket, { kind: "policy_result", state: "applied" });
+      if (message.data.logging) this.#logSocket = socket;
+      return this.#forwardLogs();
     }
     this.#handler.handle(message.data).then(
       (response) => {
@@ -294,27 +329,46 @@ export class ClientTransport {
     this.#refusedSocket = socket;
     this.#lastError = { code: "BAD_REQUEST", message: "policy snapshot refused" };
     const refusal = error instanceof PolicyRefused ? { reason: error.code, project_id: error.projectId } : { reason: "INTERNAL" as const };
+    this.#log("ERROR", `policy snapshot refused reason=${refusal.reason}`);
     this.#sendPolicyResult(socket, { kind: "policy_result", state: "refused", ...refusal }, () => socket.terminate());
   }
 
-  /** The explicit update: one at a time, states reported on the asking connection, a failure reported with its closed reason and never dropping the socket. A Client that did not say it can update treats the frame as a violation. */
+  /**
+   * The explicit update: one at a time, states reported on the asking connection, a failure reported with its closed reason and never dropping the socket.
+   * A repeat of the running update_id is ignored; a different update_id while one runs (also after a reconnect) is refused as `busy` under its own id.
+   * A Client that did not say it can update treats the frame as a violation.
+   */
   #update(socket: WebSocket, updateId: string): void {
     if (!this.#updater) return this.#failClosed(socket, "update not supported");
-    if (this.#updating) return;
-    this.#updating = true;
     const send = (frame: object) => socket === this.#socket && this.#state === "connected" && socket.send(JSON.stringify(frame));
-    this.#updater(updateId, (state) => send({ kind: "update_state", update_id: updateId, state })).then(
+    if (this.#updating === updateId) return;
+    if (this.#updating !== null) {
+      this.#log("WARNING", `update refused reason=busy update_id=${updateId} running=${this.#updating}`);
+      return void send({ kind: "update_state", update_id: updateId, state: "failed", reason: "busy" });
+    }
+    this.#updating = updateId;
+    this.#log("RUNNING", `update requested update_id=${updateId}`);
+    this.#updater(updateId, (state) => {
+      this.#log("RUNNING", `update ${state} update_id=${updateId}`);
+      send({ kind: "update_state", update_id: updateId, state });
+    }).then(
       () => undefined,
-      (error: unknown) => send({ kind: "update_state", update_id: updateId, state: "failed", reason: error instanceof UpdateError ? error.reason : "staging" }),
+      (error: unknown) => {
+        const reason = error instanceof UpdateError ? error.reason : "staging";
+        this.#log("ERROR", `update failed reason=${reason} update_id=${updateId}`);
+        send({ kind: "update_state", update_id: updateId, state: "failed", reason });
+      },
     ).finally(() => {
-      this.#updating = false;
+      this.#updating = null;
     });
   }
 
   /** The latest terminal apply result, reported once per admitted session; the Server treats a repeat as idempotent. A missing or unreadable receipt reports nothing and is never replaced by a guess. */
   #reportReceipt(socket: WebSocket): void {
     const receipt = this.#receipt?.();
-    if (receipt) socket.send(JSON.stringify({ kind: "update_receipt", receipt }));
+    if (!receipt) return;
+    this.#log("INFO", `update receipt reported update_id=${receipt.update_id} state=${receipt.state}`);
+    socket.send(JSON.stringify({ kind: "update_receipt", receipt }));
   }
 
   /** Rotation step 1: the Bootstrap owner generates a CANDIDATE pair; only its public key goes back. The valid key stays the identity. */
@@ -366,11 +420,24 @@ export class ClientTransport {
     const base = Math.min(maxMs, initialMs * 2 ** this.#attempts);
     const delay = Math.min(maxMs, Math.max(0, Math.round(base * (1 + jitter * (this.#random() * 2 - 1)))));
     this.#attempts += 1;
+    this.#log("WARNING", `disconnected: ${this.#lastError?.message ?? "connection lost"}; retry in ${delay} ms`);
     this.#state = "backoff";
     this.#cancelRetry = this.#schedule(() => {
       this.#cancelRetry = null;
       this.#connect();
     }, delay);
+  }
+
+  /** Best effort and never blocking: one batch in flight, sent only on the admitted connection that takes it. */
+  #forwardLogs(): void {
+    const socket = this.#logSocket;
+    if (!socket || socket !== this.#socket || this.#state !== "connected" || socket.readyState !== WebSocket.OPEN) return;
+    const lines = this.#outbox?.take();
+    if (lines) socket.send(JSON.stringify({ kind: "log_events", lines }));
+  }
+
+  #log(level: Level, message: string): void {
+    this.#logger.log(level, "transport", message);
   }
 
   /** Takes the Server's live timing: the next retry uses the new backoff and the heartbeat is re-armed once, never doubled. */

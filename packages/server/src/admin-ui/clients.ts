@@ -42,6 +42,7 @@ const matchesSearch = (c, text) => !text || [c.display_name, c.client_id, c.mach
 async function renderClients(view) {
   const ui = { search: "", filter: "all", data: null, editing: false, timer: 0 };
   let serverBuild = "";
+  let serverProtocol = "";
   const stats = UI.el("div", {});
   const tableHost = UI.el("div", {});
   const toolbar = UI.toolbar(
@@ -59,7 +60,7 @@ async function renderClients(view) {
 
   async function saveDisplayName(clientId, displayName) {
     say("saving", "Saving…");
-    const r = await api("PUT", "/admin/api/clients/" + encodeURIComponent(clientId) + "/display-name", { display_name: displayName });
+    const r = await api("PUT", clientRoute(clientId, "display-name"), { display_name: displayName });
     if (r.ok) { ui.editing = false; ui.data.clients.find((c) => c.client_id === clientId).display_name = displayName.trim(); say("saved", "Autosaved · " + clock()); }
     else say("error", "Not saved: " + (r.json.problems || ["unexpected error"]).join("; "));
   }
@@ -67,7 +68,7 @@ async function renderClients(view) {
   // The policy is Server-owned: on success and on failure the canonical value is reloaded, so the toggle never shows what the Server did not persist.
   async function saveAutoUpdate(clientId, on) {
     say("saving", "Saving…");
-    const r = await api("PUT", "/admin/api/clients/" + encodeURIComponent(clientId) + "/auto-update", { auto_update: on });
+    const r = await api("PUT", clientRoute(clientId, "auto-update"), { auto_update: on });
     if (r.ok) say("saved", "Auto Update " + (on ? "on" : "off") + " · " + clock());
     else say("error", "Not saved: " + (r.json.problems || ["unexpected error"]).join("; "));
     await load(true);
@@ -89,7 +90,6 @@ async function renderClients(view) {
   };
 
   const row = (c) => {
-    const base = "/admin/api/clients/" + encodeURIComponent(c.client_id);
     const state = operationalState(c);
     const [label, tone, icon] = STATE_PILL[state];
     const nameInput = UI.input({ value: c.display_name || "", placeholder: c.client_id, onInput: (v) => scheduleDisplayNameSave(c.client_id, v) });
@@ -99,21 +99,21 @@ async function renderClients(view) {
     const name = UI.identity({ badgeImageSrc: "/admin/assets/reach-logo.png", title: nameInput, subtitle: c.machine_uuid && c.machine_uuid !== c.client_id ? "UUID " + c.machine_uuid : "" });
     const detail = (text, tone) => { const d = UI.el("div", { className: "cl-detail", textContent: text }); if (tone) d.dataset.tone = tone; return d; };
     const conn = UI.el("div", { className: "cl-conn" }, UI.el("div", { className: "cl-conn-state" }, UI.pill(label, tone, icon)),
-      state === "incompatible" ? detail("Build " + c.client_build + " is not accepted by this Server (build " + serverBuild + "): update it to manage it again", "warn") : "",
+      state === "incompatible" ? detail("Protocol " + (c.protocol_version ?? "missing") + " (build " + c.client_build + ") is not accepted by this Server (protocol " + serverProtocol + ", build " + serverBuild + "): update it to manage it again", "warn") : "",
       detail((c.online ? "Connected · " + (c.connected_since ? since(c.connected_since) : "—") : "Last seen " + (c.last_seen ? ago(c.last_seen) : "—")) + (c.client_build && state !== "incompatible" ? " · build " + c.client_build : "")),
       c.policy_refusal ? detail(refusalText(c.policy_refusal), "bad") : "",
       c.current_update ? detail(currentUpdateText(c.current_update), "warn") : "",
       c.last_update_result ? detail(lastUpdateText(c.last_update_result, !!c.current_update), c.last_update_result.state === "failed" ? "bad" : "ok") : "");
     const fp = UI.el("div", { className: "cl-fp" }, UI.el("span", { textContent: shortFingerprint(c.fingerprint), title: c.fingerprint || "" }),
       c.fingerprint ? UI.iconButton("copy", "Copy fingerprint", () => navigator.clipboard.writeText(c.fingerprint).then(() => say("saved", "Fingerprint copied · " + clock()))) : "");
-    const access = cellToggle("Client access", c.status === "enabled" ? "Disable this client" : "Enable this client", c.status === "enabled", (on) => act(base + (on ? "/enable" : "/disable"), on ? "Enabled" : "Disabled"));
+    const access = cellToggle("Client access", c.status === "enabled" ? "Disable this client" : "Enable this client", c.status === "enabled", (on) => act(clientRoute(c.client_id, on ? "enable" : "disable"), on ? "Enabled" : "Disabled"));
     const autoUpdate = cellToggle("Auto Update", c.auto_update === true ? "Automatically update this Client to the Server canonical build" : "Manual updates only", c.auto_update === true, (on) => saveAutoUpdate(c.client_id, on));
-    const update = UI.button("Update Client", { icon: "refresh", onClick: () => { update.disabled = true; update.title = "An update is already in progress"; act(base + "/update", "Update requested: the Client downloads, verifies and restarts (about 20 s)"); } });
+    const update = UI.button("Update Client", { icon: "refresh", onClick: () => { update.disabled = true; update.title = "An update is already in progress"; act(clientRoute(c.client_id, "update"), "Update requested: the Client downloads, verifies and restarts (about 20 s)"); } });
     const blocked = updateBlock(c);
     if (blocked) { update.disabled = true; update.title = blocked; }
-    const rotate = UI.button("Rotate Key", { icon: "refresh", onClick: () => act(base + "/rotate-key", "Key rotated") });
+    const rotate = UI.button("Rotate Key", { icon: "refresh", onClick: () => act(clientRoute(c.client_id, "rotate-key"), "Key rotated") });
     if (state !== "online") { rotate.disabled = true; rotate.title = state === "incompatible" ? "An incompatible client cannot rotate its key: update it first" : "The client must be online to rotate its key"; }
-    const retire = UI.button("Retire", { variant: "danger", icon: "ban", onClick: () => { if (confirm(retireWarning(c))) act(base + "/retire", "Client retired"); } });
+    const retire = UI.button("Retire", { variant: "danger", icon: "ban", onClick: () => { if (confirm(retireWarning(c))) act(clientRoute(c.client_id, "retire"), "Client retired"); } });
     return {
       tone: c.status === "pending" ? "warn" : undefined,
       cells: [name, conn, fp, access, autoUpdate, UI.el("div", { className: "cl-actions" }, update, rotate, retire)],
@@ -141,10 +141,11 @@ async function renderClients(view) {
   // A poll leaves a focused control alone; an action's own reload is forced, because the focused control is the button that was just pressed.
   async function load(force) {
     if (ui.editing || (!force && tableHost.contains(document.activeElement))) return;
-    const r = await api("GET", "/admin/api/clients");
+    const r = await api("GET", ROUTES.clients);
     if (!r.ok) { say("error", "The Server did not answer"); return; }
     ui.data = r.json;
     serverBuild = r.json.server_build;
+    serverProtocol = r.json.server_protocol;
     draw();
   }
 

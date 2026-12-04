@@ -98,7 +98,7 @@ test("file permissions: 0600 and 0400 load; group/other access is refused; windo
   assert.throws(() => loadBootstrap(path.join(base, "missing.env")), BootstrapError);
 });
 
-const policy = (root: string, extra: object = {}) => ({ project_id: "p1", physical_root: root, mode: "read_only", ...extra });
+const policy = (root: string, extra: object = {}) => ({ project_id: "p1", physical_root: root, capabilities: { read: true, write: false, execute: false }, ...extra });
 const code = (fn: () => unknown) => {
   try {
     fn();
@@ -108,21 +108,18 @@ const code = (fn: () => unknown) => {
   return "NO_ERROR";
 };
 
-test("effective policy: anchor itself and nested roots are accepted, canonicalised", () => {
-  assert.equal(acceptEffectivePolicy([anchor], policy(anchor)).physical_root, anchor);
-  assert.equal(acceptEffectivePolicy([anchor], policy(path.join(anchor, "proj"))).physical_root, path.join(anchor, "proj"));
-  assert.equal(acceptEffectivePolicy([anchor], policy(path.join(anchor, "inside-link"))).physical_root, path.join(anchor, "proj"));
-  assert.equal(acceptEffectivePolicy([anchor], policy(path.join(anchor, "proj", "..", "proj"))).physical_root, path.join(anchor, "proj"));
+test("effective policy: any existing directory is accepted, canonicalised, whatever the bootstrap roots are", () => {
+  for (const root of [anchor, path.join(anchor, "proj"), evil, outside, base, path.parse(base).root]) assert.equal(acceptEffectivePolicy(policy(root)).physical_root, root);
+  assert.equal(acceptEffectivePolicy(policy(path.join(anchor, "inside-link"))).physical_root, path.join(anchor, "proj"));
+  assert.equal(acceptEffectivePolicy(policy(path.join(anchor, "escape"))).physical_root, outside, "the real location is what gets confined");
+  assert.equal(acceptEffectivePolicy(policy(path.join(anchor, "proj", "..", "proj"))).physical_root, path.join(anchor, "proj"));
 });
 
-test("effective policy: outside, sibling-prefix, symlink escape, missing and file roots are refused", () => {
-  assert.equal(code(() => acceptEffectivePolicy([anchor], policy(outside))), "OUTSIDE_ROOT");
-  assert.equal(code(() => acceptEffectivePolicy([anchor], policy(evil))), "OUTSIDE_ROOT", "prefix collision");
-  assert.equal(code(() => acceptEffectivePolicy([anchor], policy(path.join(anchor, "escape")))), "OUTSIDE_ROOT", "symlink escape");
-  assert.equal(code(() => acceptEffectivePolicy([anchor], policy(path.join(anchor, "..")))), "OUTSIDE_ROOT");
-  assert.equal(code(() => acceptEffectivePolicy([anchor], policy(path.join(anchor, "nope")))), "NOT_FOUND");
-  assert.equal(code(() => acceptEffectivePolicy([anchor], policy(path.join(base, "plain.txt")))), "NOT_DIRECTORY");
-  assert.equal(acceptEffectivePolicy([anchor, evil], policy(evil)).physical_root, evil, "any one anchor is enough");
+test("effective policy: missing and file roots are refused", () => {
+  const f = path.join(base, "root-file.txt");
+  writeFileSync(f, "x");
+  assert.equal(code(() => acceptEffectivePolicy(policy(path.join(anchor, "nope")))), "NOT_FOUND");
+  assert.equal(code(() => acceptEffectivePolicy(policy(f))), "NOT_DIRECTORY");
 });
 
 test("effective policy schema is strict: no unknown fields, invalid mode, limits or globs; the Client adds none", () => {
@@ -131,7 +128,7 @@ test("effective policy schema is strict: no unknown fields, invalid mode, limits
   for (const bad of [{ allow: ["x"] }, { mode: "admin" }, { limits: { maxReadLines: 0 } }, { limits: { bogus: 1 } }, { deny_globs: [""] }, { project_id: "" }]) {
     assert.equal(EffectiveProjectPolicy.safeParse({ ...ok, ...bad }).success, false, JSON.stringify(bad));
   }
-  assert.equal(code(() => acceptEffectivePolicy([anchor], { ...policy(anchor), extra: 1 })), "ZodError");
+  assert.equal(code(() => acceptEffectivePolicy({ ...policy(anchor), extra: 1 })), "ZodError");
 });
 
 test("physical_root must be an explicit absolute host path: relative roots never depend on the process cwd", () => {
@@ -140,8 +137,8 @@ test("physical_root must be an explicit absolute host path: relative roots never
   const before = process.cwd();
   process.chdir(anchor);
   try {
-    assert.equal(code(() => acceptEffectivePolicy([anchor], policy("proj"))), "ZodError", "proj exists under the cwd and the anchor, yet is refused");
-    assert.equal(code(() => acceptEffectivePolicy([anchor], policy("./proj"))), "ZodError");
+    assert.equal(code(() => acceptEffectivePolicy(policy("proj"))), "ZodError", "proj exists under the cwd, yet is refused");
+    assert.equal(code(() => acceptEffectivePolicy(policy("./proj"))), "ZodError");
   } finally {
     process.chdir(before);
   }
@@ -266,4 +263,51 @@ test("a pin that cannot be written leaves the active trust state unchanged", () 
   rmSync(f);
   assert.throws(() => b.pinServerKey(SERVER_PIN, 0));
   assert.equal(b.trust().serverKey, null, "memory never runs ahead of the file");
+});
+
+const SERVER = generateIdentityKey().publicKey;
+
+test("Server trust: impossible persisted combinations are refused as one aggregate", () => {
+  const impossible: Record<string, string>[] = [
+    { REACH_RELEASE_DIGEST: DIGEST },
+    { REACH_RELEASE_EPOCH: "3" },
+    { REACH_ROTATION_GENERATION: "2" },
+    { REACH_RELEASE_EPOCH: "3", REACH_RELEASE_DIGEST: DIGEST, REACH_ROTATION_GENERATION: "1" },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_RELEASE_EPOCH: "3" },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_RELEASE_DIGEST: DIGEST },
+  ];
+  for (const over of impossible) assert.match(problems(file(over)), /Server trust/, JSON.stringify(Object.keys(over)));
+});
+
+test("Server trust: every legitimately produced state round-trips through the file", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "reach-trust-"));
+  const states = [
+    {},
+    { REACH_SERVER_TRUST_KEY: SERVER },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_RELEASE_EPOCH: "2", REACH_RELEASE_DIGEST: DIGEST },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_ROTATION_GENERATION: "4" },
+    { REACH_SERVER_TRUST_KEY: SERVER, REACH_ROTATION_GENERATION: "4", REACH_RELEASE_EPOCH: "2", REACH_RELEASE_DIGEST: DIGEST },
+  ];
+  for (const [i, over] of states.entries()) {
+    const f = path.join(dir, `b${i}.env`);
+    writeFileSync(f, `${file(over)}\n`, { mode: 0o600 });
+    const loaded = loadBootstrap(f).trust();
+    assert.deepEqual(loadBootstrap(f).trust(), loaded);
+    assert.equal(loaded.serverKey, over.REACH_SERVER_TRUST_KEY ?? null);
+  }
+});
+
+test("Server trust: an invalid change is refused before it is written or published", () => {
+  const f = path.join(mkdtempSync(path.join(tmpdir(), "reach-trust-")), "b.env");
+  writeFileSync(f, `${file()}\n`, { mode: 0o600 });
+  const b = loadBootstrap(f);
+  const before = readFileSync(f, "utf8");
+  assert.throws(() => b.acceptRelease(2, DIGEST), BootstrapError, "a release without a pinned key");
+  assert.throws(() => b.pinServerKey("not-a-key", 1), BootstrapError, "an invalid key");
+  assert.equal(readFileSync(f, "utf8"), before);
+  assert.deepEqual(b.trust(), { serverKey: null, releaseEpoch: 0, releaseDigest: null, rotationGeneration: 0 });
+  b.pinServerKey(SERVER, 0);
+  assert.throws(() => b.acceptRelease(0, DIGEST), BootstrapError, "epoch 0 with a digest");
+  b.acceptRelease(2, DIGEST);
+  assert.deepEqual(loadBootstrap(f).trust(), { serverKey: SERVER, releaseEpoch: 2, releaseDigest: DIGEST, rotationGeneration: 0 });
 });

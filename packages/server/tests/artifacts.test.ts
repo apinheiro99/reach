@@ -1,6 +1,7 @@
 // Unauthenticated, read-only retrieval of the release manifest and Client artifacts on the service listener (never the admin listener).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { until } from "./runtime-fixture.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -31,7 +32,7 @@ async function start(options: { artifacts?: boolean; active?: boolean } = {}) {
   writeFileSync(path.join(source, "empty.bin"), "");
   const file = path.join(dir, "config.json");
   const config = new ServerConfigStore(file);
-  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a", isBuildCompatible: () => true });
+  const connections = new ClientConnectionRegistry({ config, serverBuild: "srv-a" });
   const proposals = new ProposalStore({ path: path.join(dir, "proposal.json"), config, connections });
   const events: AuditEvent[] = [];
   const audit: Audit = { record: (e) => void events.push(e) };
@@ -80,21 +81,25 @@ test("in setup mode (no active configuration) the release routes still serve, an
 
 test("an unauthenticated caller gets the exact manifest bytes and the exact artifact bytes", async () => {
   const rt = await start();
-  const manifest = await rt.get(MANIFEST_PATH);
-  assert.equal(manifest.status, 200);
-  assert.equal(manifest.headers.get("content-type"), "application/json");
-  assert.equal(manifest.headers.get("content-length"), String(MANIFEST.length));
-  assert.equal(manifest.headers.get("x-content-type-options"), "nosniff");
-  assert.ok(Buffer.from(await manifest.arrayBuffer()).equals(MANIFEST));
-  const artifact = await rt.get(ARTIFACT_PATH);
-  assert.equal(artifact.status, 200);
-  assert.equal(artifact.headers.get("content-type"), "application/octet-stream");
-  assert.equal(artifact.headers.get("content-length"), String(CLIENT_BYTES.length));
-  assert.equal(artifact.headers.get("content-disposition"), 'attachment; filename="reach-client-linux-x64.tar.gz"');
-  assert.equal(artifact.headers.get("cache-control"), "no-store");
-  assert.equal(sha256(Buffer.from(await artifact.arrayBuffer())), sha256(CLIENT_BYTES));
-  assert.deepEqual(rt.events, [{ actor: "admin", action: "artifact_download", target: "reach-client-linux-x64.tar.gz", result: "ok" }], "one audit line, no bearer or bytes");
-  await rt.close();
+  try {
+    const manifest = await rt.get(MANIFEST_PATH);
+    assert.equal(manifest.status, 200);
+    assert.equal(manifest.headers.get("content-type"), "application/json");
+    assert.equal(manifest.headers.get("content-length"), String(MANIFEST.length));
+    assert.equal(manifest.headers.get("x-content-type-options"), "nosniff");
+    assert.ok(Buffer.from(await manifest.arrayBuffer()).equals(MANIFEST));
+    const artifact = await rt.get(ARTIFACT_PATH);
+    assert.equal(artifact.status, 200);
+    assert.equal(artifact.headers.get("content-type"), "application/octet-stream");
+    assert.equal(artifact.headers.get("content-length"), String(CLIENT_BYTES.length));
+    assert.equal(artifact.headers.get("content-disposition"), 'attachment; filename="reach-client-linux-x64.tar.gz"');
+    assert.equal(artifact.headers.get("cache-control"), "no-store");
+    assert.equal(sha256(Buffer.from(await artifact.arrayBuffer())), sha256(CLIENT_BYTES));
+    await until(() => rt.events.length > 0, "terminal artifact_download audit"); // recorded when the pipeline completes, not before
+    assert.deepEqual(rt.events, [{ actor: "admin", action: "artifact_download", target: "reach-client-linux-x64.tar.gz", result: "ok" }], "one audit line, no bearer or bytes");
+  } finally {
+    await rt.close();
+  }
 });
 
 test("only declared regular files are served: unknown, traversal-shaped, hidden, symlinked, directory, manifest and malformed names are 404", async () => {
