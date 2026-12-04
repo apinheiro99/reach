@@ -143,9 +143,10 @@ export class FilesystemWriter {
   private readonly platform: PathPlatform;
   private readonly allow: RegExp[] | undefined;
   private readonly now: () => number;
-  /** Background trash cleanup state: one run in flight, one attempt per local day. */
+  /** Background trash cleanup state: one run in flight, one attempt per local day, and one remembered trigger that arrived mid-run. */
   private cleaning = false;
   private cleanedDay: number | null = null;
+  private pendingTrigger = false;
 
   constructor(options: FsWriterOptions) {
     this.platform = options.platform ?? HOST_PLATFORM;
@@ -273,18 +274,27 @@ export class FilesystemWriter {
 
   /**
    * Background retention for the mutations (Issue #292): never awaited by them. At most one run in flight and one attempt
-   * per local day per writer; each run removes at most ONE expired day folder with async fs calls, so the backlog drains
+   * per local day per writer; triggers that arrive mid-run collapse into one follow-up when it settles; each run removes at most ONE expired day folder with async fs calls, so the backlog drains
    * one day per active day. A failure is swallowed: maintenance never fails a mutation.
    */
   private scheduleTrashCleanup(): void {
+    if (this.cleaning) {
+      this.pendingTrigger = true;
+      return;
+    }
     const today = dayNumber(this.now());
-    if (this.cleaning || this.cleanedDay === today) return;
+    if (this.cleanedDay === today) return;
     this.cleanedDay = today;
     this.cleaning = true;
     void this.purgeOneExpiredDay(today)
-      .catch(() => undefined)
+      .catch(() => {
+        this.cleanedDay = null;
+      })
       .finally(() => {
         this.cleaning = false;
+        if (!this.pendingTrigger) return;
+        this.pendingTrigger = false;
+        this.scheduleTrashCleanup();
       });
   }
 
