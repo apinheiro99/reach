@@ -349,9 +349,15 @@ test("GitGate is governance-only for REACH: no mirror or publication, branch and
 test("jobs that run a real Client get the CI-only machine id prerequisite from one shared template, and no other job does", () => {
   const tpl = block(".real-client-tests");
   assert.match(tpl, /- npm ci( [^\n]*)?\n\s+- node scripts\/git-ci\/ensure-machine-id\.ts/);
-  for (const job of ["Tests: Repository 1/3", "Tests: Repository 2/3", "Tests: Repository 3/3", "Tests: Shared", "Tests: Client", "Tests: Server", "Release Check 1/3", "Release Check 2/3", "Release Check 3/3"]) assert.match(block(job), /- \.real-client-tests/, `${job} runs real Clients`);
+  for (const job of ["Tests: Repository 1/3", "Tests: Repository 2/3", "Tests: Repository 3/3", "Tests: Shared", "Tests: Client", "Tests: Server"]) assert.match(block(job), /- \.real-client-tests/, `${job} runs real Clients`);
+  for (const job of ["Release Check 1/3", "Release Check 2/3", "Release Check 3/3"]) {
+    const b = block(job);
+    assert.doesNotMatch(b, /real-client-tests|npm ci/, `${job} reuses the release artifact without reinstalling dependencies`);
+    assert.match(b, /before_script:\n\s+- node scripts\/git-ci\/ensure-machine-id\.ts/, `${job} keeps only the native machine-id prerequisite`);
+  }
   for (const job of ["Public Release Check", "Lint", "Type Check: Root", "Type Check: Shared", "Type Check: Client", "Type Check: Server", "Package Check", "Release Build"]) assert.doesNotMatch(block(job), /real-client-tests/);
-  assert.doesNotMatch(ci, /machine-id\.ts[\s\S]*machine-id\.ts/, "the prerequisite is wired once, not copied per job");
+  assert.match(block("Release Build"), /before_script: \[\]/, "release build skips the root npm install");
+  assert.equal((ci.match(/node scripts\/git-ci\/ensure-machine-id\.ts/g) ?? []).length, 4, "machine id is wired once in the shared Client template plus exactly once in each of the three lightweight release shards");
   const prod = readFileSync(new URL("../packages/client/src/machine-identity.ts", import.meta.url), "utf8");
   assert.doesNotMatch(prod, /process\.env|hostname|randomUUID|CI_MACHINE_ID/, "production resolution has no environment, hostname or CI fallback");
 });
