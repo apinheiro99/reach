@@ -52,7 +52,7 @@ async function renderOverview(view) {
   const h = state.json.health;
   const dep = deployment.json;
   const clients = list.json.clients;
-  const proxyWarning = state.json.reverse_proxy_warning ? UI.card({ icon: "alert", tone: "warn", title: "Reverse proxy detected but not trusted", subtitle: "Forwarded headers are arriving from a peer that is not configured as trusted. Public HTTPS links and installers may use the wrong origin.", children: [UI.el("div", { className: "actions" }, UI.button("Configure Trusted Proxies", { icon: "shield", onClick: () => { location.hash = "#/system"; } }))] }) : null;
+  const proxyWarning = state.json.reverse_proxy_warning ? UI.card({ icon: "alert", tone: "warn", title: "Reverse proxy detected but not trusted", subtitle: "Detected direct peer: " + (state.json.reverse_proxy_warning.peer || "unknown") + ". Forwarded headers are arriving from a peer that is not configured as trusted. Public HTTPS links and installers may use the wrong origin.", children: [UI.el("div", { className: "actions" }, UI.button("Configure Trusted Proxies", { icon: "shield", onClick: () => { location.hash = "#/system"; } }))] }) : null;
   const { total, online, incompatible, offline, enabled, pending, disabled } = list.json.counts;
 
   const stats = UI.el("div", { className: "ov-stats" },
