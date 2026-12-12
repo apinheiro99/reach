@@ -151,8 +151,9 @@ default:
     # The server certificate may be internal: git trusts only what the runner hands it (verification is never turned off).
     - 'if [ -n "$CI_SERVER_TLS_CA_FILE" ]; then export GIT_SSL_CAINFO="$CI_SERVER_TLS_CA_FILE"; fi'
     - git remote set-url origin "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
-    - 'TAG="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf "%06d" "$CI_PIPELINE_IID")"; if [ "$CI_TAG_RESULT" = "fail" ]; then TAG="${TAG}-fail"; fi; export TAG'
-    - git tag "$TAG" "$CI_COMMIT_SHA"
+    - 'BASE_TAG="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf "%06d" "$CI_PIPELINE_IID")"; if [ "$CI_TAG_RESULT" = "fail" ]; then TAG="${BASE_TAG}-fail"; OPPOSITE_TAG="$BASE_TAG"; else TAG="$BASE_TAG"; OPPOSITE_TAG="${BASE_TAG}-fail"; fi; export TAG OPPOSITE_TAG'
+    - 'if git ls-remote --exit-code --tags origin "refs/tags/$OPPOSITE_TAG" >/dev/null 2>&1; then git push origin ":refs/tags/$OPPOSITE_TAG"; fi'
+    - git tag -f "$TAG" "$CI_COMMIT_SHA"
     - git push origin "refs/tags/$TAG"
 
 ci-tag-green:
