@@ -22,6 +22,7 @@ import { type ChildProcess, type SpawnOptions } from "node:child_process";
 const { fetch } = globalThis;
 const BUILD_ID = "release-test-1";
 const COMMIT = "b".repeat(40);
+const PREBUILT_OUT = process.env.REACH_RELEASE_TEST_OUT ? path.resolve(process.env.REACH_RELEASE_TEST_OUT) : null;
 let base: string;
 let out: string;
 const TRUST_KEY = "Pz53sYHZ4kHoO02fxKlnkb6azspgoI6IsGVnUht6BSE";
@@ -81,8 +82,8 @@ const stopChild = (child: ChildProcess): Promise<void> =>
 
 before(() => {
   base = mkdtempSync(path.join(tmpdir(), "reach-release-it-"));
-  out = path.join(base, "out");
-  build({ buildId: BUILD_ID, repositoryCommit: COMMIT, out });
+  out = PREBUILT_OUT ?? path.join(base, "out");
+  if (!PREBUILT_OUT) build({ buildId: BUILD_ID, repositoryCommit: COMMIT, out });
   manifest = JSON.parse(readFileSync(path.join(out, "artifacts", "manifest.json"), "utf8"));
 });
 after(() => rmSync(base, { recursive: true, force: true }));

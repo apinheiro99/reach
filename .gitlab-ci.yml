@@ -6,7 +6,7 @@
 # GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag using host-local private credentials (REACH_PRIVATE_PATH); a publication failure blocks Deploy Production.
 # Delivery: the release is built only from a passing default-branch or Sprint-branch pipeline. Both deploy it to staging; the default branch deploys
 # production automatically after publication and Sprint branches deploy it by themselves as Deploy Candidate for the exact Story-completion SHA.
-# Task branches stop after validation + result tag; rollback stays manual. The runner only transports: scripts/git-ci/remote-deploy.ts sends the
+# Task/test branches stop after validation only: no result tag, release or deploy. Rollback stays manual. The runner only transports: scripts/git-ci/remote-deploy.ts sends the
 # release over pinned SSH to the target of the job's GitLab environment, and deploy/prod/deploy.ts owns the transaction there.
 image: node:24-bookworm
 
@@ -75,23 +75,65 @@ default:
   script:
     - node scripts/validation-summary.ts "Lint" npm run lint
 
-"Type Check":
+"Type Check: Root":
   extends:
     - .branch-push-only
     - .validation-summary
   stage: validate
   script:
-    - node scripts/validation-summary.ts "Type Check" npm run typecheck
+    - 'node scripts/validation-summary.ts "Type Check: Root" npx tsc -p tsconfig.json'
 
-# scripts, installers, CI shape and release plumbing
-"Tests: Repository":
+"Type Check: Shared":
+  extends:
+    - .branch-push-only
+    - .validation-summary
+  stage: validate
+  script:
+    - 'node scripts/validation-summary.ts "Type Check: Shared" npm run typecheck --workspace packages/shared'
+
+"Type Check: Client":
+  extends:
+    - .branch-push-only
+    - .validation-summary
+  stage: validate
+  script:
+    - 'node scripts/validation-summary.ts "Type Check: Client" npm run typecheck --workspace packages/client'
+
+"Type Check: Server":
+  extends:
+    - .branch-push-only
+    - .validation-summary
+  stage: validate
+  script:
+    - 'node scripts/validation-summary.ts "Type Check: Server" npm run typecheck --workspace packages/server'
+
+# Repository tests are split by independent concern so the 16-worker runner can execute them concurrently.
+"Tests: Repository 1/3":
   extends:
     - .branch-push-only
     - .real-client-tests
     - .validation-summary
   stage: validate
   script:
-    - 'node scripts/validation-summary.ts "Tests: Repository" npm run test:root'
+    - 'node scripts/validation-summary.ts "Tests: Repository 1/3" node --test --test-timeout=120000 tests/install.test.ts tests/exec-e2e.test.ts tests/ensure-machine-id.test.ts tests/disposable-target.test.ts'
+
+"Tests: Repository 2/3":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
+  stage: validate
+  script:
+    - 'node scripts/validation-summary.ts "Tests: Repository 2/3" node --test --test-timeout=120000 tests/prod-deploy.test.ts tests/prod-image.test.ts tests/remote-deploy.test.ts tests/staging-e2e.test.ts tests/staging-gate.test.ts tests/delivery-evidence.test.ts'
+
+"Tests: Repository 3/3":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
+  stage: validate
+  script:
+    - 'node scripts/validation-summary.ts "Tests: Repository 3/3" node --test --test-timeout=120000 tests/ci-shape.test.ts tests/public-surface.test.ts tests/publish-github.test.ts tests/release.test.ts tests/runtime-guard.test.ts tests/validation-summary.test.ts'
 
 # wire, identity, path policy, readers and writers
 "Tests: Shared":
@@ -131,14 +173,62 @@ default:
   script:
     - node scripts/validation-summary.ts "Package Check" npm run check:package
 
-"Release Check":
+# Build the expensive release exactly once, then fan the independent proof groups out to three workers.
+"Release Build":
+  extends:
+    - .branch-push-only
+    - .validation-summary
+  stage: validate
+  script:
+    - node scripts/validation-summary.ts "Release Build" node scripts/release.ts build --build-id release-test-1 --repository-commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --out .release-test
+  artifacts:
+    when: always
+    expire_in: 14 days
+    paths:
+      - ci-summary/
+      - .release-test/
+
+"Release Check 1/3":
   extends:
     - .branch-push-only
     - .real-client-tests
     - .validation-summary
   stage: validate
+  needs:
+    - job: "Release Build"
+      artifacts: true
+  variables:
+    REACH_RELEASE_TEST_OUT: "$CI_PROJECT_DIR/.release-test"
   script:
-    - node scripts/validation-summary.ts "Release Check" npm run check:release
+    - 'node scripts/validation-summary.ts "Release Check 1/3" node --test --test-timeout=120000 --test-name-pattern="^(one invocation|every archive|extracted artifacts|the real Linux Client archive|the Windows Client archive|can it fail|can it hang)" tests/release/release-build.test.ts'
+
+"Release Check 2/3":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
+  stage: validate
+  needs:
+    - job: "Release Build"
+      artifacts: true
+  variables:
+    REACH_RELEASE_TEST_OUT: "$CI_PROJECT_DIR/.release-test"
+  script:
+    - 'node scripts/validation-summary.ts "Release Check 2/3" node --test --test-timeout=120000 --test-name-pattern="^(a real Server|the production entrypoint|install\.sh rejects|the real one-line install)" tests/release/release-build.test.ts'
+
+"Release Check 3/3":
+  extends:
+    - .branch-push-only
+    - .real-client-tests
+    - .validation-summary
+  stage: validate
+  needs:
+    - job: "Release Build"
+      artifacts: true
+  variables:
+    REACH_RELEASE_TEST_OUT: "$CI_PROJECT_DIR/.release-test"
+  script:
+    - 'node scripts/validation-summary.ts "Release Check 3/3" node --test --test-timeout=120000 --test-name-pattern="^(Linux install writes|Linux uninstall keeps|install\.sh paths|Linux rerun cannot|Linux install refuses)" tests/release/release-build.test.ts'
 
 .ci-tag:
   stage: tag
@@ -163,8 +253,9 @@ ci-tag-green:
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH =~ /^feature\/sprint-/)'
       when: on_success
+    - when: never
 
 ci-tag-red:
   extends: .ci-tag
@@ -173,8 +264,9 @@ ci-tag-red:
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH =~ /^feature\/sprint-/)'
       when: on_failure
+    - when: never
 
 .release-push:
   rules:
@@ -189,13 +281,21 @@ ci-tag-red:
   needs:
     - "Public Release Check"
     - "Lint"
-    - "Type Check"
-    - "Tests: Repository"
+    - "Type Check: Root"
+    - "Type Check: Shared"
+    - "Type Check: Client"
+    - "Type Check: Server"
+    - "Tests: Repository 1/3"
+    - "Tests: Repository 2/3"
+    - "Tests: Repository 3/3"
     - "Tests: Shared"
     - "Tests: Client"
     - "Tests: Server"
     - "Package Check"
-    - "Release Check"
+    - "Release Build"
+    - "Release Check 1/3"
+    - "Release Check 2/3"
+    - "Release Check 3/3"
   script:
     # The release identity is the version the green tag job gives this very pipeline (same grammar as .ci-tag), so the footer shows the Git tag.
     - VERSION="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf "%06d" "$CI_PIPELINE_IID")"
