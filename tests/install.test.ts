@@ -169,10 +169,21 @@ test("Windows public installer (structural only, no PowerShell runs here): expli
   assert.ok(ps.indexOf("Get-FileHash") < ps.indexOf("New-Item -ItemType Directory -Path $Create"), "integrity is verified before any machine change");
   assert.match(ps, /\$StateDir \/inheritance:r \/grant:r '\*S-1-5-18:\(OI\)\(CI\)F' '\*S-1-5-32-544:\(OI\)\(CI\)F' '\*S-1-5-19:\(OI\)\(CI\)M'/, "SYSTEM and Administrators control the state directory; LocalService may only modify its content");
   assert.match(ps, /-ExecutionPolicy Bypass -File \$LowLevel/, "a default Windows client refuses to run a .ps1 file directly");
+  assert.match(ps, /\$Scheme -eq 'http'/, "only an explicit HTTP origin enables insecure WS");
   assert.match(ps, /-AllowInsecureWs -Start/);
+  assert.match(ps, /-PrivilegedDir \$PrivilegedDir -Start/, "HTTPS installs without the insecure-WS switch");
   assert.doesNotMatch(ps, /REACH_CLIENT_ID|REACH_CLIENT_IDENTITY_KEY|openssl|New-SelfSigned/i, "identity is the Client's alone");
   assert.doesNotMatch(ps, /winget|choco|nodejs\.org/i, "no uncontrolled runtime supply chain: Node comes from the verified archive");
   assert.doesNotMatch(ps, /Invoke-WebRequest|Invoke-RestMethod|\birm\b/, "only the origin-pinned fetch");
+});
+
+test("public installers accept HTTP and HTTPS and map HTTPS to WSS without an insecure fallback", () => {
+  const sh = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "install.sh"), "utf8");
+  const ps = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "install.ps1"), "utf8");
+  assert.match(sh, /https:\/\/\*\) scheme=https/);
+  assert.match(sh, /scheme.*https.*wss:\/\//s);
+  assert.match(ps, /\(\?<scheme>https\?\)/);
+  assert.match(ps, /\$Scheme -eq 'https'.*wss:\/\//s);
 });
 
 test("PowerShell scripts: no double-quoted string puts a scope-like ':' right after a variable (a parse error on Windows PowerShell 5.1, found natively)", () => {

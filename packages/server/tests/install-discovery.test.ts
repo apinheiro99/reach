@@ -20,9 +20,9 @@ const WINDOWS = (host: string) => `$env:REACH_SERVER_ORIGIN='http://${host}'; ir
 /** The page escapes every special character as a numeric entity; this is what a browser shows. */
 const shown = (html: string): string => html.replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)));
 
-type Options = { sh?: boolean; ps1?: boolean; active?: boolean; source?: ArtifactSource | null };
+type Options = { sh?: boolean; ps1?: boolean; active?: boolean; source?: ArtifactSource | null; trustedProxy?: (address: string | undefined) => boolean };
 
-async function start({ sh = true, ps1 = true, active = true, source }: Options = {}) {
+async function start({ sh = true, ps1 = true, active = true, source, trustedProxy }: Options = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "reach-install-"));
   const artifacts = path.join(dir, "artifacts");
   const { mkdirSync } = await import("node:fs");
@@ -40,7 +40,7 @@ async function start({ sh = true, ps1 = true, active = true, source }: Options =
   const server: Server = createHttpServer({
     config, connections, proposals, serverBuild: "srv-a",
     release: createReleaseHandler({ audit, ...(used ? { artifacts: used } : {}) }),
-    install: createInstallHandler({ audit, ...(used ? { artifacts: used } : {}) }),
+    install: createInstallHandler({ audit, ...(used ? { artifacts: used } : {}), ...(trustedProxy ? { trustedProxy } : {}) }),
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   if (active) config.applyEdit({ mcp_bearer: BEARER, clients: [] });
@@ -125,7 +125,7 @@ test("unknown and traversal-like paths are 404, never reach the artifact source 
   await s.close();
 });
 
-test("the Host header is printed only when it is safe, escaped always, and a forwarded host is never used", async () => {
+test("direct requests keep the current Host/http behavior and ignore forwarded headers from untrusted peers", async () => {
   const s = await start();
   const page = async (headers: Record<string, string>) => (await s.call("GET", "/", headers)).body.toString();
   assert.ok((await page({ host: "[::1]:8787" })).includes(LINUX("[::1]:8787")));
@@ -134,8 +134,20 @@ test("the Host header is printed only when it is safe, escaped always, and a for
     const html = await page({ host: hostile });
     assert.ok(html.includes(LINUX("&#60;server-address&#62;")) && !html.includes(hostile), `placeholder for ${JSON.stringify(hostile)}`);
   }
-  const forwarded = await page({ host: "real.example", "x-forwarded-host": "attacker.example", forwarded: "host=attacker.example" });
-  assert.ok(forwarded.includes(LINUX("real.example")) && !forwarded.includes("attacker.example"));
+  const forwarded = await page({ host: "real.example", "x-forwarded-host": "attacker.example", "x-forwarded-proto": "https" });
+  assert.ok(forwarded.includes(LINUX("real.example")) && !forwarded.includes("attacker.example") && !forwarded.includes("https://real.example"));
+  await s.close();
+});
+
+test("a trusted direct proxy may supply one safe forwarded host and protocol; malformed or duplicate values are ignored", async () => {
+  const s = await start({ trustedProxy: (address) => address === "127.0.0.1" || address === "::ffff:127.0.0.1" });
+  const page = async (headers: Record<string, string>) => (await s.call("GET", "/", headers)).body.toString();
+  const good = await page({ host: "internal:8787", "x-forwarded-host": "reach.example", "x-forwarded-proto": "https" });
+  assert.ok(good.includes("curl -fsSL https://reach.example/install.sh | sudo sh -s -- --server-origin https://reach.example"));
+  const badHost = await page({ host: "internal:8787", "x-forwarded-host": "evil.example, reach.example", "x-forwarded-proto": "https" });
+  assert.ok(badHost.includes("https://internal:8787/install.sh") && !badHost.includes("evil.example"));
+  const badProto = await page({ host: "internal:8787", "x-forwarded-host": "reach.example", "x-forwarded-proto": "javascript" });
+  assert.ok(badProto.includes("http://reach.example/install.sh") && !badProto.includes("javascript:"));
   await s.close();
 });
 

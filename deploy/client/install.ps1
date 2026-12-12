@@ -1,5 +1,5 @@
 # The public one-line REACH Client installer for Windows, served by the Server as /install.ps1 and declared in the release manifest.
-#   $env:REACH_SERVER_ORIGIN='http://<server>'; irm http://<server>/install.ps1 | iex     (elevated PowerShell 5.1 or later)
+#   $env:REACH_SERVER_ORIGIN='https://<server>'; irm https://<server>/install.ps1 | iex     (elevated PowerShell 5.1 or later)
 # A script piped to iex cannot know where it came from, so the origin is explicit and never guessed. It reads the release manifest
 # (schema v2) from that origin, selects the one client/win32/x64 artifact, downloads it from the manifest's relative path, verifies size
 # and SHA-256, and hands the archive to the low-level installer it carries (deploy\install-windows.ps1, the sole owner of the swap and
@@ -41,9 +41,10 @@ function Read-InstallOwner([string]$Path, [string]$ForStateDir) {
   return $R
 }
 
-# A plain http:// authority: host name, IPv4 or bracketed IPv6, an optional port, nothing else.
-if ($Origin -eq '') { Fail 'set $env:REACH_SERVER_ORIGIN to http://<host>[:<port>] first' }
-if ($Origin -notmatch '^http://(?<authority>([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?)$') { Fail 'REACH_SERVER_ORIGIN must be a plain http://host[:port] with no credentials, path, query or fragment' }
+# A plain http(s):// authority: host name, IPv4 or bracketed IPv6, an optional port, nothing else.
+if ($Origin -eq '') { Fail 'set $env:REACH_SERVER_ORIGIN to http[s]://<host>[:<port>] first' }
+if ($Origin -notmatch '^(?<scheme>https?)://(?<authority>([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?)$') { Fail 'REACH_SERVER_ORIGIN must be a plain http[s]://host[:port] with no credentials, path, query or fragment' }
+$Scheme = $Matches['scheme']
 $Authority = $Matches['authority']
 # Plain syntax only: an absolute drive path of letters, digits, space and . _ -, no . or .. segments. How deep a path is is not a safety property;
 # what protects the machine is ownership (a state or install directory that is not REACH's is refused below and by the machine installer).
@@ -196,7 +197,7 @@ try {
   }
 
   # Machine changes start here, after everything above was validated.
-  $Endpoint = "ws://$Authority/client"
+  $Endpoint = if ($Scheme -eq 'https') { "wss://$Authority/client" } else { "ws://$Authority/client" }
   # An older install without a receipt keeps its bootstrap and its root untouched: no new path is created for it.
   # A drive root (C:\ after confirmation) exists already and cannot be created: only the state directory is.
   $Create = @($StateDir)
@@ -258,7 +259,7 @@ try {
 
   # A child process with a Bypass policy: a default Windows client refuses to run a .ps1 file, even though iex of this text is allowed.
   $Shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -AllowInsecureWs -Start
+  if ($Scheme -eq 'http') {\n    & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -AllowInsecureWs -Start\n  } else {\n    & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -Start\n  }
   if ($LASTEXITCODE -ne 0) { Fail 'the machine installer failed; see its message above' }
   # The owner record is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts. It is
   # written to a new file inside the privileged directory secured above (SYSTEM and Administrators only, links refused), flushed, then moved

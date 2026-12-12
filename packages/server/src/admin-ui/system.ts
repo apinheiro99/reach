@@ -29,13 +29,13 @@ const formatUptime = (s) => { const d = Math.floor(s / 86400), h = Math.floor((s
 // Logging and runtime settings: ordinary fields that autosave through the one config endpoint. The Server validates and applies them live;
 // a refusal is shown as it is. The browser sends the Clients it just read back unchanged, so nothing else in the configuration moves.
 async function renderSettings(host) {
-  const st = { logging: null, client_logging: null, runtime: null, timer: 0 };
+  const st = { logging: null, client_logging: null, runtime: null, trusted_proxies: [], timer: 0 };
   async function saveSettings() {
     say("saving", "Saving…");
     const cur = await api("GET", ROUTES.config);
     if (!cur.ok) { say("error", "The Server did not answer"); return; }
     const clients = cur.json.clients.map((c) => ({ client_id: c.client_id, ...(c.display_name ? { display_name: c.display_name } : {}), enabled: c.enabled, projects: c.projects }));
-    const r = await api("PUT", ROUTES.config, { revision: cur.json.revision, logging: st.logging, client_logging: st.client_logging, runtime: st.runtime, clients });
+    const r = await api("PUT", ROUTES.config, { revision: cur.json.revision, logging: st.logging, client_logging: st.client_logging, runtime: st.runtime, trusted_proxies: st.trusted_proxies, clients });
     if (!r.ok) { say("error", "Not saved: " + (r.json.problems || ["unexpected error"]).join("; ")); return; }
     say("saved", "Autosaved · " + clock());
   }
@@ -50,6 +50,7 @@ async function renderSettings(host) {
   st.logging = { ...r.json.logging };
   st.client_logging = { ...r.json.client_logging };
   st.runtime = { ...r.json.runtime };
+  st.trusted_proxies = [...(r.json.trusted_proxies || [])];
   const loggingCard = (target, title, subtitle, ...extra) => UI.card({ icon: "file", title, subtitle, children: [UI.el("div", { className: "form-grid" },
     UI.field("Log level", UI.select(LOG_LEVELS.map((l) => [l, l]), target.level, (v) => { target.level = v; edited(); })),
     numberField(target, "max_bytes", "Maximum file size (bytes)", "A file that would pass this size continues in the next numbered segment of the day."),
@@ -59,7 +60,10 @@ async function renderSettings(host) {
   const clientLogging = loggingCard(st.client_logging, "Client Logging", "One policy for every Client, applied to connected Clients without restart.");
   const runtime = UI.card({ icon: "cog", title: "Runtime", subtitle: "Timing knobs the Server and the Clients use; changes apply live.", children: [UI.el("div", { className: "form-grid" },
     ...Object.entries(KNOBS).filter(([name]) => name !== LOG_VIEW_KNOB).map(([name, k]) => numberField(st.runtime, name, name + " (" + k.unit + ")", k.applies + " · " + k.min + " to " + k.max)))] });
-  host.replaceChildren(serverLogging, clientLogging, runtime);
+  const proxyInput = UI.input({ value: st.trusted_proxies.join(", "), placeholder: "203.0.113.7, 198.51.100.0/24", onInput: (v) => { st.trusted_proxies = v.split(/[ ,]+/).map((x) => x.trim()).filter(Boolean); edited(); } });
+  const trustedProxies = UI.card({ icon: "shield", title: "Trusted Proxies", subtitle: st.trusted_proxies.length ? "Enabled · forwarded public-origin headers are accepted only from these direct peers." : "Disabled · forwarded headers are ignored.", children: [UI.el("div", { className: "form-grid" },
+    UI.field("Proxy IPs or CIDRs", proxyInput, UI.el("div", { className: "hint", textContent: "Comma or space separated. Blank keeps the current direct-request behavior. No hostname or built-in trusted range." })))] });
+  host.replaceChildren(serverLogging, clientLogging, trustedProxies, runtime);
 }
 
 async function renderSystem(view) {

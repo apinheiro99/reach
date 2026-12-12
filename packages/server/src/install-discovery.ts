@@ -15,6 +15,24 @@ const INSTALLER_ROUTES: Record<string, { name: string; type: string }> = {
 // A Host value that is safe to print: a host name, IPv4 address or bracketed IPv6 address, with an optional port. Anything else is not rendered.
 const SAFE_AUTHORITY = /^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?|\[[0-9A-Fa-f:.]{2,45}\])(?::[0-9]{1,5})?$/;
 const PLACEHOLDER = "<server-address>";
+const SAFE_PROTO = /^(?:http|https)$/;
+
+const oneHeader = (value: string | string[] | undefined): string | undefined => {
+  if (typeof value !== "string" || value.includes(",")) return undefined;
+  const trimmed = value.trim();
+  return trimmed.length ? trimmed : undefined;
+};
+
+/** Public origin as seen by the caller. Forwarded values are accepted only from an explicitly trusted direct peer. */
+export function requestPublicOrigin(req: IncomingMessage, trustedProxy?: (address: string | undefined) => boolean): string {
+  const trusted = trustedProxy?.(req.socket.remoteAddress) === true;
+  const forwardedHost = trusted ? oneHeader(req.headers["x-forwarded-host"]) : undefined;
+  const forwardedProto = trusted ? oneHeader(req.headers["x-forwarded-proto"]) : undefined;
+  const rawHost = forwardedHost ?? req.headers.host;
+  const authority = typeof rawHost === "string" && SAFE_AUTHORITY.test(rawHost) ? rawHost : PLACEHOLDER;
+  const proto = forwardedProto !== undefined && SAFE_PROTO.test(forwardedProto) ? forwardedProto : "http";
+  return `${proto}://${authority}`;
+}
 
 export const isInstallPath = (pathname: string): boolean => pathname === ROOT || pathname in INSTALLER_ROUTES;
 
@@ -26,7 +44,7 @@ export const installerFacts = (artifacts?: ArtifactSource): { sh: boolean; ps1: 
 
 const escapeHtml = (value: string): string => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function createInstallHandler(deps: { artifacts?: ArtifactSource; audit?: Audit }): (req: IncomingMessage, res: ServerResponse) => void {
+export function createInstallHandler(deps: { artifacts?: ArtifactSource; audit?: Audit; trustedProxy?: (address: string | undefined) => boolean }): (req: IncomingMessage, res: ServerResponse) => void {
   const audit = deps.audit ?? NO_AUDIT;
   return (req, res) => {
     if (req.method !== "GET") return void res.writeHead(405).end();
@@ -37,13 +55,11 @@ export function createInstallHandler(deps: { artifacts?: ArtifactSource; audit?:
       if (artifact === null) return void res.writeHead(404).end();
       return sendArtifact(res, artifact, route.name, audit, { "content-type": route.type });
     }
-    // Only the Host header names this Server, never a forwarded one, and only when it is safe to print.
-    const host = req.headers.host;
-    const authority = host !== undefined && SAFE_AUTHORITY.test(host) ? host : PLACEHOLDER;
+    const origin = requestPublicOrigin(req, deps.trustedProxy);
     const available = installerFacts(deps.artifacts);
     const commands = [
-      ...(available.sh ? [["Linux", `curl -fsSL http://${authority}/install.sh | sudo sh -s -- --server-origin http://${authority}`]] : []),
-      ...(available.ps1 ? [["Windows (PowerShell)", `$env:REACH_SERVER_ORIGIN='http://${authority}'; irm http://${authority}/install.ps1 | iex`]] : []),
+      ...(available.sh ? [["Linux", `curl -fsSL ${origin}/install.sh | sudo sh -s -- --server-origin ${origin}`]] : []),
+      ...(available.ps1 ? [["Windows (PowerShell)", `$env:REACH_SERVER_ORIGIN='${origin}'; irm ${origin}/install.ps1 | iex`]] : []),
     ];
     const body = `<!doctype html>\n<meta charset="utf-8">\n<title>Install the REACH Client</title>\n<h1>Install the REACH Client</h1>\n${
       commands.length === 0 ? "<p>No installer is available on this Server yet.</p>\n" : commands.map(([label, command]) => `<h2>${label}</h2>\n<pre>${escapeHtml(command as string)}</pre>\n`).join("")
