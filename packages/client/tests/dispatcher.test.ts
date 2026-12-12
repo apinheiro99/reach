@@ -176,7 +176,7 @@ test("exec_run: a second command of one project is BUSY at once, another project
   const b = d.handle(req("b", exec(), "run-b"));
   const busy = await d.handle(req("a", exec(), "run-a-2"));
   assert.equal(fail(busy), "BUSY");
-  assert.ok(!busy.ok && busy.error.details?.request_id === "run-a" && busy.error.details.state === "running" && typeof busy.error.details.started_at === "string" && typeof busy.error.details.timeout_ms === "number", "BUSY identifies the exact holder without exposing command text");
+  assert.ok(!busy.ok && busy.error.details?.holder_request_id === "run-a" && busy.error.details.state === "running" && typeof busy.error.details.started_at === "string" && typeof busy.error.details.timeout_ms === "number", "BUSY identifies the exact holder without exposing command text");
   await tick();
   assert.equal(started, 2);
   gate.resolve();

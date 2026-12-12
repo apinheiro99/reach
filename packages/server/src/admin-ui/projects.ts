@@ -7,7 +7,7 @@ export const PROJECTS_CSS = `
 .pj-root .input{padding-left:2.4rem;border-radius:var(--radius-control)}
 .pj-actions{display:flex;align-items:center;gap:var(--sp-2)}
 .pj-exec{display:flex;align-items:center;gap:var(--sp-2);white-space:nowrap}
-.pj-exec-meta{font-size:var(--fs-xs);color:var(--c-muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.pj-exec-meta{font-size:var(--fs-sm);color:var(--c-muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .pj-empty{padding:var(--sp-5);text-align:center}
 `;
 

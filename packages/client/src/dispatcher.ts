@@ -256,9 +256,9 @@ export class ClientDispatcher {
   async #command(requestId: string, projectId: string, runtime: ProjectRuntime, op: CommandOperation, elevated?: () => Promise<OperationResult>): Promise<OperationResult> {
     if (this.#os !== "linux" && this.#os !== "win32") throw new WireFault("BAD_REQUEST", "command execution is supported only on Linux and Windows");
     const active = this.#running.get(projectId);
-    if (active) throw new WireFault("BUSY", "a command is already running in this project", { request_id: active.requestId, started_at: active.startedAt, timeout_ms: active.timeoutMs, state: "running" });
+    if (active) throw new WireFault("BUSY", "a command is already running in this project", { holder_request_id: active.requestId, started_at: active.startedAt, timeout_ms: active.timeoutMs, state: "running" });
     const old = this.#lingering.get(projectId);
-    if (old?.stillRunning()) throw new WireFault("BUSY", "the previous command's processes are still ending in this project", { request_id: old.requestId, started_at: old.startedAt, timeout_ms: old.timeoutMs, state: "cleanup" });
+    if (old?.stillRunning()) throw new WireFault("BUSY", "the previous command's processes are still ending in this project", { holder_request_id: old.requestId, started_at: old.startedAt, timeout_ms: old.timeoutMs, state: "cleanup" });
     if (old) this.#lingering.delete(projectId);
     const { exec_default_timeout_ms, exec_output_bytes } = this.#execution;
     const timeoutMs = op.timeout_ms ?? exec_default_timeout_ms;

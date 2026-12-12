@@ -18,10 +18,14 @@ function block(name: string): string {
 
 const validationJobs = ["Public Release Check", "Lint", "Type Check: Root", "Type Check: Shared", "Type Check: Client", "Type Check: Server", "Tests: Repository 1/3", "Tests: Repository 2/3", "Tests: Repository 3/3", "Tests: Shared", "Tests: Client", "Tests: Server", "Package Check", "Release Build", "Release Check 1/3", "Release Check 2/3", "Release Check 3/3"];
 
-test("validation jobs are blocking and never run for tag pipelines", () => {
+test("heavy validation runs only on main, Sprint delivery branches and explicit test/* branches", () => {
   const rules = block(".branch-push-only");
   assert.match(rules, /\$CI_COMMIT_TAG'\n\s+when: never/);
-  assert.match(rules, /\$CI_PIPELINE_SOURCE == "push"'/);
+  assert.match(rules, /\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH/);
+  assert.match(rules, /feature\\\/sprint-/);
+  assert.match(rules, /\^test\\\//);
+  assert.match(rules, /- when: never/);
+  assert.doesNotMatch(rules, /\^feat\\\/|\^fix\\\//, "ordinary work branches do not trigger heavy validation");
   for (const job of validationJobs) {
     const b = block(job);
     assert.match(b, /- \.branch-push-only/, `${job} must reuse the branch-push rules`);

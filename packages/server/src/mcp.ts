@@ -58,7 +58,7 @@ function toToolResult(response: ResponseEnvelope): CallToolResult {
   return { ...toolError(response.error, ` (request_id ${request_id})`), _meta: { request_id } };
 }
 
-const toolError = (error: WireError, suffix = ""): CallToolResult => ({ isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}${error.details ? ` ${JSON.stringify(error.details)}` : ""}${suffix}` }] });
+const toolError = (error: WireError, suffix = ""): CallToolResult => ({ isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}${suffix}${error.details ? ` ${JSON.stringify(error.details)}` : ""}` }] });
 
 /** A fresh server per HTTP request: the stateless transport keeps no MCP session. */
 export function buildMcpServer({ config, connections, proposals, serverBuild, transcripts = NO_TRANSCRIPTS }: McpDeps): McpServer {

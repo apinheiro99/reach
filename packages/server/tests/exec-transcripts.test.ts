@@ -100,7 +100,7 @@ test("MCP preserves bounded BUSY details so the holder request is diagnosable", 
   const pending = rt.call("exec_run", { command: "true" });
   await until(() => requestsOf(client).length === 1, "request");
   const request = requestsOf(client)[0] as { request_id: string };
-  client.ws.send(JSON.stringify({ kind: "response", request_id: request.request_id, ok: false, error: { code: "BUSY", message: "a command is already running in this project", details: { request_id: "req-holder", state: "running", timeout_ms: 600000 } } }));
+  client.ws.send(JSON.stringify({ kind: "response", request_id: request.request_id, ok: false, error: { code: "BUSY", message: "a command is already running in this project", details: { holder_request_id: "req-holder", state: "running", timeout_ms: 600000 } } }));
   const result = await pending;
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /req-holder/);

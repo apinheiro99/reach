@@ -41,10 +41,14 @@ default:
 
 .branch-push-only:
   rules:
-    # Result tags are pushed by the tag stage: a tag pipeline never runs validation or tagging again.
+    # Heavy validation is deliberate: main and Sprint delivery branches validate themselves; ordinary work branches do not.
+    # To validate a work branch, push the same commit(s) through an ephemeral test/* branch.
     - if: '$CI_COMMIT_TAG'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^test\//'
+    - when: never
 
 # Jobs that start a real Client need a native Linux machine id; the one CI-only helper provides it (production resolution is untouched).
 .real-client-tests:
