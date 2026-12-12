@@ -43,7 +43,7 @@ async function enrol(ctx: Ctx, name: string): Promise<TestClient> {
  * Applies a change to the editable config exactly as the Admin UI does: read the editable view, change it, send it back WITHOUT any per-Client auto_update (an edit never
  * carries the persisted default). `runtime` replaces the runtime settings when given.
  */
-async function editConfig(ctx: Ctx, change: (clients: Untrusted[]) => void, runtime?: Untrusted): Promise<Untrusted> {
+async function editConfig(ctx: Ctx, change: (clients: Untrusted[]) => void, runtime?: Untrusted, trustedProxies?: string[]): Promise<Untrusted> {
   const view = (await ctx.admin.get("/admin/api/config")).json;
   const clients = (view.clients as Untrusted[]).map((client) => {
     const edit = { ...client };
@@ -51,7 +51,7 @@ async function editConfig(ctx: Ctx, change: (clients: Untrusted[]) => void, runt
     return edit;
   });
   change(clients);
-  const res = await ctx.admin.put("/admin/api/config", { revision: view.revision, clients, ...(runtime ? { runtime } : {}) });
+  const res = await ctx.admin.put("/admin/api/config", { revision: view.revision, clients, ...(runtime ? { runtime } : {}), ...(trustedProxies ? { trusted_proxies: trustedProxies } : {}) });
   assert.equal(res.status, 200, `config edit accepted: ${res.text.slice(0, 300)}`);
   return res.json.config;
 }
@@ -86,6 +86,33 @@ const mustHave = (page: string, marker: string) => assert.ok(page.includes(marke
 const newestAudit = (events: Untrusted[], action: string): string => events.filter((e) => e.source === "audit" && e.event === action).map((e) => e.time as string).sort().at(-1) ?? "";
 
 export const cases: Case[] = [
+  {
+    id: "reverse-proxy-warning-lifecycle",
+    regression: "Reverse-proxy warning: forwarded traffic on either real listener raises the Overview warning, trusting the direct peer clears it, and trusted traffic does not recreate it",
+    async run(ctx) {
+      const config = (await ctx.admin.get("/admin/api/config")).json;
+      const original = [...(config.trusted_proxies ?? [])];
+      ctx.onCleanup(async () => void (await editConfig(ctx, () => undefined, undefined, original)));
+      await editConfig(ctx, () => undefined, undefined, []);
+      assert.equal((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, null, "the warning starts clear with no observed forwarded traffic");
+
+      const service = await fetch(`${ctx.serviceUrl}/`, { headers: { "X-Forwarded-Proto": "https", "X-Forwarded-Host": "reach.example" }, redirect: "manual" });
+      assert.equal(service.status, 200, "the real service listener receives forwarded traffic");
+      assert.ok((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, "forwarded service traffic raises the warning");
+
+      await editConfig(ctx, () => undefined, undefined, ["127.0.0.1"]);
+      assert.equal((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, null, "trusting the observed direct peer clears the warning");
+      await fetch(`${ctx.adminUrl}/admin`, { headers: { "X-Forwarded-For": "203.0.113.20", "X-Forwarded-Proto": "https" }, redirect: "manual" });
+      assert.equal((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, null, "forwarded Admin traffic from the trusted direct peer does not recreate it");
+
+      await editConfig(ctx, () => undefined, undefined, []);
+      await fetch(`${ctx.adminUrl}/admin`, { headers: { "X-Forwarded-For": "203.0.113.20", "X-Forwarded-Proto": "https" }, redirect: "manual" });
+      assert.ok((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, "forwarded Admin traffic from an untrusted peer raises the warning too");
+      const page = await adminPage(ctx);
+      mustHave(page, "Reverse proxy detected but not trusted");
+      mustHave(page, "Configure Trusted Proxies");
+    },
+  },
   {
     id: "projects-capability-pills",
     regression: "Task #255: Read/Write/Execute pills toggle only their own capability, persist across reload, and the drawer no longer duplicates the controls",

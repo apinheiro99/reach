@@ -68,14 +68,14 @@ async function leftovers(admin: Admin, runId: string, runtimeBefore: string): Pr
   const stale = ((clients.json?.clients ?? []) as { client_id: string }[]).filter((c) => c.client_id.includes(runId));
   if (stale.length > 0) problems.push(`leftover Clients: ${stale.map((c) => c.client_id).join(", ")}`);
   const config = await admin.get("/admin/api/config");
-  if (JSON.stringify({ runtime: config.json?.runtime, logging: config.json?.logging, client_logging: config.json?.client_logging }) !== runtimeBefore) problems.push("runtime or logging settings differ from the start of the run");
+  if (JSON.stringify({ runtime: config.json?.runtime, logging: config.json?.logging, client_logging: config.json?.client_logging, trusted_proxies: config.json?.trusted_proxies }) !== runtimeBefore) problems.push("runtime, logging or trusted proxy settings differ from the start of the run");
   return problems;
 }
 
 /** The settings a case may change and must restore, as one comparable string. */
 export async function settingsSnapshot(admin: Admin): Promise<string> {
   const config = await admin.get("/admin/api/config");
-  return JSON.stringify({ runtime: config.json?.runtime, logging: config.json?.logging, client_logging: config.json?.client_logging });
+  return JSON.stringify({ runtime: config.json?.runtime, logging: config.json?.logging, client_logging: config.json?.client_logging, trusted_proxies: config.json?.trusted_proxies });
 }
 
 export type SuiteDeps = { admin: Admin; adminUrl: string; serviceUrl: string; build: string; runId: string; startClient: Ctx["startClient"]; evidence?: string };

@@ -33,6 +33,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     try {
       const result = apply();
       connections.syncAllPolicies();
+      deps.clearReverseProxyWarning?.();
       note("ok");
       send(res, 200, { ok: true, ...(result === undefined ? {} : { result }), config: configView() });
     } catch (error) {
@@ -56,6 +57,8 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (deps.allowFrom && !deps.allowFrom(req.socket.remoteAddress)) return send(res, 403);
+    const hasForwarded = req.headers["x-forwarded-host"] !== undefined || req.headers["x-forwarded-proto"] !== undefined || req.headers["x-forwarded-for"] !== undefined;
+    if (hasForwarded && !config.isTrustedProxy(req.socket.remoteAddress)) deps.onUntrustedForwarded?.(req.socket.remoteAddress);
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     const method = req.method ?? "GET";
     if (pathname === "/") return void res.writeHead(302, { Location: "/admin" }).end();
