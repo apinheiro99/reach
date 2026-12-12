@@ -213,6 +213,7 @@ test("all six screens are real: no placeholder remains, one poller owner, and th
   const overview = ui("overview.ts");
   assert.match(overview.split("\n").slice(0, 3).join(" "), /\/admin\/api\/state, \/admin\/api\/clients and \/admin\/api\/deployment/);
   assert.ok(overview.includes("Reverse proxy detected but not trusted") && overview.includes("Detected direct peer:") && overview.includes("Configure Trusted Proxies") && overview.includes('location.hash = "#/system"'), "Overview surfaces the runtime reverse-proxy warning, names the direct peer and links to System");
+  assert.ok(overview.includes('view.dataset.overviewWarning = proxyWarning ? "true" : "false"') && overview.includes('.view[data-overview-warning="true"] .ov-mid,.view[data-overview-warning="true"] .ov-bottom{flex:none}'), "a warning expands the Overview instead of shrinking and overlapping its card rows");
 });
 
 type Capabilities = { read: boolean; write: boolean; execute: boolean };

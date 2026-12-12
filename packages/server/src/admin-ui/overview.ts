@@ -4,6 +4,7 @@ export const OVERVIEW_CSS = `
 .ov-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:var(--gap)}
 .ov-mid{display:grid;grid-template-columns:435fr 450fr 435fr;gap:var(--gap);flex:1.15 1 0;min-height:17rem}
 .ov-bottom{display:grid;grid-template-columns:410fr 440fr 485fr;gap:var(--gap);flex:1 1 0;min-height:12rem}
+.view[data-overview-warning="true"] .ov-mid,.view[data-overview-warning="true"] .ov-bottom{flex:none}
 .donut-wrap{display:flex;align-items:center;gap:var(--sp-5);flex-wrap:wrap}
 .donut{width:clamp(8rem,11vw,11rem);height:auto;flex:none}
 .donut circle{fill:none;stroke-width:9}
@@ -53,6 +54,7 @@ async function renderOverview(view) {
   const dep = deployment.json;
   const clients = list.json.clients;
   const proxyWarning = state.json.reverse_proxy_warning ? UI.card({ icon: "alert", tone: "warn", title: "Reverse proxy detected but not trusted", subtitle: "Detected direct peer: " + (state.json.reverse_proxy_warning.peer || "unknown") + ". Forwarded headers are arriving from a peer that is not configured as trusted. Public HTTPS links and installers may use the wrong origin.", children: [UI.el("div", { className: "actions" }, UI.button("Configure Trusted Proxies", { icon: "shield", onClick: () => { location.hash = "#/system"; } }))] }) : null;
+  view.dataset.overviewWarning = proxyWarning ? "true" : "false";
   const { total, online, incompatible, offline, enabled, pending, disabled } = list.json.counts;
 
   const stats = UI.el("div", { className: "ov-stats" },
