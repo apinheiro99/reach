@@ -30,6 +30,10 @@ export type HttpServerDeps = {
   trustedProxy?: (address: string | undefined) => boolean;
   /** Runtime signal when forwarded headers arrive from a peer that is not trusted. */
   onUntrustedForwarded?: (address: string | undefined) => void;
+  /** Optional fallback surface for paths not owned by the service plane (used by the shared public/Admin ingress). */
+  fallback?: (req: IncomingMessage, res: ServerResponse) => void;
+  /** Let the fallback own / instead of install discovery while all explicit public service paths remain available. */
+  fallbackRoot?: boolean;
 };
 
 const MCP_PATH = "/mcp";
@@ -54,6 +58,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
   const server = createServer({ joinDuplicateHeaders: true }, (req, res) => {
     noteUntrustedForwarded(deps, req);
     const pathname = pathOf(req);
+    if (pathname === "/" && deps.fallbackRoot && deps.fallback) return deps.fallback(req, res);
     if (pathname === HEALTH_PATH) {
       if (req.method !== "GET") return void res.writeHead(405).end();
       const auth = deps.config.isActive() ? authenticateBearer(() => deps.config.mcpBearerDigest(), req.headers) : 503; // fail closed: no health body without an active configuration
@@ -64,6 +69,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     if (deps.release && isReleasePath(pathname)) return deps.release(req, res);
     if (deps.install && isInstallPath(pathname)) return deps.install(req, res);
     if (pathname !== MCP_PATH) {
+      if (deps.fallback) return deps.fallback(req, res);
       res.writeHead(404).end();
       return;
     }
@@ -90,4 +96,9 @@ export function createHttpServer(deps: HttpServerDeps): Server {
   });
   server.on("close", () => clients.close());
   return server;
+}
+
+/** The reverse-proxy ingress: the complete public service plane plus an injected peer-restricted Admin fallback. */
+export function createIngressServer(deps: HttpServerDeps & { fallback: (req: IncomingMessage, res: ServerResponse) => void }): Server {
+  return createHttpServer({ ...deps, fallbackRoot: true });
 }

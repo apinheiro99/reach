@@ -87,6 +87,21 @@ const newestAudit = (events: Untrusted[], action: string): string => events.filt
 
 export const cases: Case[] = [
   {
+    id: "public-ingress-installer",
+    regression: "The reverse-proxy ingress serves the canonical Linux installer and release manifest on the same origin as Admin",
+    async run(ctx) {
+      const root = await fetch(`${ctx.adminUrl}/`, { redirect: "manual" });
+      assert.equal(root.status, 302, "the ingress root still points operators to Admin");
+      assert.equal(root.headers.get("location"), "/admin");
+      const installer = await fetch(`${ctx.adminUrl}/install.sh`);
+      assert.equal(installer.status, 200, "the canonical Linux installer is served by the ingress");
+      assert.match(await installer.text(), /--server-origin/, "the served installer is the real REACH installer");
+      const manifest = await fetch(`${ctx.adminUrl}/release/manifest`);
+      assert.equal(manifest.status, 200, "the release manifest is served by the same ingress");
+      assert.ok((await manifest.text()).length > 0, "the release manifest is not empty");
+    },
+  },
+  {
     id: "reverse-proxy-warning-lifecycle",
     regression: "Reverse-proxy warning: forwarded traffic on either real listener raises the Overview warning, trusting the direct peer clears it, and trusted traffic does not recreate it",
     async run(ctx) {

@@ -89,19 +89,23 @@ test("setup mode: with no config the admin works and the data plane fails closed
   assert.ok(!logs.includes(BEARER));
 });
 
-test("--artifacts wires the public release routes on the service listener of the real Server: manifest and artifact bytes with no credential, 404 without the flag", async (t) => {
+test("--artifacts wires the public installer and release routes on both service and ingress listeners, with no credential", async (t) => {
   const d = dirs();
   const s = scope();
   t.after(() => s.closeAll());
   const artifacts = path.join(d.base, "release");
   mkdirSync(artifacts);
   writeFileSync(path.join(artifacts, "manifest.json"), '{"release":"r-1"}');
+  writeFileSync(path.join(artifacts, "install.sh"), "#!/bin/sh\necho install\n");
   writeFileSync(path.join(artifacts, "reach-client-linux-x64.tar.gz"), "client-bytes");
   const withFlag = s.own(await startServer(parseServerArgs(argv(d, ["--artifacts", artifacts]))));
   const service = `http://127.0.0.1:${withFlag.port}`;
   assert.equal(await (await fetch(`${service}/release/manifest`)).text(), '{"release":"r-1"}', "setup mode, no credential");
   assert.equal(await (await fetch(`${service}/release/artifacts/reach-client-linux-x64.tar.gz`)).text(), "client-bytes");
-  assert.equal((await fetch(`http://127.0.0.1:${withFlag.adminPort}/release/manifest`)).status, 404, "never on the admin listener");
+  const ingress = `http://127.0.0.1:${withFlag.adminPort}`;
+  assert.equal(await (await fetch(`${ingress}/release/manifest`)).text(), '{"release":"r-1"}', "the reverse-proxy ingress serves the same release");
+  assert.equal(await (await fetch(`${ingress}/install.sh`)).text(), "#!/bin/sh\necho install\n", "the canonical Linux install command works through the ingress");
+  assert.equal((await fetch(`${ingress}/`)).url, `${ingress}/admin`, "the ingress root still opens Admin instead of install discovery");
   await withFlag.stop();
   const withoutFlag = s.own(await startServer(parseServerArgs(argv(d))));
   assert.equal((await fetch(`http://127.0.0.1:${withoutFlag.port}/release/manifest`)).status, 404, "no artifacts source");
@@ -118,7 +122,7 @@ test("Server and Client runtimes: unknown Client waits Pending, Enable admits it
   const root = mkdtempSync(path.join(tmpdir(), "reach-anchor-"));
   assert.equal((await putConfig(`${admin}`, { mcp_bearer: BEARER, clients: [] })).status, 200);
   const file = path.join(d.base, "bootstrap.env");
-  writeFileSync(file, `REACH_SERVER_URL=ws://127.0.0.1:${server.port}/client\nREACH_ROOTS=${JSON.stringify([root])}\n`);
+  writeFileSync(file, `REACH_SERVER_URL=ws://127.0.0.1:${server.adminPort}/client\nREACH_ROOTS=${JSON.stringify([root])}\n`);
   chmodSync(file, 0o600);
   const wait = async (cond: () => Promise<boolean>) => {
     for (let i = 0; i < 160 && !(await cond()); i++) await new Promise((r) => setTimeout(r, 50));
@@ -246,7 +250,7 @@ test("composition owner audit: each owner is built once, in runtime.ts only", as
   const count = (re: RegExp) => files.filter((f) => !f.endsWith("runtime.ts")).filter((f) => re.test(readFileSync(f, "utf8")));
   assert.deepEqual(count(/new ServerConfigStore\(|new ClientConnectionRegistry\(|new ProposalStore\(|new RotatingTextWriter\(|= createHttpServer\(|= createAdminHandler\(|= createReleaseHandler\(|new ClientTransport\(|new ClientDispatcher\(/), []);
   const runtime = readFileSync(path.join(SRC, "runtime.ts"), "utf8");
-  for (const [name, expected] of [["new ServerConfigStore(", 1], ["new ClientConnectionRegistry(", 1], ["new ProposalStore(", 1], ["new RotatingTextWriter(", 3], ["createHttpServer({ ...common", 1], ["createAdminHandler(", 1], ["createReleaseHandler(", 1]] as const) {
+  for (const [name, expected] of [["new ServerConfigStore(", 1], ["new ClientConnectionRegistry(", 1], ["new ProposalStore(", 1], ["new RotatingTextWriter(", 3], ["createHttpServer({ ...common", 1], ["createIngressServer({ ...common", 1], ["createAdminHandler(", 1], ["createReleaseHandler(", 1]] as const) {
     assert.equal(runtime.split(name).length - 1, expected, name);
   }
   assert.ok(!/process\.env|child_process|spawn|setInterval/.test(runtime), "no env contract, subprocess or supervisor loop");
