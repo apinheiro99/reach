@@ -16,6 +16,7 @@ Mutable Server configuration is file-backed under the deployment-provided persis
 - Client↔Server runtime uses direct **WS** on the controlled/local network.
 - **TLS/WSS is not required in V1.**
 - The Server's own Admin default is host loopback. In the production container the Admin listener is non-loopback, so the deployment supplies `REACH_ADMIN_BIND` (host publication) and `REACH_ADMIN_ALLOW_FROM` (direct-peer allowlist) explicitly; there is no default for either.
+- **Trusted Proxies** is application configuration, edited on the System screen. It is empty by default, which preserves direct-request behavior and ignores `X-Forwarded-*`. When one or more explicit proxy IPs/CIDRs are configured, only a request whose **direct socket peer** matches that list may supply `X-Forwarded-Host` and `X-Forwarded-Proto` for public install discovery. No hostname, loopback shortcut or private-network range is trusted implicitly.
 
 Server flags that shape the admin plane: `--admin-host` (default loopback), `--admin-allow-from <addr-or-cidr,...>` (direct peers admitted; required whenever `--admin-host` is not loopback) `--admin-user <name>` (the operator label shown top right in the Admin UI; defaults to `admin`; one value, set by the deployment).
 

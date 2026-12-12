@@ -1,6 +1,6 @@
 #!/bin/sh
 # The public one-line REACH Client installer for Linux, served by the Server as /install.sh and declared in the release manifest.
-#   curl -fsSL http://<server>/install.sh | sudo sh -s -- --server-origin http://<server>
+#   curl -fsSL https://<server>/install.sh | sudo sh -s -- --server-origin https://<server>
 # It never guesses the Server: the origin is the one argument. It reads the release manifest (schema v2) from that origin, selects the one
 # client/linux/<arch> artifact, downloads it from the manifest's relative path, verifies size and SHA-256, and hands the archive to the
 # low-level machine installer it carries (deploy/install-linux.sh, the sole owner of the swap and the systemd unit). It writes a bootstrap
@@ -16,7 +16,7 @@ DEFAULT_CONTROL_DIR=/etc/reach-mcp-client
 
 usage() {
   cat >&2 <<EOF
-usage: install.sh --server-origin http://<host>[:<port>] [--root <abs-dir>] [--state-dir <abs-dir>] [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--control-dir <abs-dir>] [--staged <abs-file>] [--recover-trust] [--run-as-user <existing-user>] [--allow-whole-disk] [--test-no-system]
+usage: install.sh --server-origin http[s]://<host>[:<port>] [--root <abs-dir>] [--state-dir <abs-dir>] [--install-dir <abs-dir>] [--unit-dir <abs-dir>] [--control-dir <abs-dir>] [--staged <abs-file>] [--recover-trust] [--run-as-user <existing-user>] [--allow-whole-disk] [--test-no-system]
   --root         the one physical root the Client may serve; default <state-dir>/root (any directory, including /)
   --run-as-user  run the Client as this existing account (Read, Write and Execute then have exactly its permissions); it is never created,
                  changed or removed. Without it an installed Client keeps the account of its unit; a first install uses the dedicated $SERVICE_USER account, created when absent
@@ -61,11 +61,12 @@ case "$run_as_user" in
   [!a-z_]* | *[!a-z0-9_-]*) die "--run-as-user is not a plain account name" ;;
 esac
 
-# A plain http:// authority: host name, IPv4 or bracketed IPv6, an optional port, an optional trailing slash, nothing else.
+# A plain http(s):// authority: host name, IPv4 or bracketed IPv6, an optional port, an optional trailing slash, nothing else.
 origin="${origin%/}"
 case "$origin" in
-  http://*) authority="${origin#http://}" ;;
-  *) die "--server-origin must be http://<host>[:<port>]" ;;
+  http://*) scheme=http; authority="${origin#http://}" ;;
+  https://*) scheme=https; authority="${origin#https://}" ;;
+  *) die "--server-origin must be http[s]://<host>[:<port>]" ;;
 esac
 [ -n "$authority" ] || die "--server-origin has no host"
 case "$authority" in
@@ -317,7 +318,7 @@ if [ ! -f "$bootstrap" ] || [ -f "$owner" ]; then
     if [ "$system" = 1 ]; then chown "$run_user:" "$root"; fi
   fi
 fi
-ws="ws://$authority/client"
+if [ "$scheme" = https ]; then ws="wss://$authority/client"; else ws="ws://$authority/client"; fi
 # The bootstrap with this Server's pin and without the old pin's freshness state.
 repin() {
   sed -e '/^REACH_SERVER_TRUST_KEY=/d' -e '/^REACH_RELEASE_EPOCH=/d' -e '/^REACH_RELEASE_DIGEST=/d' -e '/^REACH_ROTATION_GENERATION=/d' "$bootstrap"
@@ -354,7 +355,8 @@ chmod 755 "$control_dir"
 new_file "$control.tmp" printf 'REACH_SERVER_ORIGIN=%s\nREACH_SERVER_TRUST_KEY=%s\n' "$origin" "$server_key"
 mv "$control.tmp" "$control"
 
-set -- --control-dir "$control_dir" --archive "$work/client.tgz" --bootstrap "$bootstrap" --build "$build" --install-dir "$install_dir" --unit-dir "$unit_dir" --node "$node_bin" --allow-insecure-ws
+set -- --control-dir "$control_dir" --archive "$work/client.tgz" --bootstrap "$bootstrap" --build "$build" --install-dir "$install_dir" --unit-dir "$unit_dir" --node "$node_bin"
+if [ "$scheme" = http ]; then set -- "$@" --allow-insecure-ws; fi
 if [ "$system" = 1 ]; then set -- "$@" --user "$run_user" --enable; fi
 sh "$work/reach-client/deploy/install-linux.sh" "$@"
 

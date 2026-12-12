@@ -12,6 +12,7 @@ import { DEFAULT_LOGGING, LOG_LEVELS, LoggingSettings } from "@reach-mcp/shared/
 export { DEFAULT_LOGGING, LoggingSettings };
 import { RUNTIME_DEFAULTS, RuntimeSettings } from "@reach-mcp/shared/runtime-settings";
 import { ClientId, EffectiveProjectPolicy, MachineUuid, POLICY_SYNC_MAX_PROJECTS, ProjectPolicyInput, PublicKey } from "@reach-mcp/shared/wire";
+import { parseTrustedSources } from "./trusted-network.ts";
 
 const ClientDisplayNameUpdate = z.strictObject({ display_name: z.string() });
 
@@ -54,6 +55,12 @@ const ClientEntry = z.strictObject({
 /** An edit may change any one logging field; the others keep their current value (the level has a schema default, so it is spelled out). */
 const LoggingEdit = LoggingSettings.omit({ level: true }).partial().extend({ level: z.enum(LOG_LEVELS).optional() });
 
+/** One reverse-proxy peer the Server may trust for forwarded public-origin headers. */
+const TrustedProxyEntry = z.string().trim().min(1).superRefine((value, ctx) => {
+  try { parseTrustedSources(value); } catch { ctx.addIssue({ code: "custom", message: "must be an IP address or CIDR" }); }
+});
+const TrustedProxies = z.array(TrustedProxyEntry).max(64).default([]);
+
 /** The settings after an edit: untouched when the edit says nothing, else the named fields over the current (or default) values. */
 const editedLogging = (current: LoggingSettings | undefined, edit: z.infer<typeof LoggingEdit> | undefined) => (edit === undefined ? current : { ...(current ?? DEFAULT_LOGGING), ...edit });
 
@@ -67,6 +74,8 @@ export const ServerConfig = z
     client_logging: LoggingSettings.default(DEFAULT_LOGGING),
     /** Every mutable runtime knob; the canonical defaults and bounds live in shared/runtime-settings.ts. */
     runtime: RuntimeSettings.default(RUNTIME_DEFAULTS),
+    /** Direct socket peers allowed to supply X-Forwarded-Host/Proto for the public service origin. Empty means disabled. */
+    trusted_proxies: TrustedProxies,
   })
   .superRefine((config, ctx) => {
     const seen = new Set<string>();
@@ -103,6 +112,7 @@ const AdminEdit = z.strictObject({
   logging: LoggingEdit.optional(),
   client_logging: LoggingEdit.optional(),
   runtime: RuntimeSettings.optional(),
+  trusted_proxies: TrustedProxies.optional(),
   clients: z.array(ClientEntry.omit({ public_key: true, next_public_key: true, pending: true, machine_uuid: true }).extend({
     /** Omitted = keep the stored value: an edit never carries the persisted default. */
     auto_update: z.boolean().optional(),
@@ -114,12 +124,13 @@ export const EditableView = z.strictObject({
   logging: LoggingSettings,
   client_logging: LoggingSettings.default(DEFAULT_LOGGING),
   runtime: RuntimeSettings.default(RUNTIME_DEFAULTS),
+  trusted_proxies: TrustedProxies,
   clients: z.array(ClientEntry.omit({ public_key: true, next_public_key: true, machine_uuid: true }).extend({ has_public_key: z.boolean() })).max(500),
 });
 export type EditableView = z.infer<typeof EditableView>;
 
 /** What an AI proposal may carry: the human edit without any secret field. */
-export const ProposedEdit = AdminEdit.omit({ mcp_bearer: true, logging: true, client_logging: true, runtime: true });
+export const ProposedEdit = AdminEdit.omit({ mcp_bearer: true, logging: true, client_logging: true, runtime: true, trusted_proxies: true });
 export type ProposedEdit = z.infer<typeof ProposedEdit>;
 
 /** What a caller may read of one Client: never its key. */
@@ -228,14 +239,14 @@ export class ServerConfigStore {
     if (!parsed.success) throw new ConfigError(problemsOf(parsed.error));
     const mcp = parsed.data.mcp_bearer ? hashCredential(parsed.data.mcp_bearer) : this.#active?.mcp_bearer_sha256;
     if (!mcp) throw new ConfigError(["mcp_bearer: required for the first configuration"]);
-    this.activateCandidate(this.#editCandidate(parsed.data.clients, mcp, { logging: editedLogging(this.#active?.logging, parsed.data.logging), client_logging: editedLogging(this.#active?.client_logging, parsed.data.client_logging) }, parsed.data.runtime ?? this.#active?.runtime));
+    this.activateCandidate(this.#editCandidate(parsed.data.clients, mcp, { logging: editedLogging(this.#active?.logging, parsed.data.logging), client_logging: editedLogging(this.#active?.client_logging, parsed.data.client_logging) }, parsed.data.runtime ?? this.#active?.runtime, parsed.data.trusted_proxies ?? this.#active?.trusted_proxies));
   }
 
   /** Dry run of an AI proposal against the active configuration: the normalized secret-free edit, or ConfigError. Nothing changes. */
   validateEdit(input: unknown): ProposedEdit {
     const parsed = ProposedEdit.safeParse(input);
     if (!parsed.success) throw new ConfigError(problemsOf(parsed.error));
-    const candidate = ServerConfig.safeParse(this.#editCandidate(parsed.data.clients, this.#requireActive().mcp_bearer_sha256, this.#requireActive(), this.#requireActive().runtime));
+    const candidate = ServerConfig.safeParse(this.#editCandidate(parsed.data.clients, this.#requireActive().mcp_bearer_sha256, this.#requireActive(), this.#requireActive().runtime, this.#requireActive().trusted_proxies));
     if (!candidate.success) throw new ConfigError(problemsOf(candidate.error));
     return parsed.data;
   }
@@ -293,8 +304,8 @@ export class ServerConfigStore {
 
   /** What the admin UI edits: every Client with its policies, never a digest. Empty while no configuration is active. */
   editableView(): EditableView {
-    if (!this.#active) return { configured: false, logging: { ...DEFAULT_LOGGING }, client_logging: { ...DEFAULT_LOGGING }, runtime: { ...RUNTIME_DEFAULTS }, clients: [] };
-    return structuredClone({ configured: true, logging: this.#active.logging, client_logging: this.#active.client_logging, runtime: this.#active.runtime, clients: this.#active.clients.map(({ public_key, ...client }) => { delete client.next_public_key; delete client.machine_uuid; return { ...client, has_public_key: public_key !== undefined }; }) });
+    if (!this.#active) return { configured: false, logging: { ...DEFAULT_LOGGING }, client_logging: { ...DEFAULT_LOGGING }, runtime: { ...RUNTIME_DEFAULTS }, trusted_proxies: [], clients: [] };
+    return structuredClone({ configured: true, logging: this.#active.logging, client_logging: this.#active.client_logging, runtime: this.#active.runtime, trusted_proxies: this.#active.trusted_proxies, clients: this.#active.clients.map(({ public_key, ...client }) => { delete client.next_public_key; delete client.machine_uuid; return { ...client, has_public_key: public_key !== undefined }; }) });
   }
 
   /** The log size and retention in force; the defaults while no configuration is active. */
@@ -309,6 +320,16 @@ export class ServerConfigStore {
 
   clientLoggingSettings(): LoggingSettings {
     return this.#active ? { ...this.#active.client_logging } : { ...DEFAULT_LOGGING };
+  }
+
+  /** Reverse-proxy trust is off by default; these are direct socket peers only. */
+  trustedProxies(): string[] {
+    return this.#active ? [...this.#active.trusted_proxies] : [];
+  }
+
+  /** Whether this direct socket peer is explicitly trusted as a reverse proxy. */
+  isTrustedProxy(address: string | undefined): boolean {
+    return parseTrustedSources(this.trustedProxies().join(","))(address);
   }
 
   isActive(): boolean {
@@ -338,11 +359,11 @@ export class ServerConfigStore {
     return client ? { status: statusOf(client), publicKey: client.public_key ?? null, nextPublicKey: client.next_public_key ?? null, machineUuid: client.machine_uuid ?? null } : null;
   }
 
-  #editCandidate(clients: ProposedEdit["clients"], mcp_bearer_sha256: string, logs: { logging?: LoggingSettings | undefined; client_logging?: LoggingSettings | undefined } | undefined, runtime: RuntimeSettings | undefined) {
+  #editCandidate(clients: ProposedEdit["clients"], mcp_bearer_sha256: string, logs: { logging?: LoggingSettings | undefined; client_logging?: LoggingSettings | undefined } | undefined, runtime: RuntimeSettings | undefined, trusted_proxies: string[] | undefined) {
     const keys = new Map((this.#active?.clients ?? []).map((c) => [c.client_id, { public_key: c.public_key, next_public_key: c.next_public_key, machine_uuid: c.machine_uuid }]));
     const pending = new Set((this.#active?.clients ?? []).filter((c) => c.pending).map((c) => c.client_id));
     const autoUpdate = new Map((this.#active?.clients ?? []).map((c) => [c.client_id, c.auto_update]));
-    return { mcp_bearer_sha256, logging: logs?.logging, client_logging: logs?.client_logging, runtime, clients: clients.map((c) => ({ ...c, auto_update: c.auto_update ?? autoUpdate.get(c.client_id), ...keys.get(c.client_id), ...(pending.has(c.client_id) && !c.enabled ? { pending: true } : {}) })) };
+    return { mcp_bearer_sha256, logging: logs?.logging, client_logging: logs?.client_logging, runtime, trusted_proxies, clients: clients.map((c) => ({ ...c, auto_update: c.auto_update ?? autoUpdate.get(c.client_id), ...keys.get(c.client_id), ...(pending.has(c.client_id) && !c.enabled ? { pending: true } : {}) })) };
   }
 
   #changeClient(clientId: string, change: (client: ServerConfig["clients"][number]) => ServerConfig["clients"][number]): void {

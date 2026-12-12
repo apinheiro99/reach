@@ -87,6 +87,25 @@ test("a valid file loads; the same project name under two Clients is allowed; ro
   assert.deepEqual(store.snapshot().clients.map((c) => [c.client_id, c.projects.map((p) => p.project_id)]), [["laptop", ["web", "api"]], ["desktop", ["web"]]]);
 });
 
+test("trusted proxies: legacy config defaults disabled; IP/CIDR edits persist, match only direct peers, and invalid entries are refused", () => {
+  const file = write(valid());
+  const store = new ServerConfigStore(file);
+  store.loadInitial();
+  assert.deepEqual(store.editableView().trusted_proxies, []);
+  assert.equal(store.isTrustedProxy("203.0.113.7"), false);
+  const clients = store.editableView().clients.map(editableClient);
+  store.applyEdit({ clients, trusted_proxies: ["203.0.113.7", "198.51.100.0/24"] });
+  assert.deepEqual(store.editableView().trusted_proxies, ["203.0.113.7", "198.51.100.0/24"]);
+  assert.equal(store.isTrustedProxy("203.0.113.7"), true);
+  assert.equal(store.isTrustedProxy("198.51.100.88"), true);
+  assert.equal(store.isTrustedProxy("198.51.101.1"), false);
+  const reloaded = new ServerConfigStore(file);
+  reloaded.loadInitial();
+  assert.deepEqual(reloaded.editableView().trusted_proxies, ["203.0.113.7", "198.51.100.0/24"]);
+  assert.throws(() => store.applyEdit({ clients, trusted_proxies: ["proxy.example"] }), ConfigError);
+  assert.deepEqual(store.editableView().trusted_proxies, ["203.0.113.7", "198.51.100.0/24"], "a refused edit changes nothing");
+});
+
 test("the per-Client project capacity is the shared PolicySync bound: exactly that many load, one more is refused", () => {
   const many = (count: number) => ({ ...MCP, clients: [client("laptop", MARKER_A, Array.from({ length: count }, (_, i) => project(`p${i}`, `/srv/p${i}`)))] });
   assert.equal(load(many(POLICY_SYNC_MAX_PROJECTS)), "");

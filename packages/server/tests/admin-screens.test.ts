@@ -141,7 +141,8 @@ test("Projects view: six counters, one search, one Client filter, the six refere
 
 test("System view: the reference regions, live values from /admin/api/system and the deployment cards from /admin/api/deployment, none of it mock", () => {
   const src = ui("system.ts");
-  for (const title of ["REACH MCP Server", "Storage", "Runtime (Services)", "Environment"]) assert.ok(src.includes(title), title);
+  for (const title of ["REACH MCP Server", "Storage", "Runtime (Services)", "Environment", "Trusted Proxies"]) assert.ok(src.includes(title), title);
+  assert.ok(src.includes("trusted_proxies") && src.includes("Proxy IPs or CIDRs") && src.includes("forwarded public-origin headers"), "Trusted Proxies is editable in System and explains its trust boundary");
   for (const title of ["OpenAI Tunnel", "Automatic Update"]) assert.ok(ui("deployment.ts").includes(`title: "${title}"`), title);
   assert.ok(src.includes("tunnelCard(dep") && src.includes("releaseCard(dep"), "the System cards are the shared deployment cards");
   assert.ok(/api\("GET", ROUTES\.system\)/.test(src) && /api\("GET", ROUTES\.deployment\)/.test(src) && src.match(/every\(load\)/g)?.length === 1);

@@ -121,7 +121,7 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const artifacts = args.artifacts === undefined ? undefined : new DirectoryArtifactSource(args.artifacts);
   const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
   const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
-  const install = createInstallHandler({ audit, ...(artifacts === undefined ? {} : { artifacts }) });
+  const install = createInstallHandler({ audit, trustedProxy: (address) => config.isTrustedProxy(address), ...(artifacts === undefined ? {} : { artifacts }) });
   const server = createHttpServer({ ...common, transcripts, release, install });
   const stop = async () => {
     connections.stop();

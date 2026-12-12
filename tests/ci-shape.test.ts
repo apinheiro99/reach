@@ -53,12 +53,14 @@ test("red tag job: branch push on_failure only, tag pipeline never", () => {
   assert.match(b, /\$CI_PIPELINE_SOURCE == "push"'\n\s+when: on_failure/);
 });
 
-test("tagging is self-contained: PASS and FAIL grammar, tag on the tested SHA", () => {
+test("tagging is self-contained, mutually exclusive and retry-safe", () => {
   const b = block(".ci-tag");
-  // PASS vYYYY.MM.NNNNNN, FAIL the same identity plus -fail
-  assert.match(b, /TAG="v\$\(date -u -d "\$CI_PIPELINE_CREATED_AT" \+%Y\.%m\)\.\$\(printf "%06d" "\$CI_PIPELINE_IID"\)"/);
-  assert.match(b, /if \[ "\$CI_TAG_RESULT" = "fail" \]; then TAG="\$\{TAG\}-fail"; fi/);
-  assert.match(b, /git tag "\$TAG" "\$CI_COMMIT_SHA"/);
+  // PASS vYYYY.MM.NNNNNN, FAIL the same identity plus -fail; only one may survive.
+  assert.match(b, /BASE_TAG="v\$\(date -u -d "\$CI_PIPELINE_CREATED_AT" \+%Y\.%m\)\.\$\(printf "%06d" "\$CI_PIPELINE_IID"\)"/);
+  assert.match(b, /if \[ "\$CI_TAG_RESULT" = "fail" \]; then TAG="\$\{BASE_TAG\}-fail"; OPPOSITE_TAG="\$BASE_TAG"; else TAG="\$BASE_TAG"; OPPOSITE_TAG="\$\{BASE_TAG\}-fail"; fi/);
+  assert.match(b, /git ls-remote --exit-code --tags origin "refs\/tags\/\$OPPOSITE_TAG"/);
+  assert.match(b, /git push origin ":refs\/tags\/\$OPPOSITE_TAG"/);
+  assert.match(b, /git tag -f "\$TAG" "\$CI_COMMIT_SHA"/);
   assert.match(b, /git push origin "refs\/tags\/\$TAG"/);
   assert.match(b, /GIT_DEPTH: "0"/);
   assert.match(b, /before_script: \[\]/, "tag jobs must not run npm ci");
