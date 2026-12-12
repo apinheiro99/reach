@@ -39,6 +39,10 @@ The DEV unit starts the canonical Server with `Restart=always`; after a source c
 
 DEV may use an explicit insecure-WS switch because the V1 transport itself is WS. Manual DEV bootstrap compatibility may remain temporarily while migration work is incomplete, but it is not the canonical production installation path.
 
+## Engineering branch discipline
+
+Substantial work starts from a dedicated umbrella branch created from the current green `main`. Implementation, experiments and validation happen on child branches. Any child branch that produces a retained change is committed and pushed independently; `test/*` branches are used for CI validation without turning ordinary work branches into delivery branches. Completed child branches are merged back into the umbrella with `--no-ff`, preserving the logical history, then deleted locally and remotely. Only after the umbrella is complete and green is it merged into `main` with `--no-ff`; the umbrella is then deleted. Direct development on `main` and fast-forward integration into `main` are not part of this workflow.
+
 ## REACH-first dogfooding
 
 REACH is the default tool path for this project's filesystem (read, write, edit, remove, find, search, image, PDF) and Execute operations, all live-proven below. Dev MCP stays active and unchanged for other projects; it is not a dependency of this workflow and not a fallback for REACH, and this is not a Dev MCP retirement. The matrix records the live dogfood of 2026-12-02 against Client `reach-mcp-dev`, project `reach`. Dev MCP was not used as proof.
