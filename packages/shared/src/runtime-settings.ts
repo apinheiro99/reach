@@ -17,7 +17,8 @@ export const RUNTIME_KNOBS = {
   admin_autosave_debounce_ms: { default: 500, min: 100, max: 10_000, unit: "ms", restart_required: false, applies: "Admin UI autosave delay; read by the UI from /admin/api/state", guard: /debounce|autosave|setTimeout/i },
   admin_refresh_interval_ms: { default: 5_000, min: 1_000, max: 60_000, unit: "ms", restart_required: false, applies: "how often every Admin screen and the footer version refresh; one shell poller re-armed from /admin/api/state, Server only", guard: /refresh|poll|setInterval/i },
   auto_update_concurrency: { default: 2, min: 1, max: 20, unit: "clients", restart_required: false, applies: "Clients Auto Update may update at the same time; read at every trigger", guard: /concurrency/i },
-  exec_default_timeout_ms: { default: 120_000, min: 1_000, max: 300_000, unit: "ms", restart_required: false, applies: "command deadline when an exec_run call names none; its max also bounds a call's timeout_ms; pushed to connected Clients", guard: /exec.?(default.?)?timeout|command.?timeout/i },
+  exec_default_timeout_ms: { default: 600_000, min: 1_000, max: 86_400_000, unit: "ms", restart_required: false, applies: "command deadline when an exec_run call names none; normally leave timeout_ms unset; pushed to connected Clients", guard: /exec.?(default.?)?timeout|command.?timeout/i },
+  exec_max_timeout_ms: { default: 3_600_000, min: 60_000, max: 86_400_000, unit: "ms", restart_required: false, applies: "Server-side hard ceiling for any exec_run timeout, including an explicit timeout_ms; clamped before dispatch", guard: /exec.?max.?timeout|maximum.?command.?timeout/i },
   exec_output_bytes: { default: 200_000, min: 4_096, max: 1_000_000, unit: "bytes", restart_required: false, applies: "bytes kept of each of an exec_run command's stdout and stderr; pushed to connected Clients", guard: /exec.?output|output.?bytes/i },
   admin_log_view_events: { default: 500, min: 50, max: 5_000, unit: "events", restart_required: false, applies: "newest events the Admin Logs view reads from the log files; read at every /admin/api/logs request, Server only", guard: /log.*events|events.*log/i },
 } as const satisfies Record<string, Knob>;
@@ -42,12 +43,14 @@ export const RuntimeSettings = z
     admin_refresh_interval_ms: field("admin_refresh_interval_ms"),
     auto_update_concurrency: field("auto_update_concurrency"),
     exec_default_timeout_ms: field("exec_default_timeout_ms"),
+    exec_max_timeout_ms: field("exec_max_timeout_ms"),
     exec_output_bytes: field("exec_output_bytes"),
     admin_log_view_events: field("admin_log_view_events"),
   })
   .superRefine((s, ctx) => {
     if (s.stale_ms <= s.heartbeat_interval_ms) ctx.addIssue({ code: "custom", path: ["stale_ms"], message: "stale_ms must be greater than heartbeat_interval_ms" });
     if (s.reconnect_max_ms < s.reconnect_initial_ms) ctx.addIssue({ code: "custom", path: ["reconnect_max_ms"], message: "reconnect_max_ms must not be below reconnect_initial_ms" });
+    if (s.exec_default_timeout_ms > s.exec_max_timeout_ms) ctx.addIssue({ code: "custom", path: ["exec_default_timeout_ms"], message: "exec_default_timeout_ms must not exceed exec_max_timeout_ms" });
   });
 export type RuntimeSettings = z.infer<typeof RuntimeSettings>;
 

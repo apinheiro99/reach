@@ -23,9 +23,11 @@ const DESCRIPTIONS: Record<Op, string> = {
   fs_write: "Create or overwrite a text or base64 file inside the project's writable area.",
   fs_edit: "Replace text inside an existing file.",
   fs_remove: "Move a file to the project's trash folder.",
-  exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Linux (/bin/sh) and Windows (cmd.exe); one command per project at a time (BUSY).",
+  exec_run: "Run one non-interactive command in a project that grants Execute, with the Client account's permissions. Linux (/bin/sh) and Windows (cmd.exe); one command per project at a time (BUSY). timeout_ms is optional: normally omit it and let REACH use the configured system default.",
   exec_run_privileged:
-    "Run one non-interactive command as root (Linux) or SYSTEM (Windows) in a project that grants Privileged Execute, through the installer-owned broker. Administrative authority: the project root sets the starting directory only and is no sandbox. One privileged command per Client at a time (BUSY).",
+    "Run one non-interactive command as root (Linux) or SYSTEM (Windows) in a project that grants Privileged Execute, through the installer-owned broker. Administrative authority: the project root sets the starting directory only and is no sandbox. One privileged command per Client at a time (BUSY). timeout_ms is optional: normally omit it and let REACH use the configured system default.",
+  exec_status: "Read the current command state for a project: request_id, running/cleanup state, start time, effective timeout and whether explicit cancellation is supported. Returns null when idle.",
+  exec_cancel: "Explicitly cancel the current ordinary exec_run by its exact request_id. A stale or different request_id is refused; privileged execution is not cancelled by this operation.",
   git_read: "Read-only Git inspection of a project that grants Read (Execute not needed): git.action is status, diff, log or show, with typed arguments only; nothing can change the repository. Optional repo selects a project-relative nested repository when the project root holds several; omitted, the root itself must be a repository.",
 };
 
@@ -43,6 +45,8 @@ const ANNOTATIONS: Record<Op, typeof READ | { readOnlyHint: false; destructiveHi
   fs_remove: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   exec_run: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   exec_run_privileged: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  exec_status: READ,
+  exec_cancel: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
 };
 
 const TARGET = { client_id: ClientId, project_id: ProjectId };
@@ -54,7 +58,7 @@ function toToolResult(response: ResponseEnvelope): CallToolResult {
   return { ...toolError(response.error, ` (request_id ${request_id})`), _meta: { request_id } };
 }
 
-const toolError = (error: WireError, suffix = ""): CallToolResult => ({ isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}${suffix}` }] });
+const toolError = (error: WireError, suffix = ""): CallToolResult => ({ isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}${error.details ? ` ${JSON.stringify(error.details)}` : ""}${suffix}` }] });
 
 /** A fresh server per HTTP request: the stateless transport keeps no MCP session. */
 export function buildMcpServer({ config, connections, proposals, serverBuild, transcripts = NO_TRANSCRIPTS }: McpDeps): McpServer {

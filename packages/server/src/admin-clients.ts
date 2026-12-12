@@ -3,9 +3,13 @@
 import { type AdminRoutes, readRequest, send } from "./admin-http.ts";
 import { CLIENT_ROUTE } from "./admin-routes.ts";
 import { parseClientAutoUpdateUpdate, parseClientDisplayNameUpdate } from "./config.ts";
+import { ProjectId, RequestId } from "@reach-mcp/shared/wire";
+import { z } from "zod";
 
 const ROTATION_HTTP = { rotated: 200, offline: 409, busy: 409, timeout: 504, refused: 422 } as const;
 const UPDATE_HTTP = { accepted: 202, offline: 409, busy: 409, current: 409, unsupported: 422 } as const;
+const ExecStatusBody = z.strictObject({ project_id: ProjectId });
+const ExecCancelBody = z.strictObject({ project_id: ProjectId, request_id: RequestId });
 
 export const clientRoutes: AdminRoutes = async ({ deps, change }, req, res, pathname, method) => {
   const match = CLIENT_ROUTE.exec(pathname);
@@ -40,7 +44,13 @@ export const clientRoutes: AdminRoutes = async ({ deps, change }, req, res, path
     return true;
   }
   }
-  if (action === "rotate-key") {
+  if (action === "exec-status" || action === "exec-cancel") {
+    const read = await readRequest(req, res, (body) => (action === "exec-status" ? ExecStatusBody.parse(body) : ExecCancelBody.parse(body)));
+    if (!read) return true;
+    const value = read.value as { project_id: string; request_id?: string };
+    const response = await connections.route(id, value.project_id, action === "exec-status" ? { op: "exec_status" } : { op: "exec_cancel", request_id: value.request_id! });
+    send(res, response.ok ? 200 : response.error.code === "NOT_FOUND" ? 404 : response.error.code === "DENIED" ? 403 : 409, response.ok ? { ok: true, result: response.result } : { ok: false, error: response.error });
+  } else if (action === "rotate-key") {
     const result = await connections.rotateKey(id);
     send(res, ROTATION_HTTP[result], { ok: result === "rotated", result });
   } else if (action === "update") {

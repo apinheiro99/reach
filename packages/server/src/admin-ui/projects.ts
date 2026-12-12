@@ -6,6 +6,8 @@ export const PROJECTS_CSS = `
 .pj-root .icon{position:absolute;left:var(--sp-3);width:1.1rem;height:1.1rem;color:var(--c-accent);pointer-events:none}
 .pj-root .input{padding-left:2.4rem;border-radius:var(--radius-control)}
 .pj-actions{display:flex;align-items:center;gap:var(--sp-2)}
+.pj-exec{display:flex;align-items:center;gap:var(--sp-2);white-space:nowrap}
+.pj-exec-meta{font-size:var(--fs-xs);color:var(--c-muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .pj-empty{padding:var(--sp-5);text-align:center}
 `;
 
@@ -51,7 +53,7 @@ const sendable = (p) => !p._draft || filledProject(p);
 async function renderProjects(view) {
   // True while the access drawer is open: it holds a project of ui.data, so a refresh must not replace that object.
   let drawerOpen = false;
-  const ui = { data: null, search: "", client: "all", dirty: false, rev: 0, timer: null, confirmed: new Set(), toggled: false };
+  const ui = { data: null, search: "", client: "all", dirty: false, rev: 0, timer: null, confirmed: new Set(), toggled: false, exec: new Map() };
   const proposalHost = UI.el("div", {});
   const proposals = renderProposals(proposalHost, () => load(true));
   const rootKey = (c, p) => c.client_id + "/" + p.project_id + "@" + p.physical_root.trim();
@@ -66,6 +68,36 @@ async function renderProjects(view) {
 
   const rows = () => ui.data.clients.flatMap((c) => (ui.client === "all" || ui.client === c.client_id ? (c.projects.length ? c.projects.map((p) => ({ c, p })) : [{ c, p: null }]) : []));
   const matches = ({ c, p }) => !ui.search || [c.display_name, c.client_id, p && p.project_id, p && p.physical_root].some((v) => (v || "").toLowerCase().includes(ui.search));
+  const execKey = (c, p) => c.client_id + "/" + p.project_id;
+  const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"); };
+
+  async function refreshExec() {
+    const targets = ui.data.clients.flatMap((c) => c.projects.filter((p) => (p.capabilities.execute || p.capabilities.privileged_execute) && sendable(p)).map((p) => ({ c, p })));
+    await Promise.all(targets.map(async ({ c, p }) => {
+      const r = await api("POST", clientRoute(c.client_id, "exec-status"), { project_id: p.project_id });
+      ui.exec.set(execKey(c, p), r.ok && r.json.result && r.json.result.op === "exec_status" ? r.json.result.current : undefined);
+    }));
+  }
+
+  async function cancelExec(c, p, current) {
+    if (!confirm("Cancel exec " + current.request_id + " for project " + p.project_id + "? The command process tree will be terminated.")) return;
+    const r = await api("POST", clientRoute(c.client_id, "exec-cancel"), { project_id: p.project_id, request_id: current.request_id });
+    if (!r.ok) { say("error", "Cancel failed: " + ((r.json.error && r.json.error.message) || "request refused")); return; }
+    say("saved", "Cancellation requested · " + clock());
+    await refreshExec(); drawTable();
+  }
+
+  const execCell = (c, p) => {
+    if (!p.capabilities.execute && !p.capabilities.privileged_execute) return UI.unavailable("Execute off");
+    const current = ui.exec.get(execKey(c, p));
+    if (current === undefined) return UI.pill("Unavailable", "warn");
+    if (current === null) return UI.pill("Idle", "ok", "check");
+    const elapsed = Date.now() - Date.parse(current.started_at);
+    const pill = UI.pill(current.state === "cleanup" ? "Cleanup" : "Running", current.state === "cleanup" ? "warn" : "accent", current.state === "cleanup" ? "clock" : "code");
+    const meta = UI.el("span", { className: "pj-exec-meta", title: current.request_id, textContent: current.request_id.slice(0, 12) + " · " + mmss(elapsed) + " / " + mmss(current.timeout_ms) });
+    const cancel = current.cancelable ? UI.button("Cancel", { variant: "danger", onClick: () => cancelExec(c, p, current) }) : UI.pill("Timeout only", "warn", "clock");
+    return UI.el("div", { className: "pj-exec" }, pill, meta, cancel);
+  };
 
   function change() {
     ui.dirty = true; ui.rev++;
@@ -186,7 +218,7 @@ async function renderProjects(view) {
     const toggle = UI.toggle("", c.enabled, (on) => setAccess(c, on), "Client access: " + (c.display_name || c.client_id));
     toggle.title = c.enabled ? "Disable this client" : "Enable this client";
     const access = UI.el("div", { className: "pj-actions" }, toggle, status === "pending" ? UI.pill("Pending", "warn") : "");
-    if (!p) return { tone: status === "pending" ? "warn" : undefined, cells: [who, UI.unavailable("No project yet"), "", "", access, UI.el("div", { className: "pj-actions" }, UI.iconButton("plus", "Add a project", () => newProject(c)))] };
+    if (!p) return { tone: status === "pending" ? "warn" : undefined, cells: [who, UI.unavailable("No project yet"), "", "", access, "", UI.el("div", { className: "pj-actions" }, UI.iconButton("plus", "Add a project", () => newProject(c)))] };
     const id = UI.input({ value: p.project_id, placeholder: "project-id", onInput: (v) => { p.project_id = v.trim(); change(); } });
     const rootInput = UI.input({ kind: "path", value: p.physical_root, placeholder: "/absolute/path/on/the/client", onInput: (v) => { p.physical_root = v.trim(); change(); } });
     rootInput.dataset.root = "1";
@@ -195,7 +227,7 @@ async function renderProjects(view) {
       label + (name === "write" && p.writable_globs ? " (listed paths)" : "") + ": " + p.project_id)));
     return {
       tone: status === "pending" ? "warn" : undefined,
-      cells: [who, id, root, policy, access, UI.el("div", { className: "pj-actions" }, UI.iconButton("shield", "Edit access and permissions", () => openAccess(c, p)), UI.iconButton("trash", "Remove this project", () => removeProject(c, p)))],
+      cells: [who, id, root, policy, access, execCell(c, p), UI.el("div", { className: "pj-actions" }, UI.iconButton("shield", "Edit access and permissions", () => openAccess(c, p)), UI.iconButton("trash", "Remove this project", () => removeProject(c, p)))],
     };
   };
 
@@ -214,7 +246,7 @@ async function renderProjects(view) {
   function drawTable() {
     const shown = rows().filter(matches);
     UI.redraw(tableHost, UI.card({ variant: "table", children: [shown.length
-      ? UI.table(["Client", "Project", "Root Path", "Policy", "Access", "Actions"], shown.map(row))
+      ? UI.table(["Client", "Project", "Root Path", "Policy", "Access", "Exec", "Actions"], shown.map(row))
       : UI.el("div", { className: "pj-empty" }, UI.unavailable(ui.data.clients.length ? "No project matches this search" : "No client has registered yet"))] }));
   }
 
@@ -238,6 +270,8 @@ async function renderProjects(view) {
     for (const c of ui.data.clients) for (const p of c.projects) if (isBroadRoot(p.physical_root)) ui.confirmed.add(rootKey(c, p));
     if (ui.client !== "all" && !ui.data.clients.some((c) => c.client_id === ui.client)) ui.client = "all";
     drawStats(); drawFilter(); drawTable();
+    await refreshExec();
+    drawTable();
   }
 
   await load(true);

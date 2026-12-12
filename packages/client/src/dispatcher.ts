@@ -56,7 +56,7 @@ export type DispatcherOptions = {
   privileged?: { executor: PrivilegedExecutor; clientId: string; machineUuid: string | undefined };
 };
 
-type ProjectOperation = Exclude<Operation, CommandOperation>;
+type ProjectOperation = Exclude<Operation, CommandOperation | Extract<Operation, { op: "exec_status" | "exec_cancel" }>>;
 type ExecutionSettings = Pick<ClientRuntime, "exec_default_timeout_ms" | "exec_output_bytes">;
 
 const DEFAULT_MUTATION_TIMEOUT_MS = 30_000;
@@ -92,10 +92,10 @@ export class ClientDispatcher {
   readonly #createRuntime: (policy: EffectiveProjectPolicy) => ProjectRuntime;
   readonly #os: NodeJS.Platform;
   readonly #runCommand: CommandRunner;
-  /** Projects with a command in flight. */
-  #running = new Set<string>();
-  /** Projects whose last command was killed but whose processes had not ended: each answers whether they still exist. */
-  #lingering = new Map<string, () => boolean>();
+  /** One command in flight per project, with enough identity to diagnose BUSY and cancel only the exact current request. */
+  #running = new Map<string, { requestId: string; startedAt: string; timeoutMs: number; abort: AbortController; privileged: boolean }>();
+  /** A killed command whose process tree has not disappeared yet. */
+  #lingering = new Map<string, { requestId: string; startedAt: string; timeoutMs: number; stillRunning: () => boolean; cancel: () => void }>();
   /** The latest the Server pushed; the canonical defaults until then. */
   #execution: ExecutionSettings = RUNTIME_DEFAULTS;
   readonly #privileged: DispatcherOptions["privileged"];
@@ -145,8 +145,10 @@ export class ClientDispatcher {
     try {
       if (!isCommand(op.op) && isMutation(op.op)) return await this.#mutate(id, request.project_id, op as ProjectOperation);
       authorize(project.policy, op);
-      if (op.op === "exec_run_privileged") return this.#respond(id, await this.#command(request.project_id, project.runtime, op, () => this.#elevated(request, project.policy, op, request.privileged_authorization)));
-      return this.#respond(id, op.op === "exec_run" ? await this.#command(request.project_id, project.runtime, op) : await this.#execute(project.runtime, op));
+      if (op.op === "exec_status") return this.#respond(id, this.#execStatus(request.project_id));
+      if (op.op === "exec_cancel") return this.#respond(id, this.#execCancel(request.project_id, op.request_id));
+      if (op.op === "exec_run_privileged") return this.#respond(id, await this.#command(id, request.project_id, project.runtime, op, () => this.#elevated(request, project.policy, op, request.privileged_authorization)));
+      return this.#respond(id, op.op === "exec_run" ? await this.#command(id, request.project_id, project.runtime, op) : await this.#execute(project.runtime, op));
     } catch (err) {
       return failureResponse(id, toWireError(err));
     }
@@ -223,22 +225,54 @@ export class ClientDispatcher {
     }
   }
 
+  #execStatus(projectId: string): OperationResult {
+    const running = this.#running.get(projectId);
+    if (running) return { op: "exec_status", current: { request_id: running.requestId, state: "running", started_at: running.startedAt, timeout_ms: running.timeoutMs, cancelable: !running.privileged } };
+    const lingering = this.#lingering.get(projectId);
+    if (lingering?.stillRunning()) return { op: "exec_status", current: { request_id: lingering.requestId, state: "cleanup", started_at: lingering.startedAt, timeout_ms: lingering.timeoutMs, cancelable: true } };
+    if (lingering) this.#lingering.delete(projectId);
+    return { op: "exec_status", current: null };
+  }
+
+  #execCancel(projectId: string, requestId: string): OperationResult {
+    const running = this.#running.get(projectId);
+    if (running) {
+      if (running.requestId !== requestId) throw new FsError("NOT_FOUND", "that request_id is not the current command in this project");
+      if (running.privileged) throw new FsError("DENIED", "privileged command cancellation is not supported");
+      running.abort.abort();
+      return { op: "exec_cancel", request_id: requestId, cancelled: true };
+    }
+    const lingering = this.#lingering.get(projectId);
+    if (lingering?.stillRunning()) {
+      if (lingering.requestId !== requestId) throw new FsError("NOT_FOUND", "that request_id is not the current command in this project");
+      lingering.cancel();
+      return { op: "exec_cancel", request_id: requestId, cancelled: true };
+    }
+    if (lingering) this.#lingering.delete(projectId);
+    throw new FsError("NOT_FOUND", "no current command with that request_id");
+  }
+
   /** One command per project at a time, under the policy and settings active as it starts; `elevated` hands it to the broker instead of running it here. */
-  async #command(projectId: string, runtime: ProjectRuntime, op: CommandOperation, elevated?: () => Promise<OperationResult>): Promise<OperationResult> {
+  async #command(requestId: string, projectId: string, runtime: ProjectRuntime, op: CommandOperation, elevated?: () => Promise<OperationResult>): Promise<OperationResult> {
     if (this.#os !== "linux" && this.#os !== "win32") throw new WireFault("BAD_REQUEST", "command execution is supported only on Linux and Windows");
-    if (this.#running.has(projectId)) throw new WireFault("BUSY", "a command is already running in this project");
-    if (this.#lingering.get(projectId)?.()) throw new WireFault("BUSY", "the previous command's processes are still ending in this project");
-    this.#lingering.delete(projectId);
+    const active = this.#running.get(projectId);
+    if (active) throw new WireFault("BUSY", "a command is already running in this project", { request_id: active.requestId, started_at: active.startedAt, timeout_ms: active.timeoutMs, state: "running" });
+    const old = this.#lingering.get(projectId);
+    if (old?.stillRunning()) throw new WireFault("BUSY", "the previous command's processes are still ending in this project", { request_id: old.requestId, started_at: old.startedAt, timeout_ms: old.timeoutMs, state: "cleanup" });
+    if (old) this.#lingering.delete(projectId);
     const { exec_default_timeout_ms, exec_output_bytes } = this.#execution;
-    this.#running.add(projectId);
+    const timeoutMs = op.timeout_ms ?? exec_default_timeout_ms;
+    const abort = new AbortController();
+    const startedAt = new Date().toISOString();
+    this.#running.set(projectId, { requestId, startedAt, timeoutMs, abort, privileged: elevated !== undefined });
     try {
       const { abs, rel } = await runtime.reader.resolve(op.cwd ?? "");
       if (!statSync(abs).isDirectory()) throw new FsError("NOT_DIRECTORY", `not a directory: ${rel || "."}`);
       if (elevated) return await elevated();
-      const outcome = await this.#runCommand({ command: op.command, cwd: abs, timeoutMs: op.timeout_ms ?? exec_default_timeout_ms, outputBytes: exec_output_bytes });
+      const outcome = await this.#runCommand({ command: op.command, cwd: abs, timeoutMs, outputBytes: exec_output_bytes, signal: abort.signal });
       return { op: "exec_run", ...outcome };
     } catch (error) {
-      if (error instanceof CleanupPending) this.#lingering.set(projectId, error.stillRunning);
+      if (error instanceof CleanupPending) this.#lingering.set(projectId, { requestId, startedAt, timeoutMs, stillRunning: error.stillRunning, cancel: error.cancel });
       throw error;
     } finally {
       this.#running.delete(projectId);

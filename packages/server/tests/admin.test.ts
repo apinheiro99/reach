@@ -230,6 +230,31 @@ test("Clients API: one safe list with counts that add up; Enable and Disable per
   await rt.close();
 });
 
+test("exec control Admin API routes status and exact-id cancellation to the addressed Client/project with strict bodies", async () => {
+  const rt = await start(true);
+  const seen: unknown[] = [];
+  const realRoute = rt.connections.route.bind(rt.connections);
+  rt.connections.route = ((clientId: string, projectId: string, operation: { op: string; request_id?: string }) => {
+    seen.push([clientId, projectId, operation]);
+    const result = operation.op === "exec_status"
+      ? { op: "exec_status", current: { request_id: "run-1", state: "running", started_at: "2026-12-12T17:00:00.000Z", timeout_ms: 600_000, cancelable: true } }
+      : { op: "exec_cancel", request_id: operation.request_id!, cancelled: true };
+    return Promise.resolve({ kind: "response", request_id: "admin-exec", ok: true, result } as never);
+  }) as typeof rt.connections.route;
+  const post = (action: string, body: unknown) => fetch(`${rt.a}/admin/api/clients/laptop/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const status = await post("exec-status", { project_id: "web" });
+  assert.equal(status.status, 200);
+  assert.equal(((await status.json()) as { result: { current: { request_id: string } } }).result.current.request_id, "run-1");
+  const cancel = await post("exec-cancel", { project_id: "web", request_id: "run-1" });
+  assert.equal(cancel.status, 200);
+  assert.deepEqual(seen, [["laptop", "web", { op: "exec_status" }], ["laptop", "web", { op: "exec_cancel", request_id: "run-1" }]]);
+  assert.equal((await post("exec-cancel", { project_id: "web" })).status, 400, "request_id is mandatory");
+  assert.equal((await post("exec-status", { project_id: "web", extra: true })).status, 400, "status body is strict");
+  assert.equal((await fetch(`${rt.a}/admin/api/clients/laptop/exec-status`)).status, 405, "exec control is an explicit POST");
+  rt.connections.route = realRoute;
+  await rt.close();
+});
+
 test("the operator label comes from one value: the product default, or the configured name, escaped as data", async () => {
   const rt = await start();
   const html = await (await fetch(`${rt.a}/admin`)).text();

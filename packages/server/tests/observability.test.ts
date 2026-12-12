@@ -136,5 +136,18 @@ test("a command is audited by name and outcome only: never its text, directory o
   assert.equal((await run).ok, true);
   assert.deepEqual(w.trail().map((l) => l.replace(/^\S+\t/, "")), ["actor=chatgpt\taction=exec_run\tclient_id=laptop\tproject_id=web\trequest_id=req-x\tresult=ok"]);
   assert.ok(!/command-marker|cwd-marker|output-marker/.test(w.everything()));
+
+  const status = rt.connections.route("laptop", "web", { op: "exec_status" }, { requestId: "status-x" });
+  await until(() => requestsOf(client).length === 2, "status request");
+  answerOk(client, requestsOf(client)[1] as { request_id?: string }, { op: "exec_status", current: null });
+  assert.equal((await status).ok, true);
+  assert.equal(w.trail().some((line) => line.includes("exec_status")), false, "high-frequency status polling is not audited");
+  assert.equal(w.everything().includes("op=exec_status"), false, "high-frequency status polling does not spam the Server log");
+
+  const cancel = rt.connections.route("laptop", "web", { op: "exec_cancel", request_id: "run-1" }, { requestId: "cancel-x" });
+  await until(() => requestsOf(client).length === 3, "cancel request");
+  answerOk(client, requestsOf(client)[2] as { request_id?: string }, { op: "exec_cancel", request_id: "run-1", cancelled: true });
+  assert.equal((await cancel).ok, true);
+  assert.equal(w.trail().some((line) => line.includes("action=exec_cancel") && line.includes("request_id=cancel-x")), true, "cancellation remains audited");
   await rt.close();
 });

@@ -301,6 +301,8 @@ test("protocol gate: compatibility is exact protocol-version equality, independe
   await until(() => t.registry.status().length === 0, "closed");
   const sameBuildOtherProtocol = await t.connect({ build: "srv-1", extra: { protocol_version: PROTOCOL_VERSION + 1 } });
   await until(() => sameBuildOtherProtocol.frames.some((f) => f.kind === "welcome"), "welcome");
+  const incompatibleWelcome = sameBuildOtherProtocol.frames.find((f) => f.kind === "welcome")!;
+  assert.equal("runtime" in incompatibleWelcome, false, "management-only Clients never receive runtime values that their older strict schema may reject");
   assert.deepEqual(t.registry.status().map((s) => [s.client_build, s.protocol_version, s.compatible]), [["srv-1", PROTOCOL_VERSION + 1, false]], "the same build with another protocol is incompatible");
   const refused = await t.registry.route("laptop", "web", { op: "fs_list", path: "" });
   assert.equal(!refused.ok && refused.error.code, "INCOMPATIBLE_BUILD");
@@ -330,7 +332,9 @@ test("management-only session: a known Enabled Client with an incompatible build
   const t = await setup();
   const c = await t.connect({ build: "old-9" });
   await until(() => c.frames.some((f) => f.kind === "welcome"), "welcome");
-  assert.equal(preChangeClientAcceptsWelcome(c.frames.find((f) => f.kind === "welcome")!), true, "a pre-change parser keeps the socket");
+  const welcome = c.frames.find((f) => f.kind === "welcome")!;
+  assert.equal(preChangeClientAcceptsWelcome(welcome), true, "a pre-change parser keeps the socket");
+  assert.equal("runtime" in welcome, false, "management-only welcome carries no newer runtime bounds");
   assert.deepEqual(t.registry.status().map((s) => [s.client_id, s.client_build, s.compatible, s.online]), [["laptop", "old-9", false, true]], "the Server alone knows it is incompatible");
   const refused = await t.registry.route("laptop", "web", { op: "fs_list", path: "" });
   assert.equal(refused.ok, false);

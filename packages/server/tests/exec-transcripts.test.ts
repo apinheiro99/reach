@@ -93,6 +93,21 @@ test("MCP: the transcript is durable before the Client answers, matches the requ
   await rt.close();
 });
 
+test("MCP preserves bounded BUSY details so the holder request is diagnosable", async () => {
+  const rt = await withExecute({});
+  const client = await rt.connectClient();
+  await until(() => client.frames.length === 3, "admitted");
+  const pending = rt.call("exec_run", { command: "true" });
+  await until(() => requestsOf(client).length === 1, "request");
+  const request = requestsOf(client)[0] as { request_id: string };
+  client.ws.send(JSON.stringify({ kind: "response", request_id: request.request_id, ok: false, error: { code: "BUSY", message: "a command is already running in this project", details: { request_id: "req-holder", state: "running", timeout_ms: 600000 } } }));
+  const result = await pending;
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /req-holder/);
+  assert.match(result.content[0].text, /timeout_ms/);
+  await rt.close();
+});
+
 test("a Server timeout, a lost Client and a Client refusal each leave a terminal transcript; lost outcomes are EXEC_INDETERMINATE", async () => {
   const s = store();
   const waits: number[] = [];
@@ -110,6 +125,7 @@ test("a Server timeout, a lost Client and a Client refusal each leave a terminal
   };
   const slow = await route({ op: "exec_run", command: "true" }, "slow");
   assert.equal(slow.wait, standard + grace);
+  assert.equal(requestsOf(client).at(-1)?.operation?.timeout_ms, standard, "the Server pins the effective default into the ordinary command before dispatch");
   slow.expire();
   const timedOut = await slow.answer;
   assert.ok(!timedOut.ok && timedOut.error.code === "EXEC_INDETERMINATE");
@@ -128,9 +144,14 @@ test("a Server timeout, a lost Client and a Client refusal each leave a terminal
   client.ws.send(JSON.stringify({ kind: "response", request_id: "read", ok: false, error: { code: "NOT_FOUND", message: "x" } }));
   await read.answer;
 
-  rt.config.applyEdit({ clients: rt.config.editableView().clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, display_name, enabled, projects })), runtime: { ...rt.config.runtimeSettings(), exec_default_timeout_ms: 9_000 } });
+  rt.config.applyEdit({ clients: rt.config.editableView().clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, display_name, enabled, projects })), runtime: { ...rt.config.runtimeSettings(), exec_default_timeout_ms: 7_000, exec_max_timeout_ms: 8_000 } });
+  const clamped = await route({ op: "exec_run", command: "true", timeout_ms: 20_000 }, "clamped");
+  assert.equal(clamped.wait, 8_000 + grace, "the configured maximum clamps an explicit caller timeout");
+  assert.equal(requestsOf(client).at(-1)?.operation?.timeout_ms, 8_000, "the Client receives the clamped effective timeout, not the oversized request");
+  client.ws.send(JSON.stringify({ kind: "response", request_id: "clamped", ok: false, error: { code: "BUSY", message: "test complete" } }));
+  await clamped.answer;
   const lost = await route({ op: "exec_run", command: "true" }, "lost");
-  assert.equal(lost.wait, 9_000 + grace, "a live setting change applies");
+  assert.equal(lost.wait, 7_000 + grace, "a live default setting change applies");
   client.ws.close();
   const gone = await lost.answer;
   assert.ok(!gone.ok && gone.error.code === "EXEC_INDETERMINATE");

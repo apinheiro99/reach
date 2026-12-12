@@ -144,7 +144,11 @@ export class ClientConnectionRegistry {
   #staleMs = (): number => this.#options.staleMs ?? this.#settings().stale_ms;
   #requestTimeoutMs = (): number => this.#options.requestTimeoutMs ?? this.#settings().request_timeout_ms;
   /** The Client's own deadline for a command; zero for anything else. */
-  #commandMs = (operation: Operation): number => (isCommand(operation.op) ? ((operation as CommandOperation).timeout_ms ?? this.#settings().exec_default_timeout_ms) : 0);
+  #commandMs = (operation: Operation): number => {
+    if (!isCommand(operation.op)) return 0;
+    const { exec_default_timeout_ms, exec_max_timeout_ms } = this.#settings();
+    return Math.min((operation as CommandOperation).timeout_ms ?? exec_default_timeout_ms, exec_max_timeout_ms);
+  };
 
   /** Starts the periodic stale check; stop() ends it. */
   start(): void {
@@ -383,13 +387,13 @@ export class ClientConnectionRegistry {
     if (this.#pending.size >= this.#maxPending) return refuse({ code: "INTERNAL", message: "too many pending requests" });
     if (this.#pending.has(requestId)) return refuse({ code: "BAD_REQUEST", message: "request id already in flight" });
     const commandMs = this.#commandMs(operation);
+    if (isCommand(operation.op)) operation = { ...(operation as CommandOperation), timeout_ms: commandMs };
     let authorization: PrivilegedAuthorization | undefined;
     if (operation.op === "exec_run_privileged") {
       const machineUuid = this.#admissionOf(clientId)?.machineUuid;
       const trust = this.#options.trust;
       if (!machineUuid || !trust?.authorizePrivileged) return refuse({ code: "DENIED", message: "privileged execution needs the Server trust key and a Client with a bound Machine UUID" });
-      // The effective timeout is pinned into the operation, so the broker runs exactly the tuple that was signed.
-      operation = { ...operation, timeout_ms: commandMs };
+      // The effective timeout was pinned above, so the broker runs exactly the tuple that was signed.
       const expires_at_ms = this.#now() + commandMs + PRIVILEGED_EXPIRY_ALLOWANCE_MS;
       const claims = { request_id: requestId, client_id: clientId, machine_uuid: machineUuid, project_id: projectId, physical_root: policy.physical_root, command: operation.command, cwd: operation.cwd ?? "", timeout_ms: commandMs, expires_at_ms };
       authorization = { expires_at_ms, signature: trust.authorizePrivileged(claims) };
@@ -440,13 +444,15 @@ export class ClientConnectionRegistry {
   #recordOutcome(clientId: string, projectId: string, operation: Operation, response: ResponseEnvelope, timedOut: boolean): void {
     const where = `op=${operation.op} client_id=${clientId} project_id=${projectId}${this.#who(clientId)}`;
     const result = timedOut ? "timed_out" : response.ok ? "ok" : response.error.code;
-    if (timedOut) this.#logger.log("ERROR", "connections", `request timed out ${where}`, response.request_id);
-    else if (response.ok) this.#logger.log("INFO", "connections", `request completed ${where}`, response.request_id);
-    else this.#logger.log("WARNING", "connections", `request failed ${where} code=${response.error.code}`, response.request_id);
+    if (operation.op !== "exec_status") {
+      if (timedOut) this.#logger.log("ERROR", "connections", `request timed out ${where}`, response.request_id);
+      else if (response.ok) this.#logger.log("INFO", "connections", `request completed ${where}`, response.request_id);
+      else this.#logger.log("WARNING", "connections", `request failed ${where} code=${response.error.code}`, response.request_id);
+    }
     // A Server deadline is not a Client timeout: the command may still be running, so its transcript ends as indeterminate.
     const status = timedOut && !response.ok ? response.error.code : result;
     if (isCommand(operation.op)) this.#transcripts.finish({ request_id: response.request_id, client_id: clientId, project_id: projectId }, status, response);
-    if (requiredCapability(operation.op) !== "read") {
+    if (operation.op !== "exec_status" && requiredCapability(operation.op) !== "read") {
       this.#audit.record({ actor: "chatgpt", action: operation.op, client_id: clientId, project_id: projectId, ...("path" in operation ? { target: operation.path } : {}), request_id: response.request_id, result });
     }
   }
@@ -540,9 +546,9 @@ export class ClientConnectionRegistry {
     this.#lastBuild.set(clientId, build);
     // A retry of an already logged refusal adds nothing; its outcome is logged by #onPolicyResult when it changes.
     if (!this.#policyRefusals.has(clientId)) this.#logger.log("RUNNING", "connections", `client connected client_id=${clientId}${this.#who(clientId)}`);
-    // The welcome is the exact frame pre-change Clients already parse (their schema is strict and accepts only compatible=true), so an
-    // incompatible Client is never told apart on the wire: the Server-owned `session.compatible` is the only authority and gives it no policy.
-    this.#send(session, { kind: "welcome", server_build: this.#options.serverBuild, compatible: true, runtime: clientRuntimeOf(this.#settings()), ...withProof(proofFor("welcome")) });
+    // An incompatible Client stays management-only for update and receives only fields its older strict schema already accepts. In particular,
+    // runtime is omitted: a new runtime bound/default may itself be outside the older schema. The Server-owned `session.compatible` remains the authority.
+    this.#send(session, { kind: "welcome", server_build: this.#options.serverBuild, compatible: true, ...(compatible ? { runtime: clientRuntimeOf(this.#settings()) } : {}), ...withProof(proofFor("welcome")) });
     this.syncPolicy(clientId);
     // No Auto Update decision here: the Client replays its durable receipt only after it handles this welcome, so deciding now could retry a
     // failed build. #onUpdateReceipt (or the next heartbeat, for a Client with no receipt) reconciles once that state has been observed.

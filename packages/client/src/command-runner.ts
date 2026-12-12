@@ -6,7 +6,7 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { WireFault, type OperationResult } from "@reach-mcp/shared/wire";
 
-export type CommandRequest = { command: string; cwd: string; timeoutMs: number; outputBytes: number };
+export type CommandRequest = { command: string; cwd: string; timeoutMs: number; outputBytes: number; signal?: AbortSignal };
 export type CommandOutcome = Omit<Extract<OperationResult, { op: "exec_run" }>, "op">;
 export type CommandRunner = (request: CommandRequest) => Promise<CommandOutcome>;
 
@@ -78,19 +78,24 @@ const CLEANUP_FIRST_PROBE_MS = 25;
  */
 export class CleanupPending extends WireFault {
   readonly stillRunning: () => boolean;
-  constructor(stillRunning: () => boolean) {
+  readonly cancel: () => void;
+  constructor(stillRunning: () => boolean, cancel: () => void = () => undefined) {
     super("EXEC_INDETERMINATE", "the command's processes were killed but have not ended yet; its outcome is unknown");
     this.stillRunning = stillRunning;
+    this.cancel = cancel;
   }
 }
 
 type RunnerOptions = { groupAlive?: (pid: number) => boolean; cleanupMs?: number };
 
 export function makeCommandRunner({ groupAlive = processGroupAlive, cleanupMs = CLEANUP_GRACE_MS }: RunnerOptions = {}): CommandRunner {
-  return ({ command, cwd, timeoutMs, outputBytes }) =>
+  return ({ command, cwd, timeoutMs, outputBytes, signal }) =>
     new Promise((resolve, reject) => {
       const { file, args, env, detached, killTree } = launch(process.platform, command);
       const child = spawn(file, args, { cwd, env, detached, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      const abort = () => killTree(child);
+      if (signal?.aborted) abort();
+      else signal?.addEventListener("abort", abort, { once: true });
       const stdout = capture(child.stdout, outputBytes);
       const stderr = capture(child.stderr, outputBytes);
       let timedOut = false;
@@ -110,19 +115,22 @@ export function makeCommandRunner({ groupAlive = processGroupAlive, cleanupMs = 
       child.once("error", () => {
         clearTimeout(deadline);
         clearTimeout(drain);
+        signal?.removeEventListener("abort", abort);
         reject(new WireFault("INTERNAL", "the command could not be started"));
       });
-      child.once("close", (exitCode, signal) => {
+      child.once("close", (exitCode, signalName) => {
         clearTimeout(drain);
+        signal?.removeEventListener("abort", abort);
         const out = stdout();
         const err = stderr();
         // Windows has no signals: a command cut off by the deadline has neither an exit code nor a signal.
         const windows = process.platform === "win32";
-        const outcome = { exit_code: windows && timedOut ? null : exitCode, signal: windows ? null : signal, timed_out: timedOut, stdout: out.text, stderr: err.text, stdout_truncated: out.truncated, stderr_truncated: err.truncated };
+        const outcome = { exit_code: windows && timedOut ? null : exitCode, signal: windows ? null : signalName, timed_out: timedOut, stdout: out.text, stderr: err.text, stdout_truncated: out.truncated, stderr_truncated: err.truncated };
         // Closed pipes do not prove the group is gone: a Linux command ends only when no member of its group is left.
         if (!detached || child.pid === undefined) return resolve(outcome);
         const pid = child.pid;
-        void awaitGroupEnd(pid, groupAlive, () => killTree(child), cleanupMs).then((ended) => (ended ? resolve(outcome) : reject(new CleanupPending(() => groupAlive(pid)))));
+        const cancel = () => killTree(child);
+        void awaitGroupEnd(pid, groupAlive, cancel, cleanupMs).then((ended) => (ended ? resolve(outcome) : reject(new CleanupPending(() => groupAlive(pid), cancel))));
       });
     });
 }

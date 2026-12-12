@@ -172,9 +172,11 @@ test("exec_run: a second command of one project is BUSY at once, another project
   let started = 0;
   const d = new ClientDispatcher({ os: "linux", runCommand: async () => (started++, await gate.promise, done) });
   d.applyPolicy(snapshot(pol("a", dir("busy-a"), { capabilities: EXEC }), pol("b", dir("busy-b"), { capabilities: EXEC })));
-  const a = d.handle(req("a", exec()));
-  const b = d.handle(req("b", exec()));
-  assert.equal(fail(await d.handle(req("a", exec()))), "BUSY");
+  const a = d.handle(req("a", exec(), "run-a"));
+  const b = d.handle(req("b", exec(), "run-b"));
+  const busy = await d.handle(req("a", exec(), "run-a-2"));
+  assert.equal(fail(busy), "BUSY");
+  assert.ok(!busy.ok && busy.error.details?.request_id === "run-a" && busy.error.details.state === "running" && typeof busy.error.details.started_at === "string" && typeof busy.error.details.timeout_ms === "number", "BUSY identifies the exact holder without exposing command text");
   await tick();
   assert.equal(started, 2);
   gate.resolve();
@@ -202,9 +204,53 @@ test("exec_run: runtime settings pushed with a snapshot apply to later commands;
   const runtime = { ...clientRuntimeOf(RUNTIME_DEFAULTS), exec_default_timeout_ms: 2_000, exec_output_bytes: 5_000 };
   d.applyPolicy({ ...snapshot(project), runtime });
   await d.handle(req("p", exec()));
+  await d.handle(req("p", exec({ timeout_ms: 9_000 })));
   d.applyPolicy(snapshot(project));
   await d.handle(req("p", exec()));
-  assert.deepEqual(limits, [[2_000, 5_000], [2_000, 5_000]]);
+  assert.deepEqual(limits, [[2_000, 5_000], [9_000, 5_000], [2_000, 5_000]]);
+});
+
+test("exec_status and exec_cancel expose and cancel only the exact current request", async () => {
+  let seenSignal: AbortSignal | undefined;
+  const d = new ClientDispatcher({
+    os: "linux",
+    runCommand: (r) => new Promise((resolve) => {
+      seenSignal = r.signal;
+      r.signal?.addEventListener("abort", () => resolve({ ...done, signal: "SIGTERM" }), { once: true });
+    }),
+  });
+  d.applyPolicy(snapshot(pol("p", dir("exec-control"), { capabilities: EXEC })));
+  const running = d.handle(req("p", exec(), "run-1"));
+  await tick();
+  const status = await d.handle(req("p", { op: "exec_status" }, "status-1"));
+  assert.ok(status.ok && status.result.op === "exec_status" && status.result.current?.request_id === "run-1" && status.result.current.state === "running");
+  const stale = await d.handle(req("p", { op: "exec_cancel", request_id: "old-run" }, "cancel-stale"));
+  assert.equal(fail(stale), "NOT_FOUND");
+  assert.equal(seenSignal?.aborted, false);
+  const cancelled = await d.handle(req("p", { op: "exec_cancel", request_id: "run-1" }, "cancel-1"));
+  assert.ok(cancelled.ok && cancelled.result.op === "exec_cancel" && cancelled.result.cancelled && cancelled.result.request_id === "run-1");
+  assert.equal(seenSignal?.aborted, true);
+  assert.equal(fail(await running), "OK");
+  const idle = await d.handle(req("p", { op: "exec_status" }, "status-2"));
+  assert.ok(idle.ok && idle.result.op === "exec_status" && idle.result.current === null);
+});
+
+test("exec_status reports cleanup with the original request id and cancel re-signals that exact lingering tree", async () => {
+  let lingering = true;
+  let cancels = 0;
+  const d = new ClientDispatcher({ os: "linux", runCommand: async () => { throw new CleanupPending(() => lingering, () => { cancels++; }); } });
+  d.applyPolicy(snapshot(pol("p", dir("exec-cleanup-status"), { capabilities: EXEC })));
+  assert.equal(fail(await d.handle(req("p", exec(), "run-cleanup"))), "EXEC_INDETERMINATE");
+  const status = await d.handle(req("p", { op: "exec_status" }, "status-cleanup"));
+  assert.ok(status.ok && status.result.op === "exec_status" && status.result.current?.request_id === "run-cleanup" && status.result.current.state === "cleanup");
+  assert.equal(fail(await d.handle(req("p", { op: "exec_cancel", request_id: "wrong" }, "cancel-wrong"))), "NOT_FOUND");
+  assert.equal(cancels, 0);
+  const cancelled = await d.handle(req("p", { op: "exec_cancel", request_id: "run-cleanup" }, "cancel-cleanup"));
+  assert.equal(fail(cancelled), "OK");
+  assert.equal(cancels, 1);
+  lingering = false;
+  const idle = await d.handle(req("p", { op: "exec_status" }, "status-idle"));
+  assert.ok(idle.ok && idle.result.op === "exec_status" && idle.result.current === null);
 });
 
 test("exec_run: the real runner answers a wire-valid result from the project root", { skip: process.platform !== "linux" }, async () => {
@@ -548,6 +594,9 @@ test("exec_run_privileged: one privileged command per Client at a time; a second
   d.applyPolicy(snapshot({ ...pol("a", a), capabilities: grants(false, true) }, { ...pol("b", b), capabilities: grants(false, true) }));
   const first = d.handle({ ...req("a", privileged()), privileged_authorization: AUTH });
   await tick();
+  const status = await d.handle(req("a", { op: "exec_status" }, "status-priv"));
+  assert.ok(status.ok && status.result.op === "exec_status" && status.result.current?.request_id === "r1" && status.result.current.cancelable === false, "a privileged-only project can see its running exec, marked timeout-only");
+  assert.equal(fail(await d.handle(req("a", { op: "exec_cancel", request_id: "r1" }, "cancel-priv"))), "DENIED", "the unprivileged Client cannot cancel root/SYSTEM work");
   assert.equal(fail(await d.handle({ ...req("b", privileged(), "r2"), privileged_authorization: AUTH })), "BUSY");
   gate.resolve();
   assert.equal(fail(await first), "OK");

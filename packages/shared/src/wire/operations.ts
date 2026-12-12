@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { RUNTIME_KNOBS } from "../runtime-settings.ts";
 import type { WireError } from "./errors.ts";
-import { WIRE_MAX_BASE64, WIRE_MAX_COMMAND, WIRE_MAX_TEXT, WirePath } from "./ids.ts";
+import { RequestId, WIRE_MAX_BASE64, WIRE_MAX_COMMAND, WIRE_MAX_TEXT, WirePath } from "./ids.ts";
 import type { ProjectCapabilities } from "./policy.ts";
 
 const count = z.int().min(0);
@@ -30,7 +30,7 @@ export const GitRead = z.discriminatedUnion("action", [
 export type GitRead = z.infer<typeof GitRead>;
 
 /** The arguments of a command, shared by ordinary and privileged execution so neither can drift from the other. */
-const commandArgs = { command: z.string().min(1).max(WIRE_MAX_COMMAND), cwd: ProjectRelativePath.optional(), timeout_ms: posInt.max(RUNTIME_KNOBS.exec_default_timeout_ms.max).optional() };
+const commandArgs = { command: z.string().min(1).max(WIRE_MAX_COMMAND), cwd: ProjectRelativePath.optional(), timeout_ms: posInt.max(RUNTIME_KNOBS.exec_max_timeout_ms.max).optional() };
 
 export const Operation = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("fs_list"), path: WirePath.optional(), depth: posInt.max(10).optional() }),
@@ -57,6 +57,8 @@ export const Operation = z.discriminatedUnion("op", [
   // exec_run_privileged is the separate, separately granted operation that runs as root/SYSTEM through the installer-owned broker.
   z.strictObject({ op: z.literal("exec_run"), ...commandArgs }),
   z.strictObject({ op: z.literal("exec_run_privileged"), ...commandArgs }),
+  z.strictObject({ op: z.literal("exec_status") }),
+  z.strictObject({ op: z.literal("exec_cancel"), request_id: RequestId }),
   // read-only Git inspection: one allowlisted action with typed arguments, never a command, flag or argument list
   z.strictObject({ op: z.literal("git_read"), repo: ProjectRelativePath.optional(), git: GitRead }),
 ]);
@@ -77,6 +79,8 @@ const REQUIRED_CAPABILITY = {
   fs_remove: "write",
   exec_run: "execute",
   exec_run_privileged: "privileged_execute",
+  exec_status: "execute",
+  exec_cancel: "execute",
   git_read: "read",
 } as const satisfies Record<Operation["op"], keyof ProjectCapabilities>;
 
@@ -91,6 +95,7 @@ export const isCommand = (op: Operation["op"]): op is CommandOperation["op"] => 
 
 /** The refusal for an operation the project does not grant, or null when it does. Capabilities never imply each other. */
 export function capabilityDenial(capabilities: z.input<typeof ProjectCapabilities>, op: Operation["op"]): WireError | null {
+  if (op === "exec_status" && (capabilities.execute === true || capabilities.privileged_execute === true)) return null;
   const needed = requiredCapability(op);
   return capabilities[needed] === true ? null : { code: "DENIED", message: `project does not grant ${needed}` };
 }
@@ -180,6 +185,8 @@ export const OperationResult = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("fs_remove"), path: WirePath, moved_to: WirePath }),
   z.strictObject({ op: z.literal("exec_run"), ...commandOutcome }),
   z.strictObject({ op: z.literal("exec_run_privileged"), ...commandOutcome }),
+  z.strictObject({ op: z.literal("exec_status"), current: z.strictObject({ request_id: RequestId, state: z.enum(["running", "cleanup"]), started_at: z.string().max(40), timeout_ms: posInt, cancelable: z.boolean() }).nullable() }),
+  z.strictObject({ op: z.literal("exec_cancel"), request_id: RequestId, cancelled: z.literal(true) }),
   z.strictObject({ op: z.literal("git_read"), git: GitReadResult }),
 ]);
 export type OperationResult = z.infer<typeof OperationResult>;

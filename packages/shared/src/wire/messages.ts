@@ -36,7 +36,7 @@ export type ServerAuth = z.infer<typeof ServerAuth>;
  * The one owner of wire compatibility: a Client and a Server are compatible exactly when they speak the same protocol version, whatever
  * their builds. Bump it only when a frame changes incompatibly; builds with the same version may roll forward and back freely.
  */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const ProtocolVersion = z.number().int().min(1).max(1_000_000);
 
 /** Client -> Server, once per connection: identity, public key and the signature of the challenge. A first valid hello from an unknown client_id registers it as Pending; it gets no access until a human enables it. */
@@ -140,7 +140,7 @@ export const PrivilegedExecRequest = z.strictObject({
   physical_root: z.string().min(1).max(4096),
   command: z.string().min(1).max(WIRE_MAX_COMMAND),
   cwd: z.string().max(4096),
-  timeout_ms: z.int().min(1).max(RUNTIME_KNOBS.exec_default_timeout_ms.max),
+  timeout_ms: z.int().min(1).max(RUNTIME_KNOBS.exec_max_timeout_ms.max),
   output_bytes: z.int().min(1).max(RUNTIME_KNOBS.exec_output_bytes.max),
   expires_at_ms: z.int().min(1).max(Number.MAX_SAFE_INTEGER),
   signature: Signature,

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { hashCredential } from "../src/index.ts";
 import { PHYSICAL_ROOT, requestsOf, startRuntime, until, CLIENT_MARKER, MCP_MARKER } from "./runtime-fixture.ts";
 
-const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "exec_run", "exec_run_privileged", "git_read"];
+const OPS = ["fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "fs_write", "fs_edit", "fs_remove", "exec_run", "exec_run_privileged", "exec_status", "exec_cancel", "git_read"];
 const initialize = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } };
 
 type Tool = { name: string; annotations?: Record<string, unknown>; inputSchema: { properties: Record<string, unknown>; required?: string[] } };
@@ -19,11 +19,11 @@ test("the SDK answers initialize with the injected build as its version", async 
   await rt.close();
 });
 
-test("tools/list is exactly discovery, two config tools and the 14 shared operations; no free shell, Git mutation, approve or activate tool", async () => {
+test("tools/list is exactly discovery, config/transcript tools and the shared typed operations; no free shell, Git mutation, approve or activate tool", async () => {
   const rt = await startRuntime();
   const tools = await listTools(rt);
   assert.deepEqual(tools.map((t) => t.name).sort(), ["reach_discover", "reach_config_get", "reach_config_propose", "reach_exec_log_get", ...OPS].sort());
-  assert.ok(!tools.some((t) => !["exec_run", "exec_run_privileged", "reach_exec_log_get"].includes(t.name) && /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
+  assert.ok(!tools.some((t) => !["exec_run", "exec_run_privileged", "exec_status", "exec_cancel", "reach_exec_log_get"].includes(t.name) && /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
   for (const tool of tools.filter((t) => OPS.includes(t.name))) {
     assert.ok("client_id" in tool.inputSchema.properties && "project_id" in tool.inputSchema.properties, `${tool.name} is qualified`);
     assert.ok(tool.inputSchema.required?.includes("client_id") && tool.inputSchema.required.includes("project_id"));
@@ -38,12 +38,13 @@ test("annotations are truthful: reads are read-only, writes are not, only remova
   const rt = await startRuntime();
   const byName = Object.fromEntries((await listTools(rt)).map((t) => [t.name, t.annotations]));
   const read = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-  for (const name of ["reach_discover", "fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "git_read"]) {
+  for (const name of ["reach_discover", "fs_list", "fs_find", "fs_read", "fs_search", "fs_read_image", "fs_read_pdf", "exec_status", "git_read"]) {
     assert.deepEqual({ ...byName[name], title: undefined }, { ...read, title: undefined }, name);
   }
   assert.deepEqual(byName.fs_write, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
   assert.deepEqual(byName.fs_edit, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
   assert.deepEqual(byName.fs_remove, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
+  assert.deepEqual(byName.exec_cancel, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
   await rt.close();
 });
 
@@ -73,7 +74,7 @@ test("the public exec_run description advertises one tool for Linux and Windows,
   assert.match(tool.description ?? "", /Linux/);
   assert.match(tool.description ?? "", /Windows/);
   assert.doesNotMatch(tool.description ?? "", /Linux[- ]only/i);
-  assert.deepEqual((await listTools(rt)).filter((t) => /^exec_run/.test(t.name)).map((t) => t.name).sort(), ["exec_run", "exec_run_privileged"], "one exec_run tool, no platform variant; the elevated tool is separate");
+  assert.deepEqual((await listTools(rt)).filter((t) => /^exec_/.test(t.name)).map((t) => t.name).sort(), ["exec_cancel", "exec_run", "exec_run_privileged", "exec_status"], "one ordinary runner, one privileged runner and explicit status/cancel controls");
   await rt.close();
 });
 

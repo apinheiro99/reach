@@ -61,7 +61,7 @@ test("handshake: a valid hello parses; empty identity or build, malformed key or
 });
 
 test("one protocol version axis: an optional positive integer on the hello, exact value only, and no ranges or negotiation anywhere in the contract", () => {
-  assert.equal(PROTOCOL_VERSION, 1);
+  assert.equal(PROTOCOL_VERSION, 2);
   assert.ok(ClientHello.safeParse({ ...hello, protocol_version: PROTOCOL_VERSION }).success);
   assert.ok(ClientHello.safeParse(hello).success, "a pre-protocol hello still parses, so the Server can keep it management-only for Update Client");
   for (const bad of ["1", "1.0.0", 0, -1, 1.5, null, { min: 1 }]) assert.equal(ClientHello.safeParse({ ...hello, protocol_version: bad }).success, false, JSON.stringify(bad));
@@ -192,7 +192,7 @@ test("every filesystem operation validates its arguments; mutations are distinct
   for (const op of bad) assert.equal(Operation.safeParse(op).success, false, JSON.stringify(op).slice(0, 60));
   const ops = Operation.options.map((o) => o.shape.op.value);
   assert.deepEqual(ops.filter((op) => requiredCapability(op) === "write"), ["fs_write", "fs_edit", "fs_remove"]);
-  assert.deepEqual(ops.filter((op) => requiredCapability(op) === "execute"), ["exec_run"]);
+  assert.deepEqual(ops.filter((op) => requiredCapability(op) === "execute"), ["exec_run", "exec_status", "exec_cancel"]);
   assert.equal(isMutation("exec_run"), false, "a command never enters the filesystem mutation queue");
   assert.equal(capabilityDenial({ read: false, write: true, execute: true }, "git_read")?.code, "DENIED", "capabilities never imply each other");
   assert.equal(capabilityDenial({ read: false, write: true, execute: false }, "fs_write"), null);
@@ -410,7 +410,7 @@ test("policy outcome frames: applied or refused with a closed reason and optiona
 });
 
 test("exec_run: one bounded command, a relative cwd and a bounded timeout; the result is typed and strict", () => {
-  const max = RUNTIME_KNOBS.exec_default_timeout_ms.max;
+  const max = RUNTIME_KNOBS.exec_max_timeout_ms.max;
   const ok = (value: object) => Operation.safeParse({ op: "exec_run", command: "ls", ...value }).success;
   assert.ok(ok({}) && ok({ cwd: "sub/dir", timeout_ms: max }) && ok({ cwd: "a..b" }));
   for (const bad of [{ command: "" }, { command: "x".repeat(WIRE_MAX_COMMAND + 1) }, { cwd: "/etc" }, { cwd: "C:\\x" }, { cwd: "\\\\host\\x" }, { cwd: "a/../.." }, { timeout_ms: 0 }, { timeout_ms: max + 1 }, { env: {} }, { stdin: "x" }, { user: "root" }]) assert.equal(ok(bad), false, JSON.stringify(bad).slice(0, 60));
@@ -430,7 +430,9 @@ test("privileged_execute is its own grant: false by default and in every legacy 
   assert.equal(PolicyInput.parse({ project_id: "p", physical_root: "/srv/p", mode: "read_write" }).capabilities.privileged_execute, false);
   assert.equal(denialOf({ read: true, write: true, execute: true }, "exec_run_privileged")?.code, "DENIED");
   assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_run_privileged"), null);
-  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_run")?.code, "DENIED", "and it does not imply execute");
+  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_status"), null, "status is visible for a privileged-only command");
+  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_run")?.code, "DENIED", "and it does not imply ordinary execute");
+  assert.equal(denialOf({ read: false, write: false, execute: false, privileged_execute: true }, "exec_cancel")?.code, "DENIED", "privileged-only work remains timeout-only");
   const edited = PolicyInput.parse({ project_id: "p", physical_root: "/srv/p", capabilities: { read: true, write: false, execute: false, privileged_execute: true } });
   assert.equal(edited.capabilities.privileged_execute, true, "an edit keeps it independently");
 });

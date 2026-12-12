@@ -14,7 +14,7 @@ export const ADMIN_API = {
 } as const;
 
 /** Per-Client POST actions, answered by the lifecycle, update and rotation owners. */
-export const CLIENT_ACTIONS = ["enable", "disable", "retire", "rotate-key", "update"] as const;
+export const CLIENT_ACTIONS = ["enable", "disable", "retire", "rotate-key", "update", "exec-status", "exec-cancel"] as const;
 /** Per-Client PUT settings, each a dedicated config write. */
 export const CLIENT_SETTINGS = ["display-name", "auto-update"] as const;
 export const DECISIONS = ["approve", "reject"] as const;

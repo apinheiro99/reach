@@ -125,12 +125,13 @@ test("Logs: a forwarded Client line carries the current display name beside its 
   await rt.close();
 });
 
-test("Projects view: six counters, one search, one Client filter, the six reference columns, boxed path control, autosave and no Save button", () => {
+test("Projects view: six counters, one search, one Client filter, exec control, boxed path control, autosave and no Save button", () => {
   const src = ui("projects.ts");
   assert.deepEqual(stat(src), ["Projects", "Mapped Clients", "Roots", "Read / Write", "Active", "Pending Review"]);
   assert.equal(src.match(/UI\.search\(/g)?.length, 1);
   assert.equal(src.match(/UI\.select\(\[\["all", "All clients"\]/g)?.length, 1, "one Client filter");
-  assert.ok(src.includes('"Client", "Project", "Root Path", "Policy", "Access", "Actions"'));
+  assert.ok(src.includes('"Client", "Project", "Root Path", "Policy", "Access", "Exec", "Actions"'));
+  assert.ok(src.includes('clientRoute(c.client_id, "exec-status")') && src.includes('clientRoute(c.client_id, "exec-cancel")') && src.includes('"Cancel"'), "execute-enabled projects expose live status and explicit cancellation");
   assert.ok(/className: "pj-root"/.test(src) && /UI\.icon\("folder"\)/.test(src) && /kind: "path"/.test(src), "the stronger boxed root-path treatment");
   assert.ok(/setTimeout\(save, autosaveDebounceMs\)/.test(src) && /api\("PUT", ROUTES\.config/.test(src), "autosave with the configured debounce through the config owner");
   assert.ok(!/Save["']|"Save/.test(src.replace(/Autosaved|Saving…|Not saved/g, "")), "no Save button");
@@ -266,9 +267,9 @@ test("Projects drawer: right-side panel with project configuration, access rules
   const components = ui("components.ts");
   assert.ok(/UI\.drawer\(/.test(src) && /drawer\(\{ icon, title, subtitle, children, footer, onClose \}\)/.test(components), "one drawer primitive in components.ts");
   for (const text of ["Project configuration", "Access rules", "How it works", "Add rule", "Edit access and permissions", "Access & Permissions", "Configuration (JSON)", "Details"]) assert.ok(src.includes(text), text);
-  assert.ok(!src.includes("Save changes") && !src.includes('"Cancel"') && !src.includes("footer:"), "the drawer has no Save or Cancel control");
-  assert.ok(!/iconButton\("plus", "Add a project", \(\) => newProject\(c\)\), UI\.iconButton\("trash"/.test(src), "a project row has no plus that implies a new project");
   const drawer = src.slice(src.indexOf("function openAccess"), src.indexOf("const row = "));
+  assert.ok(!drawer.includes("Save changes") && !drawer.includes('"Cancel"') && !drawer.includes("footer:"), "the drawer has no Save or Cancel control; operational Exec cancellation lives outside the drawer");
+  assert.ok(!/iconButton\("plus", "Add a project", \(\) => newProject\(c\)\), UI\.iconButton\("trash"/.test(src), "a project row has no plus that implies a new project");
   assert.equal(drawer.match(/\bsave\(\)/g), null, "the drawer persists only through the shared debounced autosave");
   assert.ok(/for \(const k of \["writable_globs", "deny_globs", "allow_globs"\]\) delete p\[k\]/.test(src), "an edit replaces the canonical fields instead of merging stale ones");
   assert.ok(!/UI\.toggle\(|pillToggle|setCapability\(/.test(drawer), "capabilities are controlled only by the Policy pills");

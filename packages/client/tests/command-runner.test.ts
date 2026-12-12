@@ -29,6 +29,15 @@ test("the deadline kills the whole process group", linux, async () => {
   await untilDead(Number(r.stdout.trim()));
 });
 
+test("explicit cancellation kills the whole process group without pretending it was a timeout", linux, async () => {
+  const abort = new AbortController();
+  const pending = runCommand({ command: "sleep 30 & echo $!; wait", cwd, timeoutMs: 10_000, outputBytes: 1_000, signal: abort.signal });
+  setTimeout(() => abort.abort(), 100);
+  const r = await pending;
+  assert.deepEqual([r.timed_out, r.exit_code, r.signal], [false, null, "SIGKILL"]);
+  await untilDead(Number(r.stdout.trim()));
+});
+
 test("a background job left by a finished command is killed", linux, async () => {
   const r = await run("sleep 30 & echo $!");
   assert.deepEqual([r.exit_code, r.timed_out], [0, false]);
@@ -77,6 +86,15 @@ test("windows: the deadline kills the whole tree", windows, async () => {
   const r = await run(`${lateWriter("timeout.txt")} & ping -n 30 127.0.0.1 >nul`, { timeoutMs: 2_000 });
   assert.deepEqual([r.timed_out, r.exit_code, r.signal], [true, null, null]);
   await assertNeverWritten("timeout.txt");
+});
+
+test("windows: explicit cancellation kills the whole Job Object without reporting a timeout", windows, async () => {
+  const abort = new AbortController();
+  const pending = runCommand({ command: `${lateWriter("cancel.txt")} & ping -n 30 127.0.0.1 >nul`, cwd, timeoutMs: 30_000, outputBytes: 1_000, signal: abort.signal });
+  setTimeout(() => abort.abort(), 500);
+  const r = await pending;
+  assert.equal(r.timed_out, false);
+  await assertNeverWritten("cancel.txt");
 });
 
 test("windows: a background process left by a finished command is killed", windows, async () => {
