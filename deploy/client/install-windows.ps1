@@ -90,7 +90,7 @@ if ($NodePath -eq '') {
 Assert-AbsolutePath 'NodePath' $NodePath
 
 # The task arguments carry only the launcher, the bootstrap path and the build id; paths are quoted because Program Files has a space.
-$Arguments = "`"$Launcher`" --bootstrap `"$Bootstrap`" --build $Build"
+$Arguments = "--use-system-ca `"$Launcher`" --bootstrap `"$Bootstrap`" --build $Build"
 if ($AllowInsecureWs) { $Arguments += ' --allow-insecure-ws' }
 $Action = New-ScheduledTaskAction -Execute $NodePath -Argument $Arguments -WorkingDirectory $InstallDir
 $Trigger = New-ScheduledTaskTrigger -AtStartup

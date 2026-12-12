@@ -44,7 +44,7 @@ test("Linux: installs the extracted runtime to an explicit directory (spaces all
   assert.equal(readFileSync(path.join(d.install, "lib", "marker.txt"), "utf8"), "v1");
   const unit = readFileSync(path.join(d.units, "reach-mcp-client.service"), "utf8");
   const exec = unit.split("\n").find((l) => l.startsWith("ExecStart="));
-  assert.equal(exec, `ExecStart="${process.execPath}" "${d.install}/reach-client.mjs" --bootstrap "${d.bootstrap}" --build dev-1 --allow-insecure-ws`);
+  assert.equal(exec, `ExecStart="${process.execPath}" --use-system-ca "${d.install}/reach-client.mjs" --bootstrap "${d.bootstrap}" --build dev-1 --allow-insecure-ws`);
   assert.match(unit, /^User=dev$/m);
   assert.match(unit, /^Restart=on-failure$/m);
   assert.match(unit, /^RestartPreventExitStatus=3$/m, "a Client the Server refused (exit 3) is not restarted in a loop");
@@ -133,7 +133,7 @@ test("Windows (structural only, no PowerShell runs here): defaults, explicit ove
   assert.match(ps, /\[string\]\$InstallDir = 'C:\\Program Files\\REACH\\Client'/, "platform default");
   assert.match(ps, /\[Parameter\(Mandatory = \$true\)\]\[string\]\$Bootstrap/, "bootstrap is always an explicit, separate input");
   assert.match(ps, /Bootstrap must live outside the install directory/);
-  assert.match(ps, /\$Arguments = "`"\$Launcher`" --bootstrap `"\$Bootstrap`" --build \$Build"/, "launcher and bootstrap paths are quoted (Program Files has a space)");
+  assert.match(ps, /\$Arguments = "--use-system-ca `"\$Launcher`" --bootstrap `"\$Bootstrap`" --build \$Build"/, "Client uses the OS trust store and launcher/bootstrap paths stay quoted");
   assert.match(ps, /New-ScheduledTaskAction -Execute \$NodePath -Argument \$Arguments/);
   assert.match(ps, /New-ScheduledTaskTrigger -AtStartup/);
   assert.match(ps, /\$Arguments \+= ' --allow-insecure-ws'/);

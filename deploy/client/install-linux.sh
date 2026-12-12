@@ -142,7 +142,7 @@ unit="$unit_dir/$UNIT_NAME"
   echo "[Service]"
   echo "Type=simple"
   if [ -n "$run_user" ]; then echo "User=$run_user"; fi
-  line="ExecStart=\"$node_bin\" \"$install_dir/$TOP.mjs\" --bootstrap \"$bootstrap\" --build $build"
+  line="ExecStart=\"$node_bin\" --use-system-ca \"$install_dir/$TOP.mjs\" --bootstrap \"$bootstrap\" --build $build"
   if [ "$insecure" = 1 ]; then line="$line --allow-insecure-ws"; fi
   echo "$line"
   echo "Restart=on-failure"
