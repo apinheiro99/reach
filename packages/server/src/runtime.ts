@@ -121,11 +121,12 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const artifacts = args.artifacts === undefined ? undefined : new DirectoryArtifactSource(args.artifacts);
   let untrustedForwarded: { address: string | undefined; last_seen: number } | null = null;
   const reverseProxyWarning = () => untrustedForwarded !== null && !config.isTrustedProxy(untrustedForwarded.address) ? { last_seen: untrustedForwarded.last_seen } : null;
-  const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), reverseProxyWarning, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
+  const noteUntrustedForwarded = (address: string | undefined) => { untrustedForwarded = { address, last_seen: Date.now() }; };
+  const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), reverseProxyWarning, onUntrustedForwarded: noteUntrustedForwarded, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
   const trustedProxy = (address: string | undefined) => config.isTrustedProxy(address);
   const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
   const install = createInstallHandler({ audit, trustedProxy, ...(artifacts === undefined ? {} : { artifacts }) });
-  const server = createHttpServer({ ...common, transcripts, release, install, trustedProxy, onUntrustedForwarded: (address) => { untrustedForwarded = { address, last_seen: Date.now() }; } });
+  const server = createHttpServer({ ...common, transcripts, release, install, trustedProxy, onUntrustedForwarded: noteUntrustedForwarded });
   const stop = async () => {
     connections.stop();
     await Promise.all([close(server), close(admin)]);

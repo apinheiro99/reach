@@ -49,6 +49,16 @@ test("menu: one navigation source, exact order Overview, Clients, Projects, Syst
   for (const [file, text] of Object.entries(uiSource)) if (file !== "shell.ts" && file !== "nav.ts") assert.ok(!text.includes("NAV_ITEMS"), `${file} reads the menu list directly; only the shell may`);
 });
 
+test("Admin traffic reports forwarded headers from an untrusted accepted peer, while direct traffic stays quiet", async () => {
+  const peers: Array<string | undefined> = [];
+  const s = await start({ onUntrustedForwarded: (address) => peers.push(address) });
+  await fetch(`${s.url}/admin`);
+  assert.equal(peers.length, 0, "direct Admin traffic does not warn");
+  await fetch(`${s.url}/admin`, { headers: { "X-Forwarded-Proto": "https" } });
+  assert.equal(peers.length, 1, "forwarded Admin traffic reaches the same runtime warning signal");
+  await s.close();
+});
+
 test("state exposes the reverse-proxy warning only from the injected runtime signal", async () => {
   const quiet = await start();
   assert.equal(((await (await fetch(`${quiet.url}/admin/api/state`)).json()) as { reverse_proxy_warning: unknown }).reverse_proxy_warning, null);
