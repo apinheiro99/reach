@@ -2,8 +2,8 @@
 // wires them together. The command line carries only runtime values (paths, bind addresses, build metadata); projects,
 // Clients, public keys, policies and logging settings come from the config file through ServerConfigStore, and a missing
 // or invalid config simply leaves the Server inactive so the admin listener can serve setup mode. Two listeners: the service
-// listener (MCP, Client WSS, health, public release downloads) and the private admin listener (Web UI and admin API).
-import { createServer, type Server } from "node:http";
+// listener owns the service plane; the ingress/Admin listener also serves that plane plus the peer-restricted Web UI/Admin API.
+import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { CliError, parseFlags, parsePort } from "@reach-mcp/shared/cli";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { DirectoryArtifactSource } from "./artifacts.ts";
 import { AuditWriter } from "./audit.ts";
 import { ConfigError, ServerConfigStore } from "./config.ts";
 import { ClientConnectionRegistry } from "./connections.ts";
-import { createHttpServer } from "./http-server.ts";
+import { createHttpServer, createIngressServer } from "./http-server.ts";
 import { createInstallHandler, installerFacts } from "./install-discovery.ts";
 import { createReleaseHandler } from "./release.ts";
 import { OperationalLogger } from "@reach-mcp/shared/logging";
@@ -123,11 +123,12 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const reverseProxyWarning = () => untrustedForwarded !== null && !config.isTrustedProxy(untrustedForwarded.address) ? { last_seen: untrustedForwarded.last_seen, peer: untrustedForwarded.address?.replace(/^::ffff:/, "") ?? null } : null;
   const noteUntrustedForwarded = (address: string | undefined) => { untrustedForwarded = { address, last_seen: Date.now() }; };
   const clearReverseProxyWarning = () => { untrustedForwarded = null; };
-  const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), reverseProxyWarning, onUntrustedForwarded: noteUntrustedForwarded, clearReverseProxyWarning, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
+  const adminHandler = createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), reverseProxyWarning, onUntrustedForwarded: noteUntrustedForwarded, clearReverseProxyWarning, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) });
   const trustedProxy = (address: string | undefined) => config.isTrustedProxy(address);
   const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
   const install = createInstallHandler({ audit, trustedProxy, ...(artifacts === undefined ? {} : { artifacts }) });
   const server = createHttpServer({ ...common, transcripts, release, install, trustedProxy, onUntrustedForwarded: noteUntrustedForwarded });
+  const admin = createIngressServer({ ...common, transcripts, release, install, trustedProxy, onUntrustedForwarded: noteUntrustedForwarded, fallback: adminHandler });
   const stop = async () => {
     connections.stop();
     await Promise.all([close(server), close(admin)]);

@@ -1,7 +1,7 @@
 // The Server's admin surface: one static vanilla page and a tiny JSON API, served by the private admin listener (runtime.ts) under
 // / and /admin. It holds no state: configuration is read and written only through ServerConfigStore, operational facts come
 // from buildHealth, and policies are pushed by the connection registry. The MCP tunnel routes only /mcp, so it never reaches
-// these routes. They listen on their own private port (8788), never the service port and never the tunnel.
+// these routes. The Admin handler remains peer-restricted; runtime may compose it behind the shared ingress listener after public service routes are dispatched.
 // This file is the front controller: peer check, page and logo, then the domain route handlers in order (paths: admin-routes.ts).
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { NO_AUDIT } from "./audit.ts";

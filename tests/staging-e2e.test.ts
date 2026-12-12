@@ -2,7 +2,7 @@
 // the suite passes against a correct Server, leaves nothing behind, and each blocking case fails when the behavior it guards regresses.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { startServer } from "../packages/server/src/runtime.ts";
@@ -16,7 +16,11 @@ const BUILD = "srv-e2e";
 
 async function boot() {
   const dir = mkdtempSync(path.join(tmpdir(), "reach-staging-e2e-"));
-  const server = await startServer({ config: path.join(dir, "config.json"), proposal: path.join(dir, "proposal.json"), logs: path.join(dir, "logs"), host: "127.0.0.1", port: 0, adminHost: "127.0.0.1", adminPort: 0, build: BUILD });
+  const artifacts = path.join(dir, "release");
+  mkdirSync(artifacts);
+  writeFileSync(path.join(artifacts, "manifest.json"), '{"release":"e2e"}');
+  writeFileSync(path.join(artifacts, "install.sh"), readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "install.sh")));
+  const server = await startServer({ config: path.join(dir, "config.json"), proposal: path.join(dir, "proposal.json"), logs: path.join(dir, "logs"), artifacts, host: "127.0.0.1", port: 0, adminHost: "127.0.0.1", adminPort: 0, build: BUILD });
   const adminUrl = `http://127.0.0.1:${server.adminPort}`;
   const serviceUrl = `http://127.0.0.1:${server.port}`;
   const admin = adminApi(adminUrl);
