@@ -55,7 +55,7 @@ while [ $# -gt 0 ]; do
   esac
   shift 2
 done
-[ -n "$origin" ] || usage
+[ -n "$origin" ] || { echo "install.sh: ERROR: --server-origin is required" >&2; usage; }
 case "$run_as_user" in
   "") ;;
   [!a-z_]* | *[!a-z0-9_-]*) die "--run-as-user is not a plain account name" ;;

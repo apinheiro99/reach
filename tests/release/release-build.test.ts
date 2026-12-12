@@ -293,7 +293,13 @@ test("install.sh rejects a bad origin, a cross-origin or unsupported setup and a
     const r = installer(flags(m, origin));
     assert.equal(r.status, 2, `${origin}: ${r.stderr}`);
   }
-  assert.equal(installer(["--state-dir", m.state]).status, 2, "the origin is required, never guessed");
+  const noArgs = installer([]);
+  assert.equal(noArgs.status, 2, "zero-argument install refuses immediately");
+  assert.match(noArgs.stderr, /ERROR: --server-origin is required/);
+  assert.match(noArgs.stderr, /usage: install\.sh --server-origin/);
+  const missingOrigin = installer(["--state-dir", m.state]);
+  assert.equal(missingOrigin.status, 2, "the origin is required, never guessed");
+  assert.match(missingOrigin.stderr, /ERROR: --server-origin is required/);
   assert.ok(!existsSync(m.state) && !existsSync(m.install) && !existsSync(m.units), "nothing was created");
   // A fake origin that serves a manifest with a wrong hash, then one with two selectors, then a redirect to another origin.
   const bad = async (manifestFor: () => Untrusted, archive: Buffer) => {
