@@ -26,6 +26,10 @@ export type HttpServerDeps = {
   release?: (req: IncomingMessage, res: ServerResponse) => void;
   /** Handler for the public install-discovery routes (/, /install.sh, /install.ps1); without it those paths are 404. */
   install?: (req: IncomingMessage, res: ServerResponse) => void;
+  /** Direct socket peers explicitly trusted to supply forwarded headers. */
+  trustedProxy?: (address: string | undefined) => boolean;
+  /** Runtime signal when forwarded headers arrive from a peer that is not trusted. */
+  onUntrustedForwarded?: (address: string | undefined) => void;
 };
 
 const MCP_PATH = "/mcp";
@@ -38,11 +42,17 @@ const pathOf = (req: IncomingMessage): string => {
   return target.startsWith("//") ? target : new URL(target, "http://localhost").pathname;
 };
 
+const noteUntrustedForwarded = (deps: HttpServerDeps, req: IncomingMessage): void => {
+  const hasForwarded = req.headers["x-forwarded-host"] !== undefined || req.headers["x-forwarded-proto"] !== undefined || req.headers["x-forwarded-for"] !== undefined;
+  if (hasForwarded && deps.trustedProxy?.(req.socket.remoteAddress) !== true) deps.onUntrustedForwarded?.(req.socket.remoteAddress);
+};
+
 export function createHttpServer(deps: HttpServerDeps): Server {
   const clients = new WebSocketServer({ noServer: true });
   const uptimeSeconds = deps.uptimeSeconds ?? process.uptime;
   // Repeated Authorization lines are joined into one value, which the auth owner's exact parser then refuses.
   const server = createServer({ joinDuplicateHeaders: true }, (req, res) => {
+    noteUntrustedForwarded(deps, req);
     const pathname = pathOf(req);
     if (pathname === HEALTH_PATH) {
       if (req.method !== "GET") return void res.writeHead(405).end();
@@ -71,6 +81,7 @@ export function createHttpServer(deps: HttpServerDeps): Server {
     });
   });
   server.on("upgrade", (req, socket, head) => {
+    noteUntrustedForwarded(deps, req);
     if (pathOf(req) !== CLIENT_PATH) {
       socket.destroy();
       return;

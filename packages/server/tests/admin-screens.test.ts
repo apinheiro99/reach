@@ -210,7 +210,9 @@ test("all six screens are real: no placeholder remains, one poller owner, and th
   assert.ok(/function arm\(\) \{\n {2}clearInterval\(poller\);\n {2}poller = pollFn && refreshMs !== undefined \? setInterval/.test(shell), "arming always clears the one existing timer first and never arms without a Server value");
   assert.ok(/const every = \(fn\) => \{ pollFn = fn; arm\(\); \};/.test(shell) && /pollFn = null;\n {2}arm\(\);/.test(shell), "views only hand over a function; a route change disarms");
   assert.ok(/runtime\.admin_refresh_interval_ms !== refreshMs\) \{ refreshMs = r\.json\.runtime\.admin_refresh_interval_ms; arm\(\); \}/.test(shell), "a changed Server value re-arms the same timer from the state the shell already reads");
-  assert.match(ui("overview.ts").split("\n").slice(0, 3).join(" "), /\/admin\/api\/state, \/admin\/api\/clients and \/admin\/api\/deployment/);
+  const overview = ui("overview.ts");
+  assert.match(overview.split("\n").slice(0, 3).join(" "), /\/admin\/api\/state, \/admin\/api\/clients and \/admin\/api\/deployment/);
+  assert.ok(overview.includes("Reverse proxy detected but not trusted") && overview.includes("Configure Trusted Proxies") && overview.includes('location.hash = "#/system"'), "Overview surfaces the runtime reverse-proxy warning and links to System");
 });
 
 type Capabilities = { read: boolean; write: boolean; execute: boolean };

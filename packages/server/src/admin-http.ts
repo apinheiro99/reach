@@ -29,6 +29,8 @@ export type AdminDeps = Omit<HealthDeps, "uptimeSeconds"> & {
   artifactsDir?: string;
   /** Which installer scripts the release artifacts can serve; omitted means none. Only the endpoint catalog reads it. */
   installers?: { sh: boolean; ps1: boolean };
+  /** Recent untrusted forwarded-header signal for the Overview. Null means no current warning. */
+  reverseProxyWarning?: () => { last_seen: number } | null;
 };
 
 /** What the front controller hands each domain handler, built once per Admin handler. */

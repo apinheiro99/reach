@@ -49,6 +49,16 @@ test("menu: one navigation source, exact order Overview, Clients, Projects, Syst
   for (const [file, text] of Object.entries(uiSource)) if (file !== "shell.ts" && file !== "nav.ts") assert.ok(!text.includes("NAV_ITEMS"), `${file} reads the menu list directly; only the shell may`);
 });
 
+test("state exposes the reverse-proxy warning only from the injected runtime signal", async () => {
+  const quiet = await start();
+  assert.equal(((await (await fetch(`${quiet.url}/admin/api/state`)).json()) as { reverse_proxy_warning: unknown }).reverse_proxy_warning, null);
+  await quiet.close();
+
+  const warned = await start({ reverseProxyWarning: () => ({ last_seen: 123456789 }) });
+  assert.deepEqual(((await (await fetch(`${warned.url}/admin/api/state`)).json()) as { reverse_proxy_warning: unknown }).reverse_proxy_warning, { last_seen: 123456789 });
+  await warned.close();
+});
+
 const PRIMITIVES = ["card", "pill", "row", "toggle", "field", "input", "btn", "table", "unavailable", "autosave", "stats", "toolbar", "search", "identity", "meter"];
 
 test("components: every primitive has one CSS owner and one JS builder, and no view styles or builds one by hand", () => {

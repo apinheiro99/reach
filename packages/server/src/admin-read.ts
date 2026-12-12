@@ -53,7 +53,7 @@ const rawLog = ({ deps }: AdminContext, res: ServerResponse, pathname: string): 
 
 /** The GET-only views: each path answers 405 to any other method. */
 const VIEWS: Record<string, (ctx: AdminContext) => unknown> = {
-  [ADMIN_API.state]: (ctx) => ({ setup_mode: !ctx.deps.config.isActive(), health: buildHealth({ ...ctx.deps, uptimeSeconds: ctx.uptimeSeconds }), runtime: { admin_autosave_debounce_ms: ctx.deps.config.runtimeSettings().admin_autosave_debounce_ms, admin_refresh_interval_ms: ctx.deps.config.runtimeSettings().admin_refresh_interval_ms } }),
+  [ADMIN_API.state]: (ctx) => ({ setup_mode: !ctx.deps.config.isActive(), health: buildHealth({ ...ctx.deps, uptimeSeconds: ctx.uptimeSeconds }), reverse_proxy_warning: ctx.deps.reverseProxyWarning?.() ?? null, runtime: { admin_autosave_debounce_ms: ctx.deps.config.runtimeSettings().admin_autosave_debounce_ms, admin_refresh_interval_ms: ctx.deps.config.runtimeSettings().admin_refresh_interval_ms } }),
   [ADMIN_API.deployment]: ({ deps }) => deploymentView({ serverBuild: deps.serverBuild, ...(deps.deploymentStatusFile === undefined ? {} : { statusFile: deps.deploymentStatusFile }), ...(deps.privateDir === undefined ? {} : { privateDir: deps.privateDir }), ...(deps.logsDir === undefined ? {} : { logsDir: deps.logsDir }) }),
   [ADMIN_API.system]: ({ deps, uptimeSeconds }) => systemView(buildHealth({ ...deps, uptimeSeconds }), [...(deps.logsDir ? [{ name: "Logs", dir: deps.logsDir }] : []), ...(deps.artifactsDir ? [{ name: "Release artifacts", dir: deps.artifactsDir }] : [])]),
   [ADMIN_API.logs]: logsView,
