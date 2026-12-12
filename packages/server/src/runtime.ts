@@ -120,7 +120,7 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const common = { config, connections, proposals, serverBuild: args.build, ...(args.repositoryCommit === undefined ? {} : { repositoryCommit: args.repositoryCommit }) };
   const artifacts = args.artifacts === undefined ? undefined : new DirectoryArtifactSource(args.artifacts);
   let untrustedForwarded: { address: string | undefined; last_seen: number } | null = null;
-  const reverseProxyWarning = () => untrustedForwarded !== null && !config.isTrustedProxy(untrustedForwarded.address) ? { last_seen: untrustedForwarded.last_seen } : null;
+  const reverseProxyWarning = () => untrustedForwarded !== null && !config.isTrustedProxy(untrustedForwarded.address) ? { last_seen: untrustedForwarded.last_seen, peer: untrustedForwarded.address?.replace(/^::ffff:/, "") ?? null } : null;
   const noteUntrustedForwarded = (address: string | undefined) => { untrustedForwarded = { address, last_seen: Date.now() }; };
   const clearReverseProxyWarning = () => { untrustedForwarded = null; };
   const admin = createServer(createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), reverseProxyWarning, onUntrustedForwarded: noteUntrustedForwarded, clearReverseProxyWarning, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) }));
