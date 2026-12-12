@@ -52,6 +52,7 @@ async function renderOverview(view) {
   const h = state.json.health;
   const dep = deployment.json;
   const clients = list.json.clients;
+  const proxyWarning = state.json.reverse_proxy_warning ? UI.card({ icon: "alert", tone: "warn", title: "Reverse proxy detected but not trusted", subtitle: "Forwarded headers are arriving from a peer that is not configured as trusted. Public HTTPS links and installers may use the wrong origin.", children: [UI.el("div", { className: "actions" }, UI.button("Configure Trusted Proxies", { icon: "shield", onClick: () => { location.hash = "#/system"; } }))] }) : null;
   const { total, online, incompatible, offline, enabled, pending, disabled } = list.json.counts;
 
   const stats = UI.el("div", { className: "ov-stats" },
@@ -87,6 +88,6 @@ async function renderOverview(view) {
     healthRow("wifi", "Client connections", UI.pill(h.clients.connected + " connected", h.clients.connected ? "ok" : undefined)),
     healthRow("pulse", "Requests", UI.pill(h.requests.completed + " done" + (failed ? " · " + failed + " failed" : ""), failed ? "warn" : "ok"))] });
 
-  view.replaceChildren(stats, UI.el("div", { className: "ov-mid" }, status, activity, health), UI.el("div", { className: "ov-bottom" }, tunnelCard(dep, state.json.health.server_build), privateMountCard(dep), latestActionsCard(dep)));
+  view.replaceChildren(...(proxyWarning ? [proxyWarning] : []), stats, UI.el("div", { className: "ov-mid" }, status, activity, health), UI.el("div", { className: "ov-bottom" }, tunnelCard(dep, state.json.health.server_build), privateMountCard(dep), latestActionsCard(dep)));
 }
 `;

@@ -20,9 +20,9 @@ const WINDOWS = (host: string) => `$env:REACH_SERVER_ORIGIN='http://${host}'; ir
 /** The page escapes every special character as a numeric entity; this is what a browser shows. */
 const shown = (html: string): string => html.replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n)));
 
-type Options = { sh?: boolean; ps1?: boolean; active?: boolean; source?: ArtifactSource | null; trustedProxy?: (address: string | undefined) => boolean };
+type Options = { sh?: boolean; ps1?: boolean; active?: boolean; source?: ArtifactSource | null; trustedProxy?: (address: string | undefined) => boolean; onUntrustedForwarded?: (address: string | undefined) => void };
 
-async function start({ sh = true, ps1 = true, active = true, source, trustedProxy }: Options = {}) {
+async function start({ sh = true, ps1 = true, active = true, source, trustedProxy, onUntrustedForwarded }: Options = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "reach-install-"));
   const artifacts = path.join(dir, "artifacts");
   const { mkdirSync } = await import("node:fs");
@@ -41,6 +41,8 @@ async function start({ sh = true, ps1 = true, active = true, source, trustedProx
     config, connections, proposals, serverBuild: "srv-a",
     release: createReleaseHandler({ audit, ...(used ? { artifacts: used } : {}) }),
     install: createInstallHandler({ audit, ...(used ? { artifacts: used } : {}), ...(trustedProxy ? { trustedProxy } : {}) }),
+    ...(trustedProxy ? { trustedProxy } : {}),
+    ...(onUntrustedForwarded ? { onUntrustedForwarded } : {}),
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   if (active) config.applyEdit({ mcp_bearer: BEARER, clients: [] });
@@ -137,6 +139,22 @@ test("direct requests keep the current Host/http behavior and ignore forwarded h
   const forwarded = await page({ host: "real.example", "x-forwarded-host": "attacker.example", "x-forwarded-proto": "https" });
   assert.ok(forwarded.includes(LINUX("real.example")) && !forwarded.includes("attacker.example") && !forwarded.includes("https://real.example"));
   await s.close();
+});
+
+test("forwarded headers from an untrusted peer raise a listener-wide detection signal; direct and trusted requests do not", async () => {
+  const detected: Array<string | undefined> = [];
+  const s = await start({ onUntrustedForwarded: (address) => detected.push(address) });
+  await s.call("GET", "/", { host: "direct.example" });
+  assert.equal(detected.length, 0, "direct traffic does not warn");
+  await s.call("GET", "/health", { "x-forwarded-for": "203.0.113.4" });
+  assert.equal(detected.length, 1, "forwarded traffic is detected before routing, not only by the installer page");
+  await s.close();
+
+  const trusted: Array<string | undefined> = [];
+  const t = await start({ trustedProxy: (address) => address === "127.0.0.1" || address === "::ffff:127.0.0.1", onUntrustedForwarded: (address) => trusted.push(address) });
+  await t.call("GET", "/", { host: "internal:8787", "x-forwarded-host": "reach.example", "x-forwarded-proto": "https" });
+  assert.equal(trusted.length, 0, "an explicitly trusted proxy never raises the warning");
+  await t.close();
 });
 
 test("a trusted direct proxy may supply one safe forwarded host and protocol; malformed or duplicate values are ignored", async () => {
