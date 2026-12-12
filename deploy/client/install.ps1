@@ -259,7 +259,11 @@ try {
 
   # A child process with a Bypass policy: a default Windows client refuses to run a .ps1 file, even though iex of this text is allowed.
   $Shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  if ($Scheme -eq 'http') {\n    & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -AllowInsecureWs -Start\n  } else {\n    & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -Start\n  }
+  if ($Scheme -eq 'http') {
+    & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -AllowInsecureWs -Start
+  } else {
+    & $Shell -NoProfile -ExecutionPolicy Bypass -File $LowLevel -Archive $ArchiveFile -Bootstrap $Bootstrap -Build $Build -InstallDir $InstallDir -PrivilegedDir $PrivilegedDir -Start
+  }
   if ($LASTEXITCODE -ne 0) { Fail 'the machine installer failed; see its message above' }
   # The owner record is written only after a successful install and holds no identity or secret: it is what the uninstaller trusts. It is
   # written to a new file inside the privileged directory secured above (SYSTEM and Administrators only, links refused), flushed, then moved
