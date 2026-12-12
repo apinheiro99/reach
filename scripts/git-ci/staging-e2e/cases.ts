@@ -98,9 +98,11 @@ export const cases: Case[] = [
 
       const service = await fetch(`${ctx.serviceUrl}/`, { headers: { "X-Forwarded-Proto": "https", "X-Forwarded-Host": "reach.example" }, redirect: "manual" });
       assert.equal(service.status, 200, "the real service listener receives forwarded traffic");
-      assert.ok((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, "forwarded service traffic raises the warning");
+      const observed = (await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning;
+      assert.ok(observed, "forwarded service traffic raises the warning");
+      assert.ok(typeof observed.peer === "string" && observed.peer.length > 0, "the warning names the direct peer that must be trusted");
 
-      await editConfig(ctx, () => undefined, undefined, ["127.0.0.1"]);
+      await editConfig(ctx, () => undefined, undefined, [observed.peer]);
       assert.equal((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, null, "trusting the observed direct peer clears the warning");
       await fetch(`${ctx.adminUrl}/admin`, { headers: { "X-Forwarded-For": "203.0.113.20", "X-Forwarded-Proto": "https" }, redirect: "manual" });
       assert.equal((await ctx.admin.get("/admin/api/state")).json.reverse_proxy_warning, null, "forwarded Admin traffic from the trusted direct peer does not recreate it");

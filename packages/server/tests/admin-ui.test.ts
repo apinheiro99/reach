@@ -64,8 +64,8 @@ test("state exposes the reverse-proxy warning only from the injected runtime sig
   assert.equal(((await (await fetch(`${quiet.url}/admin/api/state`)).json()) as { reverse_proxy_warning: unknown }).reverse_proxy_warning, null);
   await quiet.close();
 
-  const warned = await start({ reverseProxyWarning: () => ({ last_seen: 123456789 }) });
-  assert.deepEqual(((await (await fetch(`${warned.url}/admin/api/state`)).json()) as { reverse_proxy_warning: unknown }).reverse_proxy_warning, { last_seen: 123456789 });
+  const warned = await start({ reverseProxyWarning: () => ({ last_seen: 123456789, peer: "192.0.2.10" }) });
+  assert.deepEqual(((await (await fetch(`${warned.url}/admin/api/state`)).json()) as { reverse_proxy_warning: unknown }).reverse_proxy_warning, { last_seen: 123456789, peer: "192.0.2.10" });
   await warned.close();
 });
 
