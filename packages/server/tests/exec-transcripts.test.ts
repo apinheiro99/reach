@@ -144,10 +144,10 @@ test("a Server timeout, a lost Client and a Client refusal each leave a terminal
   client.ws.send(JSON.stringify({ kind: "response", request_id: "read", ok: false, error: { code: "NOT_FOUND", message: "x" } }));
   await read.answer;
 
-  rt.config.applyEdit({ clients: rt.config.editableView().clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, display_name, enabled, projects })), runtime: { ...rt.config.runtimeSettings(), exec_default_timeout_ms: 7_000, exec_max_timeout_ms: 8_000 } });
-  const clamped = await route({ op: "exec_run", command: "true", timeout_ms: 20_000 }, "clamped");
-  assert.equal(clamped.wait, 8_000 + grace, "the configured maximum clamps an explicit caller timeout");
-  assert.equal(requestsOf(client).at(-1)?.operation?.timeout_ms, 8_000, "the Client receives the clamped effective timeout, not the oversized request");
+  rt.config.applyEdit({ clients: rt.config.editableView().clients.map(({ client_id, display_name, enabled, projects }) => ({ client_id, display_name, enabled, projects })), runtime: { ...rt.config.runtimeSettings(), exec_default_timeout_ms: 7_000, exec_max_timeout_ms: 60_000 } });
+  const clamped = await route({ op: "exec_run", command: "true", timeout_ms: 90_000 }, "clamped");
+  assert.equal(clamped.wait, 60_000 + grace, "the configured maximum clamps an explicit caller timeout");
+  assert.equal(requestsOf(client).at(-1)?.operation?.timeout_ms, 60_000, "the Client receives the clamped effective timeout, not the oversized request");
   client.ws.send(JSON.stringify({ kind: "response", request_id: "clamped", ok: false, error: { code: "BUSY", message: "test complete" } }));
   await clamped.answer;
   const lost = await route({ op: "exec_run", command: "true" }, "lost");
