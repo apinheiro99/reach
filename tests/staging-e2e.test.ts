@@ -62,6 +62,8 @@ test("each guarded behavior, regressed, fails its own case", { timeout: 110_000 
   const rt = await boot();
   try {
     const failing = async (id: string, admin: Admin) => (await rt.suite(only(id), admin)).cases[0]!;
+    const noProxyWarning = regressed(rt.admin, /^\/admin\/api\/state$/, (r) => ({ ...r, json: { ...r.json, reverse_proxy_warning: null } }));
+    assert.match((await failing("reverse-proxy-warning-lifecycle", noProxyWarning)).error ?? "", /raises the warning/, "losing the runtime reverse-proxy warning fails the deployed regression case");
     const asClient = regressed(rt.admin, /^\/admin\/api\/logs$/, (r) => ({ ...r, json: { ...r.json, events: r.json.events.map((e: { source: string }) => (e.source === "server" ? { ...e, source: "client" } : e)) } }));
     assert.match((await failing("logs-client-source-reconciliation", asClient)).error ?? "", /Client-source event/, "a Server event that mentions a client_id counted as Client-source fails the Logs case");
     const recompute = regressed(rt.admin, /^\/admin\/api\/clients$/, (r) => ({ ...r, json: { ...r.json, counts: { ...r.json.counts, enabled: r.json.counts.enabled + r.json.counts.incompatible } } }));

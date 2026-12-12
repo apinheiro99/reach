@@ -33,6 +33,8 @@ export type AdminDeps = Omit<HealthDeps, "uptimeSeconds"> & {
   reverseProxyWarning?: () => { last_seen: number } | null;
   /** Runtime signal when accepted Admin traffic carries forwarded headers from a peer that is not trusted. */
   onUntrustedForwarded?: (address: string | undefined) => void;
+  /** Clears the process-local reverse-proxy warning after a config change; fresh untrusted traffic recreates it immediately. */
+  clearReverseProxyWarning?: () => void;
 };
 
 /** What the front controller hands each domain handler, built once per Admin handler. */

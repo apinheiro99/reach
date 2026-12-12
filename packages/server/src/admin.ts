@@ -33,6 +33,7 @@ export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res:
     try {
       const result = apply();
       connections.syncAllPolicies();
+      deps.clearReverseProxyWarning?.();
       note("ok");
       send(res, 200, { ok: true, ...(result === undefined ? {} : { result }), config: configView() });
     } catch (error) {
