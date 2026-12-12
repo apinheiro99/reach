@@ -24,6 +24,9 @@ $Owner = Join-Path $PrivilegedDir 'install-owner.json'
 
 function Fail([string]$Message) { throw "install.ps1: $Message" }
 
+# Replacing this installation from its own privileged broker kills the broker runtime mid-command and can strand the Client offline.
+if ($env:REACH_PRIVILEGED_BROKER -eq '1') { Fail 'do not run the public installer through REACH privileged execute; use an elevated operator shell or the Client update path' }
+
 # The privileged directory and the owner record must be no link and owned by SYSTEM or Administrators, or the record is not the one an
 # installer wrote. Then strict schema and the plain path grammar, bound to the state directory given now.
 function Read-InstallOwner([string]$Path, [string]$ForStateDir) {
