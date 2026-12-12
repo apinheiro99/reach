@@ -229,15 +229,15 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 chmod 700 "$work"
 
-# One fetch policy: plain http to the given origin only, no redirect at all, so the origin can never be switched silently.
+# One fetch policy: only the explicitly configured HTTP(S) origin, with redirects disabled so the origin can never be switched silently.
 fetch() {
-  curl -g --fail --silent --show-error --proto '=http' --max-redirs 0 --max-time 600 -o "$2" "$origin$1" || die "could not download $origin$1"
+  curl -g --fail --silent --show-error --proto '=http,https' --max-redirs 0 --max-time 600 -o "$2" "$origin$1" || die "could not download $origin$1"
 }
 
 fetch /release/manifest "$work/manifest.json"
 
-# Trust on first use (ADR-0005): the Server public key goes into the bootstrap as the Client's pin. Fetched over the same plain http as everything
-# here, so it is NOT authenticated by itself; REACH_SERVER_TRUST_KEY (obtained out of band) turns it into an expected value that must match.
+# Trust on first use (ADR-0005): the Server public key goes into the bootstrap as the Client's pin. REACH_SERVER_TRUST_KEY
+# (obtained out of band) turns it into an expected value that must match; HTTPS additionally protects transport when configured.
 fetch /release/trust-key "$work/trust-key.json"
 server_key="$("$node_bin" -e 'try { const k = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).public_key; if (typeof k === "string" && /^[A-Za-z0-9_-]{43}$/.test(k)) process.stdout.write(k); else process.exit(2); } catch { process.exit(2); }' "$work/trust-key.json")" || die "the Server did not publish a valid trust key"
 if [ -n "${REACH_SERVER_TRUST_KEY:-}" ] && [ "$REACH_SERVER_TRUST_KEY" != "$server_key" ]; then die "the Server trust key differs from REACH_SERVER_TRUST_KEY: nothing was pinned or installed"; fi

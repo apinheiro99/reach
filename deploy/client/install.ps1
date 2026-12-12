@@ -114,7 +114,7 @@ $Committed = $false
 $Work = Join-Path ([IO.Path]::GetTempPath()) ("reach-install-" + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Work | Out-Null
 try {
-  # One fetch policy: plain http to the given origin only, and no redirect at all, so the origin can never be switched silently.
+  # One fetch policy: only the explicitly configured HTTP(S) origin, with redirects disabled so the origin can never be switched silently.
   function Get-Release([string]$RelativePath, [string]$OutFile) {
     $request = [Net.HttpWebRequest]::Create("$Origin$RelativePath")
     $request.AllowAutoRedirect = $false
@@ -130,8 +130,8 @@ try {
 
   $ManifestFile = Join-Path $Work 'manifest.json'
   Get-Release '/release/manifest' $ManifestFile
-  # Trust on first use (ADR-0005): the Server public key becomes the Client's pin. It travels over the same plain http as the rest, so it is not authenticated by itself;
-  # REACH_SERVER_TRUST_KEY (obtained out of band) turns it into an expected value that must match. No signature is verified here: PowerShell 5.1 has no trustworthy Ed25519.
+  # Trust on first use (ADR-0005): the Server public key becomes the Client's pin. REACH_SERVER_TRUST_KEY (obtained out of band) turns it into an expected
+  # value that must match; HTTPS additionally protects transport when configured. No signature is verified here: PowerShell 5.1 has no trustworthy Ed25519.
   $TrustFile = Join-Path $Work 'trust-key.json'
   Get-Release '/release/trust-key' $TrustFile
   try { $ServerKey = (Get-Content -LiteralPath $TrustFile -Raw | ConvertFrom-Json).public_key } catch { Fail 'the Server did not publish a valid trust key' }

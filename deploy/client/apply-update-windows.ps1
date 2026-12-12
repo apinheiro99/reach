@@ -44,7 +44,7 @@ try {
   $Control = Join-Path $PSScriptRoot 'update-control.env'
   if (-not (Test-Path -LiteralPath $Control -PathType Leaf)) { throw 'the privileged update control is missing: rerun the installer' }
   $Lines = [IO.File]::ReadAllLines($Control)
-  $Origin = @($Lines | Where-Object { $_ -cmatch '^REACH_SERVER_ORIGIN=http://.+$' })
+  $Origin = @($Lines | Where-Object { $_ -cmatch '^REACH_SERVER_ORIGIN=https?://.+$' })
   $TrustKey = @($Lines | Where-Object { $_ -cmatch '^REACH_SERVER_TRUST_KEY=[A-Za-z0-9_-]{43}$' })
   if ($Origin.Count -ne 1 -or $TrustKey.Count -ne 1) { throw 'the privileged update control is malformed' }
   New-Item -ItemType Directory -Path $Work | Out-Null

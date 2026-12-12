@@ -64,13 +64,13 @@ fail() {
 [ -f "$control" ] && [ ! -L "$control" ] && [ -O "$control" ] || fail "the privileged update control $control is missing or not owned by this account: rerun the installer"
 origin="$(sed -n 's/^REACH_SERVER_ORIGIN=//p' "$control")"
 trust_key="$(sed -n 's/^REACH_SERVER_TRUST_KEY=//p' "$control")"
-case "$origin" in http://?*) ;; *) fail "the privileged update control has no Server origin" ;; esac
+case "$origin" in http://?*|https://?*) ;; *) fail "the privileged update control has no Server origin" ;; esac
 printf '%s\n' "$trust_key" | grep -Eqx '[A-Za-z0-9_-]{43}' || fail "the privileged update control has no Server trust key"
 work="$(mktemp -d)" || fail "no private work directory"
 trap 'rm -rf "$staged" "$work"' EXIT
 archive="$work/client.tgz"
 cp "$staged" "$archive" || fail "the staged archive could not be copied"
-curl -g --fail --silent --show-error --proto '=http' --max-redirs 0 --max-time 60 -o "$work/manifest.json" "$origin/release/manifest" || fail "the release manifest could not be downloaded"
+curl -g --fail --silent --show-error --proto '=http,https' --max-redirs 0 --max-time 60 -o "$work/manifest.json" "$origin/release/manifest" || fail "the release manifest could not be downloaded"
 sha="$(sha256sum "$archive" | cut -d ' ' -f 1)"
 grep -Eq "\"sha256\"[[:space:]]*:[[:space:]]*\"$sha\"" "$work/manifest.json" || fail "the staged archive is not an artifact of the Server's release"
 tar -xzf "$archive" -C "$work" --no-same-owner reach-client/deploy/install.sh || fail "the archive has no reach-client/deploy/install.sh"

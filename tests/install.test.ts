@@ -177,13 +177,21 @@ test("Windows public installer (structural only, no PowerShell runs here): expli
   assert.doesNotMatch(ps, /Invoke-WebRequest|Invoke-RestMethod|\birm\b/, "only the origin-pinned fetch");
 });
 
-test("public installers accept HTTP and HTTPS and map HTTPS to WSS without an insecure fallback", () => {
-  const sh = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "install.sh"), "utf8");
-  const ps = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "install.ps1"), "utf8");
+test("public installers and update wrappers accept HTTP and HTTPS and map HTTPS to WSS without an insecure fallback", () => {
+  const dir = path.join(import.meta.dirname, "..", "deploy", "client");
+  const sh = readFileSync(path.join(dir, "install.sh"), "utf8");
+  const ps = readFileSync(path.join(dir, "install.ps1"), "utf8");
+  const updateSh = readFileSync(path.join(dir, "apply-update-linux.sh"), "utf8");
+  const updatePs = readFileSync(path.join(dir, "apply-update-windows.ps1"), "utf8");
   assert.match(sh, /https:\/\/\*\) scheme=https/);
+  assert.match(sh, /--proto '=http,https'/, "Linux installer fetch permits exactly HTTP and HTTPS");
   assert.match(sh, /scheme.*https.*wss:\/\//s);
+  assert.match(updateSh, /http:\/\/\?\*\|https:\/\/\?\*/, "Linux updater accepts either origin scheme");
+  assert.match(updateSh, /--proto '=http,https'/, "Linux updater fetch permits exactly HTTP and HTTPS");
   assert.match(ps, /\(\?<scheme>https\?\)/);
   assert.match(ps, /\$Scheme -eq 'https'.*wss:\/\//s);
+  assert.match(updatePs, /\^REACH_SERVER_ORIGIN=https\?:\/\/.+\$/, "Windows updater accepts either origin scheme");
+  assert.match(updatePs, /AllowAutoRedirect = \$false/, "Windows updater keeps the configured origin pinned");
 });
 
 test("PowerShell scripts: no double-quoted string puts a scope-like ':' right after a variable (a parse error on Windows PowerShell 5.1, found natively)", () => {
