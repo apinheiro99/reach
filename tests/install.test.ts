@@ -177,6 +177,18 @@ test("Windows public installer (structural only, no PowerShell runs here): expli
   assert.doesNotMatch(ps, /Invoke-WebRequest|Invoke-RestMethod|\birm\b/, "only the origin-pinned fetch");
 });
 
+test("Windows public installer refuses REACH privileged-broker execution before any machine change", () => {
+  const ps = readFileSync(path.join(import.meta.dirname, "..", "deploy", "client", "install.ps1"), "utf8").replace(/^\s*#.*$/gm, "");
+  const broker = readFileSync(path.join(import.meta.dirname, "..", "packages", "client", "src", "privileged-broker.ts"), "utf8");
+  const guard = ps.indexOf("if ($env:REACH_PRIVILEGED_BROKER -eq '1') { Fail");
+  const firstChange = ps.indexOf("New-Item -ItemType Directory -Path $Create");
+  assert.ok(guard >= 0, "the public installer detects the privileged broker context");
+  assert.ok(firstChange > 0 && guard < firstChange, "the refusal happens before any machine change");
+  assert.match(ps, /do not run the public installer through REACH privileged execute/i);
+  assert.match(broker, /process\.env\.REACH_PRIVILEGED_BROKER = "1"/);
+  assert.match(broker, /delete process\.env\.REACH_PRIVILEGED_BROKER/, "the broker marker is scoped to the one privileged command");
+});
+
 test("public installers and update wrappers accept HTTP and HTTPS and map HTTPS to WSS without an insecure fallback", () => {
   const dir = path.join(import.meta.dirname, "..", "deploy", "client");
   const sh = readFileSync(path.join(dir, "install.sh"), "utf8");

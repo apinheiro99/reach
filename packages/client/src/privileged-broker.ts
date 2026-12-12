@@ -133,8 +133,15 @@ export async function brokerRun(deps: BrokerDeps): Promise<PrivilegedExecResult 
     if (request.machine_uuid !== (deps.machineUuid ?? currentMachineUuid)()) throw deny("the privileged request is for another machine");
     const cwd = workingDirectory(request.physical_root, request.cwd);
     consume(path.join(path.dirname(deps.control), PRIVILEGED_LEDGER_FILE), request.request_id, request.expires_at_ms, at);
-    const outcome = await (deps.run ?? runCommand)({ command: request.command, cwd, timeoutMs: request.timeout_ms, outputBytes: request.output_bytes });
-    return { schema_version: 1, request_id: request.request_id, ...outcome };
+    const previousBrokerMarker = process.env.REACH_PRIVILEGED_BROKER;
+    process.env.REACH_PRIVILEGED_BROKER = "1";
+    try {
+      const outcome = await (deps.run ?? runCommand)({ command: request.command, cwd, timeoutMs: request.timeout_ms, outputBytes: request.output_bytes });
+      return { schema_version: 1, request_id: request.request_id, ...outcome };
+    } finally {
+      if (previousBrokerMarker === undefined) delete process.env.REACH_PRIVILEGED_BROKER;
+      else process.env.REACH_PRIVILEGED_BROKER = previousBrokerMarker;
+    }
   } catch (error) {
     return { schema_version: 1, request_id: request.request_id, error: toWireError(error) };
   }
