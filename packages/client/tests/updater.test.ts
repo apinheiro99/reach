@@ -74,7 +74,9 @@ test("update: a wrong hash or size, a bad manifest or the same build stop before
     assert.equal(t.calls.includes("trigger"), false, `${name}: nothing was asked of the platform`);
     assert.equal(existsSync(t.staged), false, `${name}: nothing was staged`);
   }
-  assert.throws(() => releaseOrigin("wss://host/client"), (e: unknown) => e instanceof UpdateError && e.reason === "unsupported");
+  assert.equal(releaseOrigin("ws://host/client"), "http://host");
+  assert.equal(releaseOrigin("wss://host/client"), "https://host");
+  assert.throws(() => releaseOrigin("http://host/client"), (e: unknown) => e instanceof UpdateError && e.reason === "unsupported");
 });
 
 test("update: the envelope must verify against the pinned key before the manifest is read, and a failure advances nothing", async () => {

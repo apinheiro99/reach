@@ -14,6 +14,7 @@ import { OVERVIEW_CSS, OVERVIEW_JS } from "./admin-ui/overview.ts";
 import { PROJECTS_CSS, PROJECTS_JS } from "./admin-ui/projects.ts";
 import { PROPOSALS_JS } from "./admin-ui/proposals.ts";
 import { SHELL_BACKGROUND_HTML, SHELL_CSS, SHELL_HTML, shellJs } from "./admin-ui/shell.ts";
+import { SSH_CSS, SSH_JS } from "./admin-ui/ssh.ts";
 import { SYSTEM_CSS, SYSTEM_JS } from "./admin-ui/system.ts";
 import { THEME_CSS } from "./admin-ui/theme.ts";
 
@@ -21,6 +22,7 @@ const BOOT_JS = `
 VIEWS.overview = async (view) => { await renderOverview(view); every(() => renderOverview(view)); };
 VIEWS.clients = renderClients;
 VIEWS.projects = renderProjects;
+VIEWS.ssh = renderSsh;
 VIEWS.system = renderSystem;
 VIEWS.api = renderApi;
 VIEWS.logs = renderLogs;
@@ -31,12 +33,12 @@ refreshVersion();
 `;
 
 export function renderAdminPage(options: { adminUser?: string } = {}): string {
-  const script = ['"use strict";', COMPONENT_JS, ROUTES_JS, API_JS, shellJs(options.adminUser), DEPLOYMENT_JS, OVERVIEW_JS, CLIENTS_JS, PROPOSALS_JS, PROJECTS_JS, SYSTEM_JS, API_VIEW_JS, LOGS_JS, BOOT_JS].join("\n");
+  const script = ['"use strict";', COMPONENT_JS, ROUTES_JS, API_JS, shellJs(options.adminUser), DEPLOYMENT_JS, OVERVIEW_JS, CLIENTS_JS, PROPOSALS_JS, PROJECTS_JS, SSH_JS, SYSTEM_JS, API_VIEW_JS, LOGS_JS, BOOT_JS].join("\n");
   return `<!doctype html>
 <html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>REACH Server</title>
 <link rel="icon" href="/admin/assets/reach-logo.png">
-<style>${THEME_CSS}${DESIGN_CSS}${SHELL_CSS}${COMPONENT_CSS}${OVERVIEW_CSS}${CLIENTS_CSS}${PROJECTS_CSS}${SYSTEM_CSS}${API_VIEW_CSS}${LOGS_CSS}</style></head><body>
+<style>${THEME_CSS}${DESIGN_CSS}${SHELL_CSS}${COMPONENT_CSS}${OVERVIEW_CSS}${CLIENTS_CSS}${PROJECTS_CSS}${SSH_CSS}${SYSTEM_CSS}${API_VIEW_CSS}${LOGS_CSS}</style></head><body>
 ${SHELL_BACKGROUND_HTML}
 ${SHELL_HTML}
 <script>${script}</script></body></html>`;
