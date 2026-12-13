@@ -34,9 +34,9 @@ async function start(extra: Partial<Parameters<typeof createAdminHandler>[0]> = 
   return { url, close: async () => (connections.stop(), server.closeAllConnections(), await new Promise<void>((r) => server.close(() => r()))) };
 }
 
-test("menu: one navigation source, exact order Overview, Clients, Projects, System, API, Logs, consumed only by the shell", () => {
-  assert.deepEqual(NAV_ITEMS.map((n) => n.label), ["Overview", "Clients", "Projects", "System", "API", "Logs"]);
-  assert.deepEqual(NAV_ITEMS.map((n) => n.id), ["overview", "clients", "projects", "system", "api", "logs"]);
+test("menu: one navigation source, exact order Overview, Clients, Projects, SSH, System, API, Logs, consumed only by the shell", () => {
+  assert.deepEqual(NAV_ITEMS.map((n) => n.label), ["Overview", "Clients", "Projects", "SSH", "System", "API", "Logs"]);
+  assert.deepEqual(NAV_ITEMS.map((n) => n.id), ["overview", "clients", "projects", "ssh", "system", "api", "logs"]);
   const injected = page.match(/const NAV = (\[.*\]);/)?.[1];
   assert.ok(injected, "the page receives the menu as one NAV list");
   assert.deepEqual((JSON.parse(injected) as { label: string }[]).map((n) => n.label), NAV_ITEMS.map((n) => n.label), "the page menu is the nav.ts list, same order");
