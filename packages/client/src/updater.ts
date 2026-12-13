@@ -7,6 +7,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { verifyReleaseEnvelope } from "@reach-mcp/shared/identity";
 import type { UpdateFailure } from "@reach-mcp/shared/wire";
@@ -53,17 +54,21 @@ export class UpdateError extends Error {
 const ARTIFACT_MAX_BYTES = 1_000_000_000;
 const DOWNLOAD_PATH = /^\/release\/artifacts\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
-/** ws://host:port/client -> http://host:port; wss and anything else is not a release origin this updater reads. */
+/** ws://host:port/client -> http://host:port; wss://host/client -> https://host. */
 export function releaseOrigin(endpoint: string): string {
   const url = new URL(endpoint);
-  if (url.protocol !== "ws:") throw new UpdateError("unsupported");
-  return `http://${url.host}`;
+  if (url.protocol === "ws:") return `http://${url.host}`;
+  if (url.protocol === "wss:") return `https://${url.host}`;
+  throw new UpdateError("unsupported");
 }
 
-/** One fetch policy, the installers' own: plain http to the given origin only, no redirect, and never more than `maxBytes`. */
+/** One fetch policy, the installers' own: HTTP(S) to the derived origin only, no redirect, and never more than `maxBytes`. */
 export function fetchBytes(url: string, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const request = http.get(url, { timeout: 600_000 }, (response) => {
+    const target = new URL(url);
+    const client = target.protocol === "https:" ? https : target.protocol === "http:" ? http : null;
+    if (client === null) return void reject(new Error("unsupported protocol"));
+    const request = client.get(target, { timeout: 600_000 }, (response) => {
       if (response.statusCode !== 200) return void reject(new Error("status")), response.resume();
       const chunks: Buffer[] = [];
       let size = 0;
