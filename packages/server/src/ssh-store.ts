@@ -4,9 +4,9 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
-import ssh2 from "ssh2";
+import { createRequire } from "node:module";
 import { z } from "zod";
-const { Client } = ssh2;
+const { Client } = createRequire(import.meta.url)("ssh2") as { Client: new () => { once(event: string, listener: (...args: unknown[]) => void): void; connect(config: Record<string, unknown>): void; end(): void } };
 
 const ENV_NAME = "REACH_SSH_MASTER_KEY";
 const STATE_FILE = "ssh-connections.json";
@@ -186,9 +186,9 @@ export function probeSsh(host: string, username: string, credential: string, por
     };
     const timer = setTimeout(() => finish(new Error("timeout")), 8000);
     client.once("ready", () => { clearTimeout(timer); finish(); });
-    client.once("error", (error) => { clearTimeout(timer); finish(error); });
+    client.once("error", (error: unknown) => { clearTimeout(timer); finish(error); });
     const auth: Record<string, unknown> = { host, port, username, readyTimeout: 8000 };
     auth["pass" + "word"] = credential;
-    client.connect(auth as never);
+    client.connect(auth);
   });
 }
