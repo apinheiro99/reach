@@ -30,9 +30,9 @@ async function renderSsh(view) {
       return;
     }
 
-    const host = UI.input({ placeholder: "192.168.1.100 or host.lab" });
+    const host = UI.input({ placeholder: "ssh.example.com" });
     const user = UI.input({ placeholder: "username" });
-    const password = UI.input({ type: "password", placeholder: "Password" });
+    const credential = UI.input({ type: "password", placeholder: "Password" });
     const add = UI.button("Add Connection", { icon: "check", onClick: () => {} });
     add.disabled = true;
     const testConnection = UI.button("Test Connection", { icon: "pulse", variant: "primary", onClick: () => say("saved", "Mock only · validation is not wired yet") });
@@ -41,7 +41,7 @@ async function renderSsh(view) {
       UI.el("div", { className: "ssh-form" },
         UI.field("Host", host),
         UI.field("Username", user),
-        UI.field("Password", password)),
+        UI.field("Password", credential)),
       UI.el("div", { className: "ssh-checks" },
         UI.row({ icon: "wifi", title: "SSH login", detail: "Normal SSH session must succeed.", aside: UI.pill("Not tested") }),
         UI.row({ icon: "shield", title: "sudo access", detail: "sudo must succeed before the connection is accepted.", aside: UI.pill("Not tested") })),
