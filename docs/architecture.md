@@ -293,7 +293,7 @@ MCP annotations describe expected risk but **never authorize** an operation; aut
 
 ## 6. Client identity and admission
 
-Each Client owns its identity.
+Each Client owns its Ed25519 identity. On a new installation, the Client derives its stable client_id from the native OS Machine UUID, generates a fresh Ed25519 keypair locally and persists both in its bootstrap. Legacy Clients with an older random client_id remain supported; their reported Machine UUID is bound once for correlation and copy-detection, never used as a credential.
 
 ```mermaid
 sequenceDiagram
@@ -304,47 +304,79 @@ sequenceDiagram
     actor O as Operator
 
     I->>C: install runtime + bootstrap location
-    C->>C: generate client_id + Ed25519 keypair
-    C->>S: auth begin / server nonce
-    S-->>C: Server trust proof
-    C->>S: hello + public key + proof
+    C->>C: Machine UUID → client_id + generate Ed25519 keypair
+    S-->>C: challenge(server_nonce)
+    C->>S: auth_begin(client_nonce only)
+    S-->>C: server_auth(proof over both nonces)
+    C->>C: verify pinned Server key / valid rotation chain
+    C->>S: hello(identity + public key + proof over both nonces)
     alt unknown valid identity
         S->>S: persist Pending Client
         S-->>C: PENDING_APPROVAL
         O->>S: Enable
-        C->>S: reconnect
+        C->>S: reconnect through the same authenticated handshake
+    else known and Enabled
+        S-->>C: welcome + Server proof + policies + runtime settings
     end
-    S-->>C: welcome + policies + runtime settings
 ```
 
 Rules:
 
 - Client private keys never leave the Client.
+- The current handshake proves the Server **before** the Client sends identifying material.
+- Client and Server proofs are domain-separated and bind fresh client/server nonces, preventing cross-connection replay.
 - Unknown valid identities register as **Pending**.
 - Pending and Disabled Clients receive no operational access.
 - Enable is human-controlled.
 - Disable closes a live session and refuses use until re-enabled.
 - Retire removes the Server record but does not uninstall the machine.
-- Key rotation stages a new Client public key and promotes it only after the Client proves possession on reconnect.
+- Key rotation stages a new Client public key and promotes it only after the Client proves possession.
 - client_id is immutable identity; display name is mutable operator-facing metadata.
+- Wire compatibility is exact PROTOCOL_VERSION equality and is independent of opaque build identifiers. Build equality is release/update state, not protocol negotiation.
 
 ---
 
 ## 7. Server trust and signed releases
 
-The Server owns one persistent Ed25519 trust key under the private root.
+The Server owns one persistent Ed25519 trust key under the private root. One trust chain serves handshake authentication, release authenticity, trust rotation and privileged-execution authorization.
 
-That same key:
+| Signed purpose | Domain label | Security property |
+|---|---|---|
+| Server handshake | reach-v1/server-auth | binds outcome, both nonces, Server public key and protocol context |
+| Client handshake | reach-v1/client-auth | binds server nonce, client nonce and client_id |
+| Release envelope | reach-v1/release-manifest | authenticates release_epoch plus the **exact** manifest bytes |
+| Trust rotation | reach-v1/trust-rotation | authorizes the next Server public key/generation |
+| Privileged Execute | reach-v1/privileged-exec | authorizes one bounded privileged command on one machine/project |
 
-- authenticates the Server during Client handshake;
-- signs the release envelope;
-- anchors trust-key rotation.
+Every trust signature uses one deterministic length-prefixed binary layout; it is not a JSON serialization.
 
-The Client pins the Server public key by explicit installer input or TOFU on first controlled installation. Normal reinstall/update never silently replaces a pin.
+### First trust and pinning
 
-Release freshness uses a monotonic release_epoch. Clients reject a lower epoch and reject different manifest bytes at an already accepted epoch.
+The first public install is a deliberate TOFU boundary unless the operator supplies the expected Server public key out of band. The public installer fetches the published key and plain manifest over the configured HTTP/HTTPS origin, verifies artifact size/SHA-256 and pins the key; it does **not** itself verify an Ed25519 release signature. Cryptographic Server authentication begins when the installed Client performs its first current-protocol handshake.
 
-A lost Server private trust key is an operator recovery event; it is not silently regenerated over existing unreadable state.
+If REACH_SERVER_TRUST_KEY is supplied out of band, the fetched key must match it.
+
+Normal reinstall and update never silently replace an existing pin.
+
+### Signed release freshness
+
+The release builder owns the exact manifest bytes. The Server transports those bytes inside a signed envelope and never rewrites/re-serializes the manifest for signing.
+
+release_epoch is a positive monotonic Server-owned counter independent of build_id:
+
+- a lower epoch is refused;
+- the same epoch is accepted only with the same exact-manifest digest;
+- an intentional rollback is represented by the older artifact/manifest under a **newer** epoch.
+
+Artifact SHA-256 and size remain required after signature verification: the signature authenticates the metadata; the hash authenticates the downloaded bytes.
+
+### Trust rotation and recovery
+
+A Client changes its Server pin only through an ordered rotation statement signed by the key it already trusts. Offline Clients may walk the retained rotation chain in generation order.
+
+If the Server trust private key is lost, no valid rotation statement can be produced. Recovery is therefore an explicit per-Client operator action with the replacement public key supplied out of band; normal install/update does not auto-accept a new key.
+
+An existing unreadable Server trust state fails closed rather than silently generating a replacement key.
 
 ---
 
@@ -399,7 +431,7 @@ sequenceDiagram
 3. the internal .git store is an immutable safety deny for ordinary filesystem access;
 4. configured limits bound reads, listings and searches;
 5. write requires Write capability plus write-policy admission;
-6. remove means move to .lixeira, not blind unlink;
+6. remove means move to the writable physical root's managed .lixeira, not blind unlink; cross-filesystem moves try rename first and use the bounded EXDEV-safe copy/remove fallback only when required;
 7. atomic write/replace patterns are used where replacement is required;
 8. likely-secret content/path policy is enforced before returning content.
 
@@ -470,7 +502,7 @@ sequenceDiagram
 
     A->>S: exec_run_privileged
     S->>S: capability + machine identity checks
-    S->>S: sign exact request tuple
+    S->>S: sign authority-bearing claims
     S->>C: authorized privileged request
     C->>B: verify broker contract
     B->>OS: execute bounded command
@@ -481,6 +513,12 @@ sequenceDiagram
 ```
 
 The broker is installer-owned and privileged. The normal Client process does not gain permanent root/SYSTEM authority.
+
+The Server-signed authorization covers request_id, client_id, bound Machine UUID, project_id, physical_root, exact command, cwd, effective timeout and expiry. The broker verifies that signature against the root/SYSTEM-owned pinned Server key, validates the target machine and cwd, rejects stale/far-future authorization, and **durably consumes request_id before spawn** in a bounded replay ledger. A replay is refused.
+
+The writable Client state carries the request/result only as transport; it is not authority. The same bounded command runner provides timeout, output limits and process-tree cleanup.
+
+Known operational consequence: the privileged broker's pinned Server key is installer-owned. After a Server trust-key rotation, Privileged Execute fails closed until the installer refreshes that privileged control state.
 
 Lost command outcomes are not guessed or automatically replayed.
 
@@ -509,6 +547,7 @@ The Admin/MCP view never returns the password or ciphertext.
 - Connection credentials are encrypted with AES-256-GCM in ssh-connections.json.
 - Rotation is explicit and re-encrypts saved credentials.
 - Losing the master key means saved credentials must be re-entered; there is no second recovery key or external KMS layer.
+- The key and encrypted SSH state live in the same operator-protected private root. Encryption protects credentials from casual/plaintext state disclosure, not from compromise of the REACH Server host/private root.
 
 ### Connection admission
 
@@ -544,6 +583,8 @@ sequenceDiagram
 ```
 
 Execution is non-interactive, time-bounded and output-bounded. sudo=true uses the saved credential and is refused unless that connection's Sudo policy is enabled.
+
+**Current host-authentication limitation:** SshStore does not configure ssh2 hostVerifier/known-host pinning. ssh2 therefore auto-accepts the presented SSH host key. Password authentication proves the user credential to the peer but does not currently authenticate that peer to REACH. Use SSH only across a trusted network/path until host-key pinning is implemented; reverse-proxy trust does not mitigate this SSH-layer limitation.
 
 Disabling global SSH makes every ssh_exec fail closed with DENIED.
 
