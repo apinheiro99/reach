@@ -27,8 +27,11 @@ const clientsView = ({ deps }: AdminContext) => {
   const clients = config.clientSummaries().map((c) => {
     const session = sessions.find((s) => s.client_id === c.client_id);
     const online = c.status === "enabled" && session?.online === true;
-    // connected_since belongs to a live session only (last_seen is the heartbeat and belongs to Offline); update_available is the Server's own build comparison, so the browser compares nothing; the update facts come from the lifecycle by client id, so a terminal result survives a disconnect.
-    return { ...c, online, compatible: session?.compatible ?? null, protocol_version: online ? session.protocol_version : null, update_capable: session?.update_capable ?? null, current_update: connections.updateView(c.client_id).current, last_update_result: connections.updateView(c.client_id).last, connected_since: online ? session.connected_since : null, update_available: online ? session.client_build !== deps.serverBuild : null, last_seen: connections.lastSeen(c.client_id), client_build: connections.lastBuild(c.client_id) ?? null, policy_refusal: connections.policyRefusal(c.client_id) };
+    // connected_since belongs to a live session only (last_seen is the heartbeat and belongs to Offline); update_available is the Server's own build comparison, so the browser compares nothing. A failed historical attempt is not presented as current once the live Client is already on that attempt's target build (for example after manual installer recovery); lifecycle history remains untouched.
+    const update = connections.updateView(c.client_id);
+    const currentBuild = connections.lastBuild(c.client_id) ?? null;
+    const staleFailedResult = online && update.last?.state === "failed" && currentBuild !== null && update.last.target_build === currentBuild;
+    return { ...c, online, compatible: session?.compatible ?? null, protocol_version: online ? session.protocol_version : null, update_capable: session?.update_capable ?? null, current_update: update.current, last_update_result: staleFailedResult ? null : update.last, connected_since: online ? session.connected_since : null, update_available: online ? session.client_build !== deps.serverBuild : null, last_seen: connections.lastSeen(c.client_id), client_build: currentBuild, policy_refusal: connections.policyRefusal(c.client_id) };
   });
   const count = (status: string) => clients.filter((c) => c.status === status).length;
   // Operational state is one partition: a live compatible session is Online, a live incompatible (management-only) one is Incompatible, no live session is Offline.
