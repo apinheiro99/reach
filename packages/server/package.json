@@ -19,6 +19,8 @@
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
     "@reach-mcp/shared": "*",
+    "@types/ssh2": "^1.15.6",
+    "ssh2": "^1.17.0",
     "ws": "8.23.0",
     "zod": "4.6.7"
   },
