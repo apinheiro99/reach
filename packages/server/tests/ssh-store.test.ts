@@ -4,9 +4,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import ssh2 from "ssh2";
+import { createRequire } from "node:module";
 import { probeSsh, SshStore, SshStoreError } from "../src/ssh-store.ts";
-const { Server } = ssh2;
+const { Server } = createRequire(import.meta.url)("ssh2") as { Server: new (config: { hostKeys: string[] }, listener: (client: { on(event: string, listener: (ctx: { method: string; username: string; password?: string; accept(): void; reject(): void }) => void): void }) => void) => { listen(port: number, host: string, listener: () => void): void; address(): import("node:net").AddressInfo | string | null; close(callback: () => void): void } };
 
 async function sshServer() {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, privateKeyEncoding: { type: "pkcs1", format: "pem" }, publicKeyEncoding: { type: "pkcs1", format: "pem" } });
