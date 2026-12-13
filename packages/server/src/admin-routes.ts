@@ -10,6 +10,7 @@ export const ADMIN_API = {
   rawLogs: "/admin/api/logs/raw",
   config: "/admin/api/config",
   clients: "/admin/api/clients",
+  ssh: "/admin/api/ssh",
   proposal: "/admin/api/proposal",
 } as const;
 

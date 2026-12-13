@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { CliError, parseFlags, parsePort } from "@reach-mcp/shared/cli";
 import path from "node:path";
 import { createAdminHandler } from "./admin.ts";
+import { SshStore } from "./ssh-store.ts";
 import { DirectoryArtifactSource } from "./artifacts.ts";
 import { AuditWriter } from "./audit.ts";
 import { ConfigError, ServerConfigStore } from "./config.ts";
@@ -123,7 +124,8 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const reverseProxyWarning = () => untrustedForwarded !== null && !config.isTrustedProxy(untrustedForwarded.address) ? { last_seen: untrustedForwarded.last_seen, peer: untrustedForwarded.address?.replace(/^::ffff:/, "") ?? null } : null;
   const noteUntrustedForwarded = (address: string | undefined) => { untrustedForwarded = { address, last_seen: Date.now() }; };
   const clearReverseProxyWarning = () => { untrustedForwarded = null; };
-  const adminHandler = createAdminHandler({ ...common, logger, audit, installers: installerFacts(artifacts), reverseProxyWarning, onUntrustedForwarded: noteUntrustedForwarded, clearReverseProxyWarning, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) });
+  const ssh = new SshStore(path.dirname(args.config));
+  const adminHandler = createAdminHandler({ ...common, ssh, logger, audit, installers: installerFacts(artifacts), reverseProxyWarning, onUntrustedForwarded: noteUntrustedForwarded, clearReverseProxyWarning, logsDir: args.logs, privateDir: path.dirname(args.config), ...(args.deploymentStatus === undefined ? {} : { deploymentStatusFile: args.deploymentStatus }), ...(args.artifacts === undefined ? {} : { artifactsDir: args.artifacts }), ...(args.adminUser === undefined ? {} : { adminUser: args.adminUser }), ...(args.adminAllowFrom === undefined ? {} : { allowFrom: parseTrustedSources(args.adminAllowFrom) }) });
   const trustedProxy = (address: string | undefined) => config.isTrustedProxy(address);
   const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
   const install = createInstallHandler({ audit, trustedProxy, ...(artifacts === undefined ? {} : { artifacts }) });

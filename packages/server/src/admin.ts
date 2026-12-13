@@ -12,11 +12,12 @@ import { configRoutes } from "./admin-config.ts";
 import { type AdminContext, type AdminDeps, send } from "./admin-http.ts";
 import { renderAdminPage } from "./admin-page.ts";
 import { readRoutes } from "./admin-read.ts";
+import { sshRoutes } from "./admin-ssh.ts";
 import { LOGO_PNG } from "./admin-ui/assets.ts";
 
 export type { AdminDeps } from "./admin-http.ts";
 
-const ROUTES = [readRoutes, configRoutes, clientRoutes];
+const ROUTES = [readRoutes, configRoutes, clientRoutes, sshRoutes];
 
 export function createAdminHandler(deps: AdminDeps): (req: IncomingMessage, res: ServerResponse) => void {
   const { config, connections } = deps;
