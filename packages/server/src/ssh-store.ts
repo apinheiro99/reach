@@ -36,14 +36,12 @@ export class SshStoreError extends Error {
 }
 
 export class SshStore {
-  readonly #dir: string;
   readonly #stateFile: string;
   readonly #envFile: string;
   #state: Stored;
   readonly #probe: (host: string, username: string, credential: string) => Promise<void>;
 
   constructor(privateDir: string, probe: (host: string, username: string, credential: string) => Promise<void> = probeSsh) {
-    this.#dir = privateDir;
     this.#probe = probe;
     this.#stateFile = path.join(privateDir, STATE_FILE);
     this.#envFile = path.join(privateDir, ENV_FILE);
@@ -183,7 +181,8 @@ export function probeSsh(host: string, username: string, credential: string, por
       if (settled) return;
       settled = true;
       client.end();
-      error === undefined ? resolve() : reject(new SshStoreError("connect"));
+      if (error === undefined) resolve();
+      else reject(new SshStoreError("connect"));
     };
     const timer = setTimeout(() => finish(new Error("timeout")), 8000);
     client.once("ready", () => { clearTimeout(timer); finish(); });
