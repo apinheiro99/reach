@@ -153,7 +153,7 @@ process.stdout.write([r.root, r.owned.state_dir ? 1 : 0, r.owned.root ? 1 : 0, r
 # release installed): its coordinates come from the root-owned update unit, every ownership claim is false, and the receipt is only checked for consistency.
 migrating=0
 if [ ! -f "$owner" ] && [ -f "$legacy_receipt" ]; then
-  [ -n "$staged" ] && [ "$system" = 1 ] || die "$legacy_receipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, \"Older installations\") or update it from the Admin UI (Update Client), then install again"
+  [ -n "$staged" ] && [ "$system" = 1 ] || die "$legacy_receipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/architecture.md, Client installation) or update it from the Admin UI (Update Client), then install again"
   migrating=1
 fi
 own_state=0 own_root=0 own_user=0 prior_user=""

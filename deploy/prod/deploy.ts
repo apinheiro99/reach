@@ -353,7 +353,7 @@ function apply(deps: Deps, opts: Options, d: DeploymentRecord) {
   });
 }
 
-/** The data-plane promotion contract (docs/production-deployment.md): exactly the unauthenticated Bearer challenge with an empty body. */
+/** The data-plane promotion contract (docs/architecture.md): exactly the unauthenticated Bearer challenge with an empty body. */
 export const isDataPlaneChallenge = (res: { status: number; body: string; challenge?: string | null }) => res.status === 401 && res.challenge === "Bearer" && res.body === "";
 
 /** The Secure MCP Tunnel container of a tunnel installation and the readiness probe of its client (health.listen_addr 127.0.0.1:8082 in tunnel-client.yaml), run inside that container. */
@@ -380,7 +380,7 @@ async function verify(deps: Deps, opts: Options, d: DeploymentRecord): Promise<{
   checks.push({ name: "health", ok: health !== null });
   const identity = health !== null && health.build_id === d.build_id && health.repository_commit === d.repository_commit;
   checks.push({ name: "running-identity", ok: identity, ...(health === null ? {} : { running_build: health.build_id, running_commit: health.repository_commit }) });
-  // The data-plane promotion contract (docs/production-deployment.md): only the unauthenticated challenge of an active configuration passes; the body is never recorded.
+  // The data-plane promotion contract (docs/architecture.md): only the unauthenticated challenge of an active configuration passes; the body is never recorded.
   const smoke = await deps.http(`http://127.0.0.1:${opts.port}/health`).catch(() => ({ status: 0, body: "", challenge: null }));
   const bearer_challenge = smoke.challenge === "Bearer";
   const empty_body = smoke.body === "";

@@ -80,7 +80,7 @@ $Bootstrap = Join-Path $StateDir 'bootstrap.env'
 # the one an older release installed): its coordinates come from that task, every ownership claim is false, and the receipt is only checked for consistency.
 $Migrating = $false
 if (-not (Test-Path -LiteralPath $Owner -PathType Leaf) -and (Test-Path -LiteralPath $LegacyReceipt -PathType Leaf)) {
-  if (-not $Staged) { Fail "$LegacyReceipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/install.md, `"Older installations`") or update it from the Admin UI (Update Client), then install again" }
+  if (-not $Staged) { Fail "$LegacyReceipt is an install receipt from an older installer, kept where the runtime account can write it, and is no longer trusted. Nothing was changed. Remove the old installation by hand (docs/architecture.md, Client installation) or update it from the Admin UI (Update Client), then install again" }
   if ((Get-Item -LiteralPath $LegacyReceipt -Force).LinkType) { Fail "$LegacyReceipt is a link: nothing was changed" }
   try { $LegacyInstall = (Get-Content -LiteralPath $LegacyReceipt -Raw | ConvertFrom-Json).install_dir } catch { Fail "$LegacyReceipt is not valid: nothing was changed" }
   if ($null -ne $LegacyInstall -and "$LegacyInstall".TrimEnd('\') -ne $InstallDir.TrimEnd('\')) { Fail "$LegacyReceipt does not describe the install in ${InstallDir}: nothing was changed" }
