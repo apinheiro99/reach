@@ -26,7 +26,7 @@ $LegacyReceipt = Join-Path $StateDir 'install-receipt.json'
 
 if (-not (Test-Path -LiteralPath $Owner -PathType Leaf)) {
   # A receipt in the state directory is from an older installer and sits where LocalService can write: it is never authority.
-  if (Test-Path -LiteralPath $LegacyReceipt -PathType Leaf) { Fail "no install owner record at $Owner; $LegacyReceipt is from an older installer and is not trusted: remove the old installation by hand (docs/install.md, `"Older installations`")" }
+  if (Test-Path -LiteralPath $LegacyReceipt -PathType Leaf) { Fail "no install owner record at $Owner; $LegacyReceipt is from an older installer and is not trusted: remove the old installation by hand (docs/architecture.md, Client installation)" }
   # No owner record means no proof of what is REACH's: an install that still exists is refused, a clean machine is already done.
   if ((Test-Path -LiteralPath $DefaultInstallDir) -or ($null -ne (Get-ScheduledTask -TaskName 'REACH Client' -ErrorAction SilentlyContinue))) {
     Fail "no install owner record at $Owner, but a REACH-looking install or task exists: refusing to guess what is REACH's"

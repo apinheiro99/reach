@@ -52,7 +52,7 @@ for f in "$owner" "$legacy_receipt"; do [ ! -L "$f" ] || die "$f is a symbolic l
 
 if [ ! -f "$owner" ]; then
   # A receipt in the state directory is from an older installer and sits where the runtime account can write: it is never authority.
-  [ ! -f "$legacy_receipt" ] || die "no install owner record at $owner; $legacy_receipt is from an older installer and is not trusted: remove the old installation by hand (docs/install.md, \"Older installations\")"
+  [ ! -f "$legacy_receipt" ] || die "no install owner record at $owner; $legacy_receipt is from an older installer and is not trusted: remove the old installation by hand (docs/architecture.md, Client installation)"
   # No owner record means no proof of what is REACH's: an install that still exists is refused, a clean machine is already done.
   for leftover in "$probe_install" "$probe_unit"; do
     [ ! -e "$leftover" ] || die "no install owner record at $owner, but $leftover exists: refusing to guess what is REACH's"
