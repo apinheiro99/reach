@@ -129,8 +129,8 @@ export async function startServer(args: ServerArgs): Promise<RunningServer> {
   const trustedProxy = (address: string | undefined) => config.isTrustedProxy(address);
   const release = createReleaseHandler({ audit, trust, ...(artifacts === undefined ? {} : { artifacts }) });
   const install = createInstallHandler({ audit, trustedProxy, ...(artifacts === undefined ? {} : { artifacts }) });
-  const server = createHttpServer({ ...common, transcripts, release, install, trustedProxy, onUntrustedForwarded: noteUntrustedForwarded });
-  const admin = createIngressServer({ ...common, transcripts, release, install, trustedProxy, onUntrustedForwarded: noteUntrustedForwarded, fallback: adminHandler });
+  const server = createHttpServer({ ...common, ssh, transcripts, release, install, trustedProxy, onUntrustedForwarded: noteUntrustedForwarded });
+  const admin = createIngressServer({ ...common, ssh, transcripts, release, install, trustedProxy, onUntrustedForwarded: noteUntrustedForwarded, fallback: adminHandler });
   const stop = async () => {
     connections.stop();
     await Promise.all([close(server), close(admin)]);

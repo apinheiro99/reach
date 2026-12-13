@@ -37,7 +37,12 @@ test("SSH store enables once, tests before save, encrypts the credential and exp
   const accepted = async (_host: string, _username: string, credential: string) => {
     if (credential !== "correct-horse") throw new SshStoreError("connect");
   };
-  const store = new SshStore(dir, accepted);
+  const executed: Array<{ host: string; username: string; credential: string; command: string; sudo: boolean }> = [];
+  const execute = async (host: string, username: string, credential: string, command: string, sudo = false) => {
+    executed.push({ host, username, credential, command, sudo });
+    return { host, stdout: "ok\n", stderr: "", exit_code: 0, signal: null, timed_out: false };
+  };
+  const store = new SshStore(dir, accepted, execute);
   assert.deepEqual(store.view(), { enabled: false, key_ready: false, connections: [] });
 
   const enabled = store.setEnabled(true);
@@ -57,8 +62,15 @@ test("SSH store enables once, tests before save, encrypts the credential and exp
   assert.ok(!raw.includes("credential"));
   assert.ok(!raw.includes("password"));
 
+  const normal = await store.execute("server.example", "uname -a");
+  assert.equal(normal.stdout, "ok\n");
+  assert.deepEqual(executed.at(-1), { host: "server.example", username: "operator", credential: "correct-horse", command: "uname -a", sudo: false });
+  await assert.rejects(store.execute("server.example", "id", true), (e: unknown) => e instanceof SshStoreError && e.code === "invalid");
   assert.equal(store.setConnection(id, { sudo: true }).connections[0]!.sudo, true);
+  await store.execute("server.example", "id", true);
+  assert.equal(executed.at(-1)!.sudo, true);
   assert.equal(store.setConnection(id, { enabled: false }).connections[0]!.enabled, false);
+  await assert.rejects(store.execute("server.example", "uname"), (e: unknown) => e instanceof SshStoreError && e.code === "disabled");
   assert.deepEqual(store.rotate().connections[0], { id, host: "server.example", username: "operator", enabled: false, sudo: true });
   assert.ok(!readFileSync(path.join(dir, "ssh-connections.json"), "utf8").includes("correct-horse"));
 });

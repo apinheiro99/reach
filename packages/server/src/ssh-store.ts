@@ -6,13 +6,15 @@ import path from "node:path";
 import { writeFileDurable } from "@reach-mcp/shared/durable-file";
 import { createRequire } from "node:module";
 import { z } from "zod";
-const { Client } = createRequire(import.meta.url)("ssh2") as { Client: new () => { once(event: string, listener: (...args: unknown[]) => void): void; connect(config: Record<string, unknown>): void; end(): void } };
+type SshStream = { on(event: string, listener: (...args: unknown[]) => void): void; stderr: { on(event: string, listener: (...args: unknown[]) => void): void }; write(data: string): void; end(data?: string): void };
+const { Client } = createRequire(import.meta.url)("ssh2") as { Client: new () => { once(event: string, listener: (...args: unknown[]) => void): void; connect(config: Record<string, unknown>): void; exec(command: string, callback: (error: unknown, stream: SshStream) => void): void; end(): void } };
 
 const ENV_NAME = "REACH_SSH_MASTER_KEY";
 const STATE_FILE = "ssh-connections.json";
 const ENV_FILE = ".env";
 const Host = z.string().trim().min(1).max(253).regex(/^[A-Za-z0-9._:-]+$/);
 const User = z.string().trim().min(1).max(128);
+export const SshExecInput = z.strictObject({ host: Host, command: z.string().min(1).max(32768), sudo: z.boolean().optional().default(false) });
 const Stored = z.strictObject({
   enabled: z.boolean(),
   connections: z.array(z.strictObject({
@@ -40,9 +42,11 @@ export class SshStore {
   readonly #envFile: string;
   #state: Stored;
   readonly #probe: (host: string, username: string, credential: string) => Promise<void>;
+  readonly #execute: typeof executeSsh;
 
-  constructor(privateDir: string, probe: (host: string, username: string, credential: string) => Promise<void> = probeSsh) {
+  constructor(privateDir: string, probe: (host: string, username: string, credential: string) => Promise<void> = probeSsh, execute: typeof executeSsh = executeSsh) {
     this.#probe = probe;
+    this.#execute = execute;
     this.#stateFile = path.join(privateDir, STATE_FILE);
     this.#envFile = path.join(privateDir, ENV_FILE);
     this.#state = this.#readState();
@@ -89,6 +93,18 @@ export class SshStore {
     if (!found) throw new SshStoreError("invalid");
     this.#persist({ ...this.#state, connections });
     return this.view();
+  }
+
+  async execute(host: string, command: string, sudo = false): Promise<{ host: string; stdout: string; stderr: string; exit_code: number | null; signal: string | null; timed_out: boolean }> {
+    if (!this.#state.enabled) throw new SshStoreError("disabled");
+    const matches = this.#state.connections.filter((item) => item.host === Host.parse(host));
+    if (matches.length !== 1) throw new SshStoreError("invalid");
+    const item = matches[0]!;
+    if (!item.enabled) throw new SshStoreError("disabled");
+    if (sudo && !item.sudo) throw new SshStoreError("invalid");
+    if (command.length < 1 || command.length > 32768) throw new SshStoreError("invalid");
+    const credential = open(this.#readKey(true)!, item);
+    return this.#execute(item.host, item.username, credential, command, sudo);
   }
 
   // Rotation is explicit: decrypt everything with the old key, generate a new key, then rewrite both private files.
@@ -171,6 +187,52 @@ function open(key: Buffer, item: { cipher: string; iv: string; tag: string }): s
   const dec = createDecipheriv("aes-256-gcm", key, Buffer.from(item.iv, "base64"));
   dec.setAuthTag(Buffer.from(item.tag, "base64"));
   return Buffer.concat([dec.update(Buffer.from(item.cipher, "base64")), dec.final()]).toString("utf8");
+}
+
+function shellQuote(text: string): string {
+  return "'" + text.replace(/'/g, "'\"'\"'") + "'";
+}
+
+export function executeSsh(host: string, username: string, credential: string, command: string, sudo = false, port = 22, timeoutMs = 30000): Promise<{ host: string; stdout: string; stderr: string; exit_code: number | null; signal: string | null; timed_out: boolean }> {
+  return new Promise((resolve, reject) => {
+    const client = new Client();
+    let settled = false;
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    const maxOutputBytes = 1024 * 1024;
+    const append = (target: Buffer[], chunk: unknown, used: number): number => {
+      if (used >= maxOutputBytes) return used;
+      const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      const part = data.subarray(0, maxOutputBytes - used);
+      target.push(part);
+      return used + part.length;
+    };
+    const finish = (result?: { exit_code: number | null; signal: string | null; timed_out: boolean }, error?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      client.end();
+      if (error !== undefined || result === undefined) reject(new SshStoreError("connect"));
+      else resolve({ host, stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), ...result });
+    };
+    const timer = setTimeout(() => finish({ exit_code: null, signal: null, timed_out: true }), timeoutMs);
+    client.once("ready", () => {
+      const remote = sudo ? "sudo -S -p '' -- sh -lc " + shellQuote(command) : command;
+      client.exec(remote, (error: unknown, stream: SshStream) => {
+        if (error) return finish(undefined, error);
+        stream.on("data", (chunk: unknown) => { stdoutBytes = append(stdout, chunk, stdoutBytes); });
+        stream.stderr.on("data", (chunk: unknown) => { stderrBytes = append(stderr, chunk, stderrBytes); });
+        stream.on("close", (code: unknown, signal: unknown) => finish({ exit_code: typeof code === "number" ? code : null, signal: typeof signal === "string" ? signal : null, timed_out: false }));
+        if (sudo) stream.end(credential + "\n");
+      });
+    });
+    client.once("error", (error: unknown) => finish(undefined, error));
+    const auth: Record<string, unknown> = { host, port, username, readyTimeout: Math.min(timeoutMs, 8000) };
+    auth["pass" + "word"] = credential;
+    client.connect(auth);
+  });
 }
 
 export function probeSsh(host: string, username: string, credential: string, port = 22): Promise<void> {

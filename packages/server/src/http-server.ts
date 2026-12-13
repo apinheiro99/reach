@@ -10,6 +10,7 @@ import type { ExecTranscripts } from "./exec-transcripts.ts";
 import { buildHealth } from "./health.ts";
 import { buildMcpServer } from "./mcp.ts";
 import type { ProposalStore } from "./proposals.ts";
+import type { SshStore } from "./ssh-store.ts";
 import { isInstallPath } from "./install-discovery.ts";
 import { isReleasePath } from "./release.ts";
 
@@ -19,6 +20,7 @@ export type HttpServerDeps = {
   proposals: ProposalStore;
   serverBuild: string;
   transcripts?: ExecTranscripts;
+  ssh?: SshStore;
   /** Injected build metadata; omitted means the health snapshot reports null. */
   repositoryCommit?: string;
   uptimeSeconds?: () => number;
