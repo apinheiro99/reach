@@ -22,8 +22,8 @@ test("the SDK answers initialize with the injected build as its version", async 
 test("tools/list is exactly discovery, config/transcript tools and the shared typed operations; no free shell, Git mutation, approve or activate tool", async () => {
   const rt = await startRuntime();
   const tools = await listTools(rt);
-  assert.deepEqual(tools.map((t) => t.name).sort(), ["reach_discover", "reach_config_get", "reach_config_propose", "reach_exec_log_get", ...OPS].sort());
-  assert.ok(!tools.some((t) => !["exec_run", "exec_run_privileged", "exec_status", "exec_cancel", "reach_exec_log_get"].includes(t.name) && /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["reach_discover", "reach_config_get", "reach_config_propose", "reach_exec_log_get", "ssh_exec", ...OPS].sort());
+  assert.ok(!tools.some((t) => !["exec_run", "exec_run_privileged", "exec_status", "exec_cancel", "reach_exec_log_get", "ssh_exec"].includes(t.name) && /shell|exec|commit|push|admin|setup|approve|reject|activate|artifact|release|download/i.test(t.name)));
   for (const tool of tools.filter((t) => OPS.includes(t.name))) {
     assert.ok("client_id" in tool.inputSchema.properties && "project_id" in tool.inputSchema.properties, `${tool.name} is qualified`);
     assert.ok(tool.inputSchema.required?.includes("client_id") && tool.inputSchema.required.includes("project_id"));
@@ -45,6 +45,7 @@ test("annotations are truthful: reads are read-only, writes are not, only remova
   assert.deepEqual(byName.fs_edit, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });
   assert.deepEqual(byName.fs_remove, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
   assert.deepEqual(byName.exec_cancel, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false });
+  assert.deepEqual({ ...byName.ssh_exec, title: undefined }, { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true, title: undefined });
   await rt.close();
 });
 

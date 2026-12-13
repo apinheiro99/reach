@@ -8,8 +8,9 @@ import { ProposedEdit, type ServerConfigStore } from "./config.ts";
 import type { ClientConnectionRegistry } from "./connections.ts";
 import { NO_TRANSCRIPTS, type ExecTranscripts } from "./exec-transcripts.ts";
 import type { ProposalStore } from "./proposals.ts";
+import { SshExecInput, type SshStore } from "./ssh-store.ts";
 
-export type McpDeps = { config: ServerConfigStore; connections: ClientConnectionRegistry; proposals: ProposalStore; serverBuild: string; transcripts?: ExecTranscripts };
+export type McpDeps = { config: ServerConfigStore; connections: ClientConnectionRegistry; proposals: ProposalStore; serverBuild: string; transcripts?: ExecTranscripts; ssh?: SshStore };
 
 type Op = Operation["op"];
 
@@ -61,7 +62,7 @@ function toToolResult(response: ResponseEnvelope): CallToolResult {
 const toolError = (error: WireError, suffix = ""): CallToolResult => ({ isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}${suffix}${error.details ? ` ${JSON.stringify(error.details)}` : ""}` }] });
 
 /** A fresh server per HTTP request: the stateless transport keeps no MCP session. */
-export function buildMcpServer({ config, connections, proposals, serverBuild, transcripts = NO_TRANSCRIPTS }: McpDeps): McpServer {
+export function buildMcpServer({ config, connections, proposals, serverBuild, transcripts = NO_TRANSCRIPTS, ssh }: McpDeps): McpServer {
   const server = new McpServer({ name: "reach", version: serverBuild });
 
   server.registerTool(
@@ -76,7 +77,28 @@ export function buildMcpServer({ config, connections, proposals, serverBuild, tr
         online: c.enabled && online.get(c.client_id) === true,
         projects: c.projects.map((p) => ({ project_id: p.project_id, capabilities: p.capabilities })),
       }));
-      return { content: [{ type: "text", text: JSON.stringify({ clients }) }], structuredContent: { clients } };
+      const ssh_connections = ssh?.view().connections.map(({ host, username, enabled, sudo }) => ({ host, username, enabled, sudo })) ?? [];
+      const result = { clients, ssh: { enabled: ssh?.view().enabled ?? false, connections: ssh_connections } };
+      return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+    },
+  );
+
+  server.registerTool(
+    "ssh_exec",
+    {
+      description: "Run one non-interactive command over a saved global SSH connection. The connection must have Access enabled; sudo:true also requires its Sudo policy enabled. Credentials never enter the tool call or response.",
+      inputSchema: SshExecInput,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true, title: "Run SSH command" },
+    },
+    async ({ host, command, sudo }: { host: string; command: string; sudo: boolean }): Promise<CallToolResult> => {
+      if (!ssh) return toolError({ code: "INTERNAL", message: "SSH is not configured" });
+      try {
+        const result = await ssh.execute(host, command, sudo);
+        return { content: [{ type: "text", text: JSON.stringify(result) }], structuredContent: result };
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: unknown }).code) : "connect";
+        return toolError({ code: code === "disabled" ? "DENIED" : code === "invalid" ? "INVALID_ARGUMENT" : "INTERNAL", message: code === "disabled" ? "SSH connection is disabled" : code === "invalid" ? "invalid SSH connection or policy" : "SSH execution failed" });
+      }
     },
   );
 
