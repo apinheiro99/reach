@@ -32,6 +32,8 @@ File content, command output and other data intentionally requested through REAC
 - **Execute is not a sandbox.** Once a command is authorized, it has the OS authority of the Client service account; the project root is a starting-directory boundary, not a process sandbox.
 - **Privileged Execute is privileged.** A granted operation runs as root on Linux or SYSTEM on Windows.
 - **SSH with Sudo is privileged.** It has the authority of the configured remote account plus sudo policy.
+- **SSH host keys are not currently pinned or verified.** The current ssh2 client is used without hostVerifier, whose default is to auto-accept the presented host key. Use saved SSH connections only across a trusted network/path until host-key pinning is implemented.
+- **SSH at-rest encryption is not a defense against Server/private-root compromise.** The AES key and encrypted SSH state are both operator-protected material under the same persistent private root.
 - REACH cannot protect content after it has intentionally been returned to an AI provider.
 - REACH does not defend a host that is already compromised.
 - The Admin plane has no independent application login; network exposure must follow the documented bind/allowlist design.

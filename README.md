@@ -122,7 +122,7 @@ REACH treats remote execution as authority, not as a harmless convenience.
 - Ordinary Execute is not a sandbox: commands have the OS authority of the Client account.
 - Privileged Execute is separate and explicit.
 - SSH passwords are encrypted with AES-256-GCM; the master key stays in the private Server root.
-- SSH Access and Sudo are separate controls.
+- SSH Access and Sudo are separate controls; current SSH host keys are not pinned, so saved SSH should be used only across a trusted network/path.
 - Forwarded HTTP headers are trusted only from explicitly configured proxy IPs/CIDRs.
 - AI-proposed policy changes require human review.
 - Release metadata is signed by the persistent Server trust key.
@@ -301,7 +301,7 @@ Goal:
 - read README.md, SECURITY.md and docs/architecture.md before changing anything;
 - verify Node.js 24+, npm, Git and Docker prerequisites;
 - run npm ci and npm run validate;
-- do not disable tests, TLS verification, host-key verification or security checks;
+- do not disable tests, TLS verification or security checks;
 - do not invent credentials or commit secrets;
 - build and verify a local release using the repository's scripts;
 - build the REACH Server image;
