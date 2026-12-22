@@ -2,27 +2,26 @@
 # Every validation job publishes a compact always-on summary artifact, including on failure.
 # Release tag vYYYY.MM.NNNNNN (the build id production shows): created only after staging passed, before production.
 # GitLab requirement: allow CI_JOB_TOKEN to push to this same repository.
-# GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag with the protected CI key when REACH_PUBLISH_GITHUB is "true" (otherwise the job reports it skipped); a publication failure blocks Deploy Production.
+# GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag with the protected CI key when PUBLISH_GITHUB is "true" (otherwise the job reports it skipped); a publication failure blocks Deploy Production.
 # Delivery: the release is built only from a passing default-branch or Sprint-branch pipeline. Both deploy it to staging; the default branch deploys
 # production automatically after publication and Sprint branches deploy it by themselves as Deploy Candidate for the exact Story-completion SHA.
 # Task/test branches stop after validation only: no result tag, release or deploy. Rollback stays manual. The runner only transports: scripts/git-ci/remote-deploy.ts sends the
 # release over pinned SSH to the target of the job's GitLab environment, and deploy/prod/deploy.ts owns the transaction there.
 image: node:24-bookworm
 
+# The pipeline model is the same in every project (GitLab MCP knowledge base, ci-cd/Esteira_Modelo.md).
 # The stages ARE the delivery order; each blocking stage must pass before the next one starts:
-# validate -> release (Build Release) -> deploy_staging -> verify_staging (Staging Gate) -> e2e_staging (Staging E2E)
-# -> tag (Release Tag) -> publish (Publish GitHub) -> deploy_production (Deploy Production / Deploy Candidate; Rollback Production is manual) -> evidence (Delivery Evidence).
-# `needs` is used only to carry the Build Release artifact and to name a job's explicit prerequisites, never to skip a stage.
+# precheck -> validate -> package (Build Release) -> deploy_staging -> e2e_staging (Staging Gate, Staging E2E)
+# -> release (Release Tag, Publish GitHub) -> deploy_production (Deploy Production / Deploy Candidate; Rollback Production is manual; Delivery Evidence).
+# `needs` is used only to carry artifacts and to name a job's explicit prerequisites, never to skip a stage.
 stages:
+  - precheck
   - validate
-  - release
+  - package
   - deploy_staging
-  - verify_staging
   - e2e_staging
-  - tag
-  - publish
+  - release
   - deploy_production
-  - evidence
 
 default:
   # Logical project tag, never a host name: any further runner host joins by carrying it.
@@ -50,189 +49,105 @@ default:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^test\//'
     - when: never
 
-# Jobs that start a real Client need a native Linux machine id; the one CI-only helper provides it (production resolution is untouched).
-.real-client-tests:
-  before_script:
-    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
-    - node scripts/git-ci/ensure-machine-id.ts
+"ci-reuse-validation":
+  stage: precheck
+  variables:
+    GIT_DEPTH: "2"
+  before_script: []
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+  script:
+    - tools/ci/reuse-validation.sh || echo "REUSE_VALIDATION=false" > ci-reuse.env
+  artifacts:
+    reports:
+      dotenv: ci-reuse.env
 
-.validation-summary:
+.validate:
+  extends: .branch-push-only
+  stage: validate
+  needs:
+    - job: ci-reuse-validation
+      optional: true
+      artifacts: true
+  before_script:
+    - if [ "${REUSE_VALIDATION:-false}" = "true" ]; then echo "Validation reused; skipping ${CI_JOB_NAME}."; exit 0; fi
+    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
   artifacts:
     when: always
     expire_in: 14 days
     paths:
       - ci-summary/
 
-"Public Release Check":
-  extends:
-    - .branch-push-only
-    - .validation-summary
+# Tests run in a child pipeline split by LPT (tools/ci/test-split.mjs, the same in every project).
+"test-plan":
+  extends: .branch-push-only
   stage: validate
+  needs:
+    - job: ci-reuse-validation
+      optional: true
+      artifacts: true
+  script:
+    - node tools/ci/test-split.mjs plan
+  artifacts:
+    expire_in: 3 days
+    paths: [ci-plan/]
+
+"Tests":
+  extends: .branch-push-only
+  stage: validate
+  needs: ["test-plan", "Release Build"]
+  variables:
+    PARENT_PIPELINE_ID: $CI_PIPELINE_ID
+  trigger:
+    include:
+      - artifact: ci-plan/child.yml
+        job: test-plan
+    strategy: depend
+
+"Public Release Check":
+  extends: .validate
   script:
     - node scripts/validation-summary.ts "Public Release Check" npm run check:public-surface
 
 "Lint":
-  extends:
-    - .branch-push-only
-    - .validation-summary
-  stage: validate
+  extends: .validate
   script:
     - node scripts/validation-summary.ts "Lint" npm run lint
 
 "Type Check: Root":
-  extends:
-    - .branch-push-only
-    - .validation-summary
-  stage: validate
+  extends: .validate
   script:
     - 'node scripts/validation-summary.ts "Type Check: Root" npx tsc -p tsconfig.json'
 
 "Type Check: Shared":
-  extends:
-    - .branch-push-only
-    - .validation-summary
-  stage: validate
+  extends: .validate
   script:
     - 'node scripts/validation-summary.ts "Type Check: Shared" npm run typecheck --workspace packages/shared'
 
 "Type Check: Client":
-  extends:
-    - .branch-push-only
-    - .validation-summary
-  stage: validate
+  extends: .validate
   script:
     - 'node scripts/validation-summary.ts "Type Check: Client" npm run typecheck --workspace packages/client'
 
 "Type Check: Server":
-  extends:
-    - .branch-push-only
-    - .validation-summary
-  stage: validate
+  extends: .validate
   script:
     - 'node scripts/validation-summary.ts "Type Check: Server" npm run typecheck --workspace packages/server'
 
-# Repository tests are split by independent concern so the 16-worker runner can execute them concurrently.
-"Tests: Repository 1/3":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  script:
-    - 'node scripts/validation-summary.ts "Tests: Repository 1/3" node --test --test-timeout=120000 tests/install.test.ts tests/exec-e2e.test.ts tests/ensure-machine-id.test.ts tests/disposable-target.test.ts'
-
-"Tests: Repository 2/3":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  script:
-    - 'node scripts/validation-summary.ts "Tests: Repository 2/3" node --test --test-timeout=120000 tests/prod-deploy.test.ts tests/prod-image.test.ts tests/remote-deploy.test.ts tests/staging-e2e.test.ts tests/staging-gate.test.ts tests/delivery-evidence.test.ts'
-
-"Tests: Repository 3/3":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  script:
-    - 'node scripts/validation-summary.ts "Tests: Repository 3/3" node --test --test-timeout=120000 tests/ci-shape.test.ts tests/public-surface.test.ts tests/publish-github.test.ts tests/release.test.ts tests/runtime-guard.test.ts tests/validation-summary.test.ts'
-
-# wire, identity, path policy, readers and writers
-"Tests: Shared":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  script:
-    - 'node scripts/validation-summary.ts "Tests: Shared" npm test --workspace packages/shared'
-
-# the Client transport, runtime and updater
-"Tests: Client":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  script:
-    - 'node scripts/validation-summary.ts "Tests: Client" npm test --workspace packages/client'
-
-# the Server, Admin UI, connections and MCP
-"Tests: Server":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  script:
-    - 'node scripts/validation-summary.ts "Tests: Server" npm test --workspace packages/server'
-
 "Package Check":
-  extends:
-    - .branch-push-only
-    - .validation-summary
-  stage: validate
+  extends: .validate
   script:
     - node scripts/validation-summary.ts "Package Check" npm run check:package
 
-# Build the expensive release exactly once, then fan the independent proof groups out to three workers.
+# The expensive release proofs use this one build; the "release" test group downloads it.
 "Release Build":
-  extends:
-    - .branch-push-only
-    - .validation-summary
-  stage: validate
+  extends: .validate
   script:
     - node scripts/validation-summary.ts "Release Build" node scripts/release.ts build --build-id release-test-1 --repository-commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb --out .release-test
   artifacts:
-    when: always
-    expire_in: 14 days
     paths:
       - ci-summary/
       - .release-test/
-
-"Release Check 1/3":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  needs:
-    - job: "Release Build"
-      artifacts: true
-  variables:
-    REACH_RELEASE_TEST_OUT: "$CI_PROJECT_DIR/.release-test"
-  script:
-    - 'node scripts/validation-summary.ts "Release Check 1/3" node --test --test-timeout=120000 --test-name-pattern="^(one invocation|every archive|extracted artifacts|the real Linux Client archive|the Windows Client archive|can it fail|can it hang)" tests/release/release-build.test.ts'
-
-"Release Check 2/3":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  needs:
-    - job: "Release Build"
-      artifacts: true
-  variables:
-    REACH_RELEASE_TEST_OUT: "$CI_PROJECT_DIR/.release-test"
-  script:
-    - 'node scripts/validation-summary.ts "Release Check 2/3" node --test --test-timeout=120000 --test-name-pattern="^(a real Server|the production entrypoint|install\.sh rejects|the real one-line install)" tests/release/release-build.test.ts'
-
-"Release Check 3/3":
-  extends:
-    - .branch-push-only
-    - .real-client-tests
-    - .validation-summary
-  stage: validate
-  needs:
-    - job: "Release Build"
-      artifacts: true
-  variables:
-    REACH_RELEASE_TEST_OUT: "$CI_PROJECT_DIR/.release-test"
-  script:
-    - 'node scripts/validation-summary.ts "Release Check 3/3" node --test --test-timeout=120000 --test-name-pattern="^(Linux install writes|Linux uninstall keeps|install\.sh paths|Linux rerun cannot|Linux install refuses)" tests/release/release-build.test.ts'
 
 .release-push:
   rules:
@@ -243,7 +158,7 @@ default:
 
 "Build Release":
   extends: .release-push
-  stage: release
+  stage: package
   needs:
     - "Public Release Check"
     - "Lint"
@@ -251,17 +166,9 @@ default:
     - "Type Check: Shared"
     - "Type Check: Client"
     - "Type Check: Server"
-    - "Tests: Repository 1/3"
-    - "Tests: Repository 2/3"
-    - "Tests: Repository 3/3"
-    - "Tests: Shared"
-    - "Tests: Client"
-    - "Tests: Server"
+    - "Tests"
     - "Package Check"
     - "Release Build"
-    - "Release Check 1/3"
-    - "Release Check 2/3"
-    - "Release Check 3/3"
   script:
     # The release identity is the version the green tag job gives this very pipeline (same grammar as .ci-tag), so the footer shows the Git tag.
     - VERSION="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf "%06d" "$CI_PIPELINE_IID")"
@@ -275,7 +182,7 @@ default:
 # The tag is the build id of the release that passed staging. Sprint-branch candidates are tagged too: they reach production.
 "Release Tag":
   extends: .release-push
-  stage: tag
+  stage: release
   interruptible: false
   variables:
     GIT_DEPTH: "0"
@@ -285,24 +192,27 @@ default:
       artifacts: false
   script:
     - scripts/git-ci/release-tag.sh
+  artifacts:
+    reports:
+      dotenv: release.env
 
 # Publication of the exact tested commit and its release tag: default branch only. The key is the shared protected CI variable.
 "Publish GitHub":
-  stage: publish
+  stage: release
   interruptible: false
   variables:
     GIT_DEPTH: "0"
   before_script: []
   needs:
     - job: "Release Tag"
-      artifacts: false
+      artifacts: true
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
-    - if [ "$REACH_PUBLISH_GITHUB" != "true" ]; then echo "Publication is off (REACH_PUBLISH_GITHUB); skipped."; exit 0; fi
-    - scripts/git-ci/publish-github.sh
+    - if [ "$PUBLISH_GITHUB" != "true" ]; then echo "Publication is off (PUBLISH_GITHUB); skipped."; exit 0; fi
+    - bash tools/ci/publish-github.sh
 
 # Target of each environment: the instance variables of the standard; persistent data lives under /projects/reach-private on every host.
 .target-staging:
@@ -374,7 +284,7 @@ default:
   extends:
     - .release-push
     - .target-staging
-  stage: verify_staging
+  stage: e2e_staging
   before_script:
     - npm ci --cache .npm --prefer-offline --no-audit --no-fund
   environment:
@@ -459,7 +369,7 @@ default:
 # It runs whatever happened upstream so a failed promotion is documented too; it reads and writes files only.
 # It is an evidence collector, never a gate: a green Delivery Evidence means the record was written, NOT that validation or deployment succeeded (read the record, or the upstream jobs).
 "Delivery Evidence":
-  stage: evidence
+  stage: deploy_production
   before_script: []
   interruptible: false
   needs:

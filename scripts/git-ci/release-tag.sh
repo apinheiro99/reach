@@ -5,6 +5,6 @@ set -euo pipefail
 url="https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
 tag="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf '%06d' "$CI_PIPELINE_IID")"
 current=$(git ls-remote --tags --refs "$url" "$tag" | cut -f1)
-if [ "$current" = "$CI_COMMIT_SHA" ]; then echo "already tagged $tag"; exit 0; fi
+if [ "$current" = "$CI_COMMIT_SHA" ]; then echo "RELEASE_TAG=$tag" > release.env; echo "already tagged $tag"; exit 0; fi
 git push "$url" "$CI_COMMIT_SHA:refs/tags/$tag"
-echo "released $tag"
+echo "RELEASE_TAG=$tag" > release.env; echo "released $tag"
