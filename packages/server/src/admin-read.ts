@@ -32,14 +32,14 @@ const clientsView = ({ deps }: AdminContext) => {
     const update = connections.updateView(c.client_id);
     const currentBuild = connections.lastBuild(c.client_id) ?? null;
     const staleFailedResult = online && update.last?.state === "failed" && currentBuild !== null && update.last.target_build === currentBuild;
-    return { ...c, online, compatible: session?.compatible ?? null, protocol_version: online ? session.protocol_version : null, update_capable: session?.update_capable ?? null, current_update: update.current, last_update_result: staleFailedResult ? null : update.last, connected_since: online ? session.connected_since : null, update_available: online ? session.client_build !== deps.serverBuild : null, last_seen: connections.lastSeen(c.client_id), client_build: currentBuild, policy_refusal: connections.policyRefusal(c.client_id) };
+    return { ...c, online, compatible: session?.compatible ?? null, protocol_version: online ? session.protocol_version : null, update_capable: session?.update_capable ?? null, current_update: update.current, last_update_result: staleFailedResult ? null : update.last, connected_since: online ? session.connected_since : null, update_available: online ? session.client_build !== deps.serverBuild : null, last_seen: connections.lastSeen(c.client_id), client_build: currentBuild, client_version: currentBuild === deps.serverBuild ? releaseVersion(deps.deploymentStatusFile, deps.serverBuild) : currentBuild, policy_refusal: connections.policyRefusal(c.client_id) };
   });
   const count = (status: string) => clients.filter((c) => c.status === status).length;
   // Operational state is one partition: a live compatible session is Online, a live incompatible (management-only) one is Incompatible, no live session is Offline.
   // The Enabled summary leaves out the Incompatible ones: each row's Access (c.status) is unchanged, and an Offline enabled Client still counts.
   const incompatible = clients.filter((c) => c.online && c.compatible === false).length;
   const live = clients.filter((c) => c.online).length;
-  return { server_build: deps.serverBuild, server_protocol: PROTOCOL_VERSION, clients, counts: { total: clients.length, enabled: count("enabled") - incompatible, pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
+  return { server_build: deps.serverBuild, server_version: releaseVersion(deps.deploymentStatusFile, deps.serverBuild), server_protocol: PROTOCOL_VERSION, clients, counts: { total: clients.length, enabled: count("enabled") - incompatible, pending: count("pending"), disabled: count("disabled"), online: live - incompatible, incompatible, offline: clients.length - live } };
 };
 
 const rawLog = ({ deps }: AdminContext, res: ServerResponse, pathname: string): void => {
