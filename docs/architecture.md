@@ -901,17 +901,15 @@ flowchart LR
     REL["Build one release"]
     GH["Publish exact SHA + tag to GitHub"]
     STG["Deploy STAGING"]
-    GATE["Staging Gate"]
-    E2E["Blocking Staging E2E"]
+    E2E["E2E Staging"]
     PROD["Deploy Production"]
-    EV["Delivery Evidence"]
     RB["Manual rollback"]
 
     V --> TAG --> REL
-    REL --> STG --> GATE --> E2E
+    REL --> STG --> E2E
     REL --> GH
     GH --> PROD
-    E2E --> PROD --> EV
+    E2E --> PROD
     PROD -.-> RB
 
     classDef validate fill:#e3f2fd,stroke:#1565c0,color:#102a43;
@@ -931,12 +929,10 @@ The pipeline has eight ordered stages:
 2. tag
 3. release
 4. deploy_staging
-5. verify_staging
-6. e2e_staging
-7. deploy_production
-8. evidence
+5. e2e_staging
+6. deploy_production
 
-Heavy validation runs on main, Sprint delivery branches and explicit test/* branches. Ordinary work branches do not burn full CI by default.
+Every branch push runs validation; only main builds, versions and deploys.
 
 A release is built once and promoted unchanged. STAGING and PROD consume the same release artifact.
 
@@ -946,8 +942,7 @@ Production deploy occurs only after:
 - green tag/release;
 - GitHub publication of the exact tested default-branch SHA;
 - STAGING deployment;
-- Staging Gate;
-- blocking Staging E2E.
+- E2E Staging (release identity, then the blocking regression suite).
 
 The deployment controller persists a monotonic deployment order so an older delayed pipeline cannot overwrite a newer deployment.
 
@@ -987,7 +982,7 @@ Branch discipline used by the project:
 
 1. umbrella branch from current green main;
 2. focused child branches when the work merits separation;
-3. ephemeral test/* branch for full CI;
+3. push the branch: the pipeline validates it;
 4. merge retained child branches into the umbrella with --no-ff;
 5. validate umbrella;
 6. merge umbrella into main with --no-ff;

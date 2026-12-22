@@ -291,7 +291,7 @@ REACH is built *with* AI agents and *for* AI agents — and held to the standard
 flowchart LR
     V["Validate<br/>secret scan · lint · typecheck<br/>tests · package · release"] --> T["Green tag"]
     T --> R["Build one release"]
-    R --> S["Deploy STAGING"] --> G["Staging gate"] --> E["Staging E2E"]
+    R --> S["Deploy STAGING"] --> E["E2E Staging"]
     R --> H["Publish exact SHA<br/>to GitHub"]
     E --> P["Deploy PROD"]
     H --> P

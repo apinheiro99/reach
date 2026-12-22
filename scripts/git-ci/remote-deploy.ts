@@ -7,7 +7,7 @@
 // The target is deployment data from the environment (REACH_DEPLOY_HOST, _USER, _ROOT, _SSH_KEY_B64, _KNOWN_HOSTS as a file path).
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
@@ -84,7 +84,15 @@ export function remoteDeploy(request: Request, env: Record<string, string | unde
     const bundle = path.join(local, "bundle.tgz");
     const releaseDir = request.release === undefined ? undefined : path.resolve(request.release);
     const release = releaseDir === undefined ? [] : ["-C", path.dirname(releaseDir), path.basename(releaseDir)];
-    must(run("tar", ["-czf", bundle, "-C", REPOSITORY, ...CONTROLLER_FILES, ...release]), "packaging the controller");
+    // The registry certificate, when the server has a private one, so that a new target can pull.
+    const certificate: string[] = [];
+    if (registry !== undefined && env.CI_SERVER_TLS_CA_FILE) {
+      const folder = path.join(local, "registry-ca", registry.server);
+      mkdirSync(folder, { recursive: true });
+      copyFileSync(env.CI_SERVER_TLS_CA_FILE, path.join(folder, "ca.crt"));
+      certificate.push("-C", local, "registry-ca");
+    }
+    must(run("tar", ["-czf", bundle, "-C", REPOSITORY, ...CONTROLLER_FILES, ...release, ...certificate]), "packaging the controller");
     const dir = must(ssh(`mktemp -d ${REMOTE_TEMPLATE}`, { capture: true }), "connecting to the target").trim();
     if (!REMOTE_DIR.test(dir)) throw new Error("the target did not return a transfer directory");
     try {
@@ -100,7 +108,7 @@ export function remoteDeploy(request: Request, env: Record<string, string | unde
         const stdinFile = path.join(local, "registry");
         writeFileSync(stdinFile, registry.pass, { mode: 0o600 });
         io = { stdinFile };
-        remote = `cd ${quote(dir)} && ${install.replace(" && ", " </dev/null && ")}sudo -n docker login -u ${quote(registry.user)} --password-stdin ${quote(registry.server)} && { ${run_controller}; rc=$?; sudo -n docker logout ${quote(registry.server)}; exit $rc; }`;
+        remote = `cd ${quote(dir)} && ${install.replace(" && ", " </dev/null && ")}sudo -n docker login -u ${quote(registry.user)} --password-stdin ${quote(registry.server)} && { ${run_controller}; rc=$?; sudo -n docker logout ${quote(registry.server)}; [ $rc -ne 0 ] || sudo -n bash scripts/deploy/prune-images.sh ${quote(root)}; exit $rc; }`;
       }
       const { status } = ssh(remote, io);
       if (request.evidence !== undefined) {
