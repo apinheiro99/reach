@@ -3,8 +3,7 @@
 # Release tag vYYYY.MM.NNNNNN, sequential (tools/ci/release-tag.sh): created only after staging passed; production shows it.
 # GitLab requirement: allow CI_JOB_TOKEN to push to this same repository.
 # GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag with the protected CI key when PUBLISH_GITHUB is "true" (otherwise the job reports it skipped); a publication failure blocks Deploy Production.
-# Delivery: the release is built only from a passing default-branch or Sprint-branch pipeline. Both deploy it to staging; the default branch deploys
-# production automatically after publication and Sprint branches deploy it by themselves as Deploy Candidate for the exact Story-completion SHA.
+# Delivery: only the default branch builds a release, deploys staging and, after publication, deploys production automatically. Every other branch runs tests only.
 # Task/test branches stop after validation only: no result tag, release or deploy. Rollback stays manual. The runner only transports: scripts/git-ci/remote-deploy.ts sends the
 # release over pinned SSH to the target of the job's GitLab environment, and deploy/prod/deploy.ts owns the transaction there.
 image: node:24-bookworm
@@ -12,7 +11,7 @@ image: node:24-bookworm
 # The pipeline model is the same in every project (GitLab MCP knowledge base, ci-cd/Esteira_Modelo.md).
 # The stages ARE the delivery order; each blocking stage must pass before the next one starts:
 # precheck -> validate -> package (Build Release) -> deploy_staging -> e2e_staging (Staging Gate, Staging E2E)
-# -> release (Release Tag, Publish GitHub) -> deploy_production (Deploy Production / Deploy Candidate; Rollback Production is manual; Delivery Evidence).
+# -> release (Release Tag, Publish GitHub) -> deploy_production (Deploy Production; Rollback Production is manual; Delivery Evidence).
 # `needs` is used only to carry artifacts and to name a job's explicit prerequisites, never to skip a stage.
 stages:
   - precheck
@@ -40,7 +39,7 @@ default:
 
 .branch-push-only:
   rules:
-    # Heavy validation is deliberate: main and Sprint delivery branches validate themselves; ordinary work branches do not.
+    # Branches only test (main, Sprint and test/* branches); everything after validation runs on main alone.
     # To validate a work branch, push the same commit(s) through an ephemeral test/* branch.
     - if: '$CI_COMMIT_TAG'
       when: never
@@ -154,7 +153,6 @@ default:
     - if: '$CI_COMMIT_TAG'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
 
 # The only build of the delivery: the verified release and its image, pushed once; staging and production pull that digest.
 "Build Release":
@@ -194,7 +192,6 @@ default:
       dotenv: image.env
 
 # The next sequential release number, given to the commit that passed staging: production shows it and the image gets it as a tag.
-# Sprint-branch candidates are tagged too: they reach production.
 "Release Tag":
   extends: .release-push
   stage: release
@@ -292,7 +289,6 @@ default:
     - if: '$CI_COMMIT_TAG'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
 
 # Independent acceptance of the running staging Server, seen from the runner: production deploys only after it passes. It reads, never deploys.
 "Staging Gate":
@@ -363,25 +359,6 @@ default:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
-# Automatic delivery of a validated Sprint-branch SHA after Story completion (PO order: no button): runs by itself only once "Build Release" (which needs every validation job) has passed.
-"Deploy Candidate":
-  extends:
-    - .deploy-release
-    - .production
-  needs:
-    - job: "Release Tag"
-      artifacts: true
-    - job: "Build Release"
-      artifacts: true
-    - job: "Staging Gate"
-      artifacts: false
-    - job: "Staging E2E"
-      artifacts: false
-  rules:
-    - if: '$CI_COMMIT_TAG'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
-
 # The one-page record of this pipeline (commit, release build id and manifest digest, STAGING gate and E2E results, PRODUCTION result and previous known-good), built from the evidence the jobs already keep.
 # It runs whatever happened upstream so a failed promotion is documented too; it reads and writes files only.
 # It is an evidence collector, never a gate: a green Delivery Evidence means the record was written, NOT that validation or deployment succeeded (read the record, or the upstream jobs).
@@ -399,15 +376,12 @@ default:
     - job: "Deploy Production"
       artifacts: true
       optional: true
-    - job: "Deploy Candidate"
-      artifacts: true
-      optional: true
   script:
     - node scripts/git-ci/delivery-evidence.ts --gate gate-evidence/staging.json --e2e e2e-evidence/staging-e2e.json --deploy deploy-evidence/evidence.json --out delivery-evidence/summary.json
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH =~ /^feature\/sprint-/)'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: always
   artifacts:
     when: always
