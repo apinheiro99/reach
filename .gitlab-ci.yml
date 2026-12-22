@@ -1,26 +1,26 @@
 # Baseline CI: every validation job is blocking. Validation logic lives in package.json scripts.
 # Every validation job publishes a compact always-on summary artifact, including on failure.
-# The tag stage is self-contained and records the aggregate result directly in this repository.
-# Tag contract: vYYYY.MM.NNNNNN[-fail].
+# Release tag vYYYY.MM.NNNNNN (the build id production shows): created only after staging passed, before production.
 # GitLab requirement: allow CI_JOB_TOKEN to push to this same repository.
-# GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag using host-local private credentials (REACH_PRIVATE_PATH); a publication failure blocks Deploy Production.
+# GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag with the protected CI key when REACH_PUBLISH_GITHUB is "true" (otherwise the job reports it skipped); a publication failure blocks Deploy Production.
 # Delivery: the release is built only from a passing default-branch or Sprint-branch pipeline. Both deploy it to staging; the default branch deploys
 # production automatically after publication and Sprint branches deploy it by themselves as Deploy Candidate for the exact Story-completion SHA.
 # Task/test branches stop after validation only: no result tag, release or deploy. Rollback stays manual. The runner only transports: scripts/git-ci/remote-deploy.ts sends the
 # release over pinned SSH to the target of the job's GitLab environment, and deploy/prod/deploy.ts owns the transaction there.
 image: node:24-bookworm
 
-# The eight stages ARE the delivery order; each blocking stage must pass before the next one starts:
-# validate -> tag -> release (Build Release, Publish GitHub) -> deploy_staging -> verify_staging (Staging Gate) -> e2e_staging (Staging E2E)
-# -> deploy_production (Deploy Production / Deploy Candidate; Rollback Production is manual) -> evidence (Delivery Evidence).
+# The stages ARE the delivery order; each blocking stage must pass before the next one starts:
+# validate -> release (Build Release) -> deploy_staging -> verify_staging (Staging Gate) -> e2e_staging (Staging E2E)
+# -> tag (Release Tag) -> publish (Publish GitHub) -> deploy_production (Deploy Production / Deploy Candidate; Rollback Production is manual) -> evidence (Delivery Evidence).
 # `needs` is used only to carry the Build Release artifact and to name a job's explicit prerequisites, never to skip a stage.
 stages:
   - validate
-  - tag
   - release
   - deploy_staging
   - verify_staging
   - e2e_staging
+  - tag
+  - publish
   - deploy_production
   - evidence
 
@@ -234,44 +234,6 @@ default:
   script:
     - 'node scripts/validation-summary.ts "Release Check 3/3" node --test --test-timeout=120000 --test-name-pattern="^(Linux install writes|Linux uninstall keeps|install\.sh paths|Linux rerun cannot|Linux install refuses)" tests/release/release-build.test.ts'
 
-.ci-tag:
-  stage: tag
-  image: node:24-bookworm
-  interruptible: false
-  variables:
-    GIT_DEPTH: "0"
-  before_script: []
-  script:
-    # The server certificate may be internal: git trusts only what the runner hands it (verification is never turned off).
-    - 'if [ -n "$CI_SERVER_TLS_CA_FILE" ]; then export GIT_SSL_CAINFO="$CI_SERVER_TLS_CA_FILE"; fi'
-    - git remote set-url origin "https://gitlab-ci-token:${CI_JOB_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
-    - 'BASE_TAG="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf "%06d" "$CI_PIPELINE_IID")"; if [ "$CI_TAG_RESULT" = "fail" ]; then TAG="${BASE_TAG}-fail"; OPPOSITE_TAG="$BASE_TAG"; else TAG="$BASE_TAG"; OPPOSITE_TAG="${BASE_TAG}-fail"; fi; export TAG OPPOSITE_TAG'
-    - 'if git ls-remote --exit-code --tags origin "refs/tags/$OPPOSITE_TAG" >/dev/null 2>&1; then git push origin ":refs/tags/$OPPOSITE_TAG"; fi'
-    - git tag -f "$TAG" "$CI_COMMIT_SHA"
-    - git push origin "refs/tags/$TAG"
-
-ci-tag-green:
-  extends: .ci-tag
-  variables:
-    CI_TAG_RESULT: pass
-  rules:
-    - if: '$CI_COMMIT_TAG'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH =~ /^feature\/sprint-/)'
-      when: on_success
-    - when: never
-
-ci-tag-red:
-  extends: .ci-tag
-  variables:
-    CI_TAG_RESULT: fail
-  rules:
-    - if: '$CI_COMMIT_TAG'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH =~ /^feature\/sprint-/)'
-      when: on_failure
-    - when: never
-
 .release-push:
   rules:
     - if: '$CI_COMMIT_TAG'
@@ -310,26 +272,56 @@ ci-tag-red:
     paths:
       - release/
 
-# Publication of the exact tested commit and its green tag: default-branch push only, never a tag pipeline or a Task branch. Credentials live only under the host-local private root.
-"Publish GitHub":
-  stage: release
-  tags:
-    - docker-prod
+# The tag is the build id of the release that passed staging. Sprint-branch candidates are tagged too: they reach production.
+"Release Tag":
+  extends: .release-push
+  stage: tag
+  interruptible: false
   variables:
     GIT_DEPTH: "0"
   before_script: []
-  interruptible: false
   needs:
-    - "ci-tag-green"
-    - job: "Build Release"
+    - job: "Staging E2E"
+      artifacts: false
+  script:
+    - scripts/git-ci/release-tag.sh
+
+# Publication of the exact tested commit and its release tag: default branch only. The key is the shared protected CI variable.
+"Publish GitHub":
+  stage: publish
+  interruptible: false
+  variables:
+    GIT_DEPTH: "0"
+  before_script: []
+  needs:
+    - job: "Release Tag"
       artifacts: false
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   script:
-    - export REACH_PRIVATE_PATH="${REACH_PUBLICATION_PATH:-$HOME/reach-prod/reach-private}"
-    - node scripts/git-ci/publish-github.ts
+    - if [ "$REACH_PUBLISH_GITHUB" != "true" ]; then echo "Publication is off (REACH_PUBLISH_GITHUB); skipped."; exit 0; fi
+    - scripts/git-ci/publish-github.sh
+
+# Target of each environment: the instance variables of the standard; persistent data lives under /projects/reach-private on every host.
+.target-staging:
+  variables:
+    REACH_DEPLOY_HOST: $STAGING_HOST
+    REACH_DEPLOY_KNOWN_HOSTS: $STAGING_KNOWN_HOSTS
+    REACH_DEPLOY_USER: $DEPLOY_USER
+    REACH_DEPLOY_SSH_KEY_B64: $DEPLOY_SSH_KEY_B64
+    REACH_DEPLOY_ROOT: /projects/reach-private
+    REACH_PRIVATE_PATH: /projects/reach-private/data
+
+.target-production:
+  variables:
+    REACH_DEPLOY_HOST: $PROD_HOST
+    REACH_DEPLOY_KNOWN_HOSTS: $PROD_KNOWN_HOSTS
+    REACH_DEPLOY_USER: $DEPLOY_USER
+    REACH_DEPLOY_SSH_KEY_B64: $DEPLOY_SSH_KEY_B64
+    REACH_DEPLOY_ROOT: /projects/reach-private
+    REACH_PRIVATE_PATH: /projects/reach-private/data
 
 .deploy-job:
   before_script: []
@@ -354,6 +346,7 @@ ci-tag-red:
 
 # One lock per environment: staging never waits for production, and every production change (deploy or rollback) shares one.
 .production:
+  extends: .target-production
   stage: deploy_production
   environment:
     name: production
@@ -361,7 +354,9 @@ ci-tag-red:
 
 # Direct-access staging: the Server alone, no tunnel.
 "Deploy Staging":
-  extends: .deploy-release
+  extends:
+    - .deploy-release
+    - .target-staging
   stage: deploy_staging
   environment:
     name: staging
@@ -376,7 +371,9 @@ ci-tag-red:
 
 # Independent acceptance of the running staging Server, seen from the runner: production deploys only after it passes. It reads, never deploys.
 "Staging Gate":
-  extends: .release-push
+  extends:
+    - .release-push
+    - .target-staging
   stage: verify_staging
   before_script:
     - npm ci --cache .npm --prefer-offline --no-audit --no-fund
@@ -399,7 +396,9 @@ ci-tag-red:
 # The blocking regression suite of the same running staging Server: real test Clients and the direct Admin API, no tunnel. Every case is a regression that reached production
 # once (scripts/git-ci/staging-e2e/cases.ts). It shares the staging resource group, so no deploy changes the Server while it runs, and a failed case stops both production deploys.
 "Staging E2E":
-  extends: .release-push
+  extends:
+    - .release-push
+    - .target-staging
   stage: e2e_staging
   resource_group: reach-staging
   before_script:
@@ -445,6 +444,8 @@ ci-tag-red:
   needs:
     - job: "Build Release"
       artifacts: true
+    - job: "Release Tag"
+      artifacts: false
     - job: "Staging Gate"
       artifacts: false
     - job: "Staging E2E"

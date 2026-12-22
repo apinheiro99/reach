@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const REPOSITORY = path.join(import.meta.dirname, "..", "..");
 /** Exactly what deploy.ts needs to run on a bare Node host: itself, the release verifier and the shared package that one imports. */
-export const CONTROLLER_FILES = ["package.json", "deploy/prod", "scripts/release/manifest.ts", "packages/shared/package.json", "packages/shared/src", "node_modules/@reach-mcp/shared", "node_modules/zod"];
+export const CONTROLLER_FILES = ["package.json", "deploy/prod", "scripts/deploy", "scripts/release/manifest.ts", "packages/shared/package.json", "packages/shared/src", "node_modules/@reach-mcp/shared", "node_modules/zod"];
 const REMOTE_TEMPLATE = "/tmp/reach-deploy.XXXXXXXX";
 const REMOTE_DIR = /^\/tmp\/reach-deploy\.[A-Za-z0-9]{8}$/;
 
@@ -85,7 +85,8 @@ export function remoteDeploy(request: Request, env: Record<string, string | unde
       must(ssh(`tar -xzf - -C ${quote(dir)}`, { stdinFile: bundle }), "transferring the release");
       if (releaseDir !== undefined) controller.push("--release", `${dir}/${path.basename(releaseDir)}`);
       if (request.command !== "status") controller.push("--evidence", `${dir}/evidence.json`);
-      const { status } = ssh(`cd ${quote(dir)} && node deploy/prod/deploy.ts ${controller.map(quote).join(" ")}`);
+      const install = request.command === "status" ? "" : `sudo -n bash scripts/deploy/install-host.sh ${quote(root)} && `;
+      const { status } = ssh(`cd ${quote(dir)} && ${install}sudo -n node deploy/prod/deploy.ts ${controller.map(quote).join(" ")}`);
       if (request.evidence !== undefined) {
         // A refused or interrupted command writes no evidence: the controller's exit status stays the result.
         const evidence = ssh(`cat ${quote(`${dir}/evidence.json`)}`, { capture: true });

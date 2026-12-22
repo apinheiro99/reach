@@ -47,7 +47,7 @@ test("a deploy uses pinned SSH, runs the target's controller with the pipeline o
     assert.ok(!args.includes(KEY) && !args.includes(env.REACH_DEPLOY_SSH_KEY_B64), "the key is never an argument");
   }
   const controller = r.ssh().find((c) => c.includes("deploy.ts"))!;
-  assert.ok(controller.startsWith(`cd '${REMOTE}' && node deploy/prod/deploy.ts 'deploy' '--state' '/srv/reach/state'`));
+  assert.ok(controller.startsWith(`cd '${REMOTE}' && sudo -n bash scripts/deploy/install-host.sh '/srv/reach' && sudo -n node deploy/prod/deploy.ts 'deploy' '--state' '/srv/reach/state'`));
   assert.match(controller, /'--tunnel-binary' '\/srv\/reach\/bin\/tunnel-client' '--tunnel-dir' '\/srv\/reach\/tunnel'/);
   assert.match(controller, /'--order' '42'/);
   assert.ok(controller.includes(`'--release' '${REMOTE}/release'`));
