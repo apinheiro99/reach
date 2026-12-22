@@ -1,6 +1,7 @@
 // The ChatGPT-facing MCP surface: one discovery tool and one tool per shared Operation, each addressed by client_id and
 // project_id. Handlers are adapters only: they build the shared Operation and hand it to the connection registry. Argument
 // schemas are derived from the shared Operation schemas, never copied. Annotations are hints, never authorization.
+import { releaseVersion } from "./deployment-status.ts";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { capabilityDenial, ClientId, Operation, ProjectId, RequestId, type ResponseEnvelope, type WireError } from "@reach-mcp/shared/wire";
@@ -10,7 +11,7 @@ import { NO_TRANSCRIPTS, type ExecTranscripts } from "./exec-transcripts.ts";
 import type { ProposalStore } from "./proposals.ts";
 import { SshExecInput, type SshStore } from "./ssh-store.ts";
 
-export type McpDeps = { config: ServerConfigStore; connections: ClientConnectionRegistry; proposals: ProposalStore; serverBuild: string; transcripts?: ExecTranscripts; ssh?: SshStore };
+export type McpDeps = { config: ServerConfigStore; connections: ClientConnectionRegistry; proposals: ProposalStore; serverBuild: string; transcripts?: ExecTranscripts; ssh?: SshStore; deploymentStatusFile?: string };
 
 type Op = Operation["op"];
 
@@ -62,8 +63,8 @@ function toToolResult(response: ResponseEnvelope): CallToolResult {
 const toolError = (error: WireError, suffix = ""): CallToolResult => ({ isError: true, content: [{ type: "text", text: `${error.code}: ${error.message}${suffix}${error.details ? ` ${JSON.stringify(error.details)}` : ""}` }] });
 
 /** A fresh server per HTTP request: the stateless transport keeps no MCP session. */
-export function buildMcpServer({ config, connections, proposals, serverBuild, transcripts = NO_TRANSCRIPTS, ssh }: McpDeps): McpServer {
-  const server = new McpServer({ name: "reach", version: serverBuild });
+export function buildMcpServer({ config, connections, proposals, serverBuild, transcripts = NO_TRANSCRIPTS, ssh, deploymentStatusFile }: McpDeps): McpServer {
+  const server = new McpServer({ name: "reach", version: releaseVersion(deploymentStatusFile, serverBuild) });
 
   server.registerTool(
     "reach_discover",

@@ -19,6 +19,7 @@ export type HttpServerDeps = {
   connections: ClientConnectionRegistry;
   proposals: ProposalStore;
   serverBuild: string;
+  deploymentStatusFile?: string;
   transcripts?: ExecTranscripts;
   ssh?: SshStore;
   /** Injected build metadata; omitted means the health snapshot reports null. */

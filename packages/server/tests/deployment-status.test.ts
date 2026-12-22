@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { AuditWriter } from "../src/audit.ts";
-import { readDeploymentStatus } from "../src/deployment-status.ts";
+import { readDeploymentStatus, releaseVersion } from "../src/deployment-status.ts";
 import { deploymentView } from "../src/system-info.ts";
 import { RotatingTextWriter } from "@reach-mcp/shared/logging";
 
@@ -56,4 +56,14 @@ test("deployment view: a projection for another build is flagged stale, the priv
   assert.ok(stale.status.available && !stale.status.matches_running_build);
   assert.deepEqual([stale.private_mount, stale.recent_actions], [null, []]);
   assert.deepEqual(deploymentView({ serverBuild: "v1" }).status, { available: false, reason: "not_configured" });
+});
+
+test("the version shown is the release of this very build, otherwise the build id", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "reach-version-"));
+  const file = path.join(dir, "server-status.json");
+  const record = { build_id: "v-build", repository_commit: "a".repeat(40), image: "i", deployed_at: "2026-11-16T00:00:00.000Z", private_path: null, release_tag: "v2026.12.000007" };
+  writeFileSync(file, JSON.stringify({ schema_version: 1, tunnel: "off", current: record, previous: null, verification: { at: record.deployed_at, ok: true, checks: [] } }));
+  assert.equal(releaseVersion(file, "v-build"), "v2026.12.000007");
+  assert.equal(releaseVersion(file, "v-other"), "v-other");
+  assert.equal(releaseVersion(undefined, "v-build"), "v-build");
 });
