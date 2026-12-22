@@ -27,3 +27,13 @@ fi
 install -d -m 750 "$root/data"
 chown "$uid:$uid" "$root/data"
 chmod 755 "$root/tunnel" "$root/state"
+
+# The registry certificate travels with the release, so an empty host can pull the image.
+if [ -d registry-ca ]; then mkdir -p /etc/docker/certs.d && cp -r registry-ca/. /etc/docker/certs.d/; fi
+
+# One copy of the data as it was before this version. Logs may grow while it is read (tar status 1).
+if [ -e "$root/state/state.json" ]; then
+  install -d -m 700 "$root/backup"
+  tar -C "$root" -czf "$root/backup/data.tar.gz.new" data state || [ $? = 1 ]
+  mv "$root/backup/data.tar.gz.new" "$root/backup/data.tar.gz"
+fi

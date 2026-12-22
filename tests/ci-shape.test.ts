@@ -20,14 +20,9 @@ function block(name: string): string {
 
 const validationJobs = ["Public Release Check", "Lint", "Type Check: Root", "Type Check: Shared", "Type Check: Client", "Type Check: Server", "Package Check", "Release Build"];
 
-test("heavy validation runs only on main, Sprint delivery branches and explicit test/* branches", () => {
-  const rules = block(".branch-push-only");
-  assert.match(rules, /\$CI_COMMIT_TAG'\n\s+when: never/);
-  assert.match(rules, /\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH/);
-  assert.match(rules, /feature\\\/sprint-/);
-  assert.match(rules, /\^test\\\//);
-  assert.match(rules, /- when: never/);
-  assert.doesNotMatch(rules, /\^feat\\\/|\^fix\\\//, "ordinary work branches do not trigger heavy validation");
+test("every branch push runs validation, and nothing else creates a pipeline", () => {
+  assert.match(block("workflow"), /\$CI_PIPELINE_SOURCE == "push" && \$CI_COMMIT_BRANCH'/);
+  assert.match(block(".branch-push-only"), /\$CI_PIPELINE_SOURCE == "push" && \$CI_COMMIT_BRANCH'/);
   assert.match(block(".validate"), /extends: \.branch-push-only/);
   for (const job of validationJobs) {
     const b = block(job);
@@ -73,7 +68,7 @@ test("release tag: only after the staging suite, on delivery branches, with the 
   const b = block("Release Tag");
   assert.match(b, /extends: \.release-push/);
   assert.match(b, /stage: release/);
-  assert.match(b, /- job: "Staging E2E"/);
+  assert.match(b, /- job: "E2E Staging"/);
   assert.match(b, /tools\/ci\/release-tag\.sh/);
   assert.doesNotMatch(ci, /ci-tag-|-fail/);
   assert.doesNotMatch(ci, /sslVerify|GIT_SSL_NO_VERIFY|--insecure/i);
@@ -96,7 +91,7 @@ test("production delivery: the release job needs every validation job; only the 
   assert.match(rules, /\$CI_COMMIT_TAG'\n\s+when: never/, "no release for tag pipelines");
   assert.match(rules, /\$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH'\n/);
   assert.doesNotMatch(rules, /feature|sprint/, "a branch never gets a release");
-  assert.doesNotMatch(block("Deploy Staging") + block("Delivery Evidence"), /feature|sprint-/, "a branch never reaches a server");
+  assert.doesNotMatch(block("Deploy Staging") + block("Deploy Production"), /feature|sprint-/, "a branch never reaches a server");
   assert.doesNotMatch(ci, /Deploy Candidate/);
   assert.doesNotMatch(rules, /task/, "Task branches must not build releases");
   assert.doesNotMatch(ci, /task-37|task-\d+/, "no per-Task branch exception");
@@ -137,11 +132,9 @@ test("the delivery order is exactly these stages, and every job sits in the stag
     "Build Release": "package",
     "Publish GitHub": "release",
     "Deploy Staging": "deploy_staging",
-    "Staging Gate": "e2e_staging",
-    "Staging E2E": "e2e_staging",
+    "E2E Staging": "e2e_staging",
     "Deploy Production": "deploy_production",
     "Rollback Production": "deploy_production",
-    "Delivery Evidence": "deploy_production",
   };
   for (const job of validationJobs) expected[job] = "validate";
   for (const [job, stage] of Object.entries(expected)) assert.equal(stageOf(job), stage, `${job} belongs to ${stage}`);
@@ -150,15 +143,14 @@ test("the delivery order is exactly these stages, and every job sits in the stag
 
 test("stage order is not bypassed: a needs edge never points to a later stage, and production waits for both staging verifications", () => {
   const order = stageList();
-  for (const job of ["Build Release", "Release Tag", "Publish GitHub", "Deploy Staging", "Staging Gate", "Staging E2E", "Deploy Production", "Delivery Evidence"]) {
+  for (const job of ["Build Release", "Release Tag", "Publish GitHub", "Deploy Staging", "E2E Staging", "Deploy Production"]) {
     const deps = needsOf(job);
     assert.ok(deps.length > 0, `${job} lists its prerequisites`);
     for (const dep of deps) assert.ok(order.indexOf(stageOf(dep)) <= order.indexOf(stageOf(job)), `${job} needs ${dep}, which must not be in a later stage`);
   }
-  assert.ok(needsOf("Staging Gate").includes("Deploy Staging"), "the gate follows the staging deploy");
-  assert.ok(needsOf("Staging E2E").includes("Staging Gate"), "the regression suite follows the gate");
+  assert.ok(needsOf("E2E Staging").includes("Deploy Staging"), "the verification follows the staging deploy");
   for (const name of ["Deploy Production"]) {
-    assert.ok(needsOf(name).includes("Staging Gate") && needsOf(name).includes("Staging E2E"), `${name} waits for both staging verifications`);
+    assert.ok(needsOf(name).includes("E2E Staging"), `${name} waits for the staging verification`);
     assert.ok(needsOf(name).includes("Build Release"), `${name} promotes the pipeline's Build Release`);
   }
   assert.ok(needsOf("Deploy Production").includes("Publish GitHub"), "a failed publication still blocks Deploy Production");
@@ -185,28 +177,17 @@ test("production delivery: the runner only transports to the environment's contr
   assert.match(block("Build Release"), /docker push "\$CI_REGISTRY_IMAGE:\$CI_COMMIT_SHA"[\s\S]*RELEASE_IMAGE=/, "the image is built once and its digest handed to the deploys");
 });
 
-test("the staging gate runs after Deploy Staging on the same release, on delivery branches only, and the production deploy needs it", () => {
-  const gate = block("Staging Gate");
-  assert.match(gate, /extends:\n\s+- \.release-push\n\s+- \.target-staging/, "delivery branches only, never a Task branch");
-  assert.match(gate, /- job: "Build Release"\n\s+artifacts: true\n\s+- job: "Deploy Staging"/);
-  assert.match(gate, /environment:\n\s+name: staging\n\s+action: verify/);
-  assert.match(gate, /node scripts\/git-ci\/staging-gate\.ts --release release /);
-  assert.doesNotMatch(gate, /allow_failure|when: manual|remote-deploy|tags:/);
-  for (const name of ["Deploy Production"]) assert.match(block(name), /needs:[\s\S]*- job: "Staging Gate"/, `${name} is blocked by a failed gate`);
-  assert.doesNotMatch(block("Rollback Production"), /Staging Gate/, "rollback never waits for staging");
-});
-
-test("the STAGING E2E suite is a blocking job after the gate, serialized with staging deploys, and the production deploy needs it", () => {
-  const e2e = block("Staging E2E");
-  assert.match(e2e, /extends:\n\s+- \.release-push\n\s+- \.target-staging/, "delivery branches only, never a Task branch");
-  assert.match(e2e, /- job: "Staging Gate"/, "it runs only against a release the gate accepted");
+test("E2E Staging checks the running release, then runs the blocking suite, and the production deploy needs it", () => {
+  const e2e = block("E2E Staging");
+  assert.match(e2e, /extends:\n\s+- \.release-push\n\s+- \.target-staging/, "main only");
+  assert.match(e2e, /- job: "Build Release"\n\s+artifacts: true\n\s+- job: "Deploy Staging"/);
   assert.match(e2e, /resource_group: reach-staging/, "no staging deploy changes the Server while the suite runs");
   assert.match(e2e, /environment:\n\s+name: staging\n\s+action: verify/);
-  assert.match(e2e, /node scripts\/git-ci\/staging-e2e\.ts --service-url "http:\/\/\$REACH_DEPLOY_HOST:8787" --admin-url "http:\/\/\$REACH_DEPLOY_HOST:8788" --evidence e2e-evidence\/staging-e2e\.json/);
+  assert.match(e2e, /staging-gate\.ts --release release [\s\S]*staging-e2e\.ts --service-url/, "identity first, then the suite");
   assert.match(e2e, /when: always[\s\S]*- e2e-evidence\//, "the evidence is kept on failure too");
   assert.doesNotMatch(e2e, /allow_failure|when: manual|retry|remote-deploy|tags:/, "a failing case blocks, and nothing retries it to green");
-  for (const name of ["Deploy Production"]) assert.match(block(name), /needs:[\s\S]*- job: "Staging E2E"/, `${name} is blocked by a failed regression case`);
-  assert.doesNotMatch(block("Rollback Production"), /Staging E2E/, "rollback never waits for staging");
+  assert.match(block("Deploy Production"), /needs:[\s\S]*- job: "E2E Staging"/, "a failed verification blocks production");
+  assert.doesNotMatch(block("Rollback Production"), /E2E Staging/, "rollback never waits for staging");
 });
 
 test("promotion is the exact tested artifact: every deploy job consumes the pipeline's Build Release output through the one transport, and no deploy job builds or repackages", () => {
@@ -218,7 +199,7 @@ test("promotion is the exact tested artifact: every deploy job consumes the pipe
     const b = block(name);
     assert.match(b, /\.deploy-release/, `${name} uses the one deployment path`);
     assert.match(b, /- job: "Build Release"|extends:[\s\S]*\.deploy-release/, `${name} gets the same release`);
-    assert.doesNotMatch(b, /script:|scripts\/release\.ts|npm run release/, `${name} adds no script of its own`);
+    assert.doesNotMatch(b, /^ {2}script:|scripts\/release\.ts|npm run release/m, `${name} adds no script of its own`);
   }
   assert.doesNotMatch(block("Deploy Production"), /--tunnel off/, "production keeps the tunnel; only staging passes --tunnel off");
   assert.match(block("Deploy Staging"), /REACH_DEPLOY_FLAGS: "--tunnel off"/);
@@ -234,17 +215,10 @@ test("rollback is manual, never builds or takes a release, and its record is the
   assert.match(block(".deploy-job"), /- deploy-evidence\//, "the rollback evidence is kept");
 });
 
-test("the delivery record is built after the gates and the production deploy, runs whatever happened upstream, and only reads and writes files", () => {
-  const b = block("Delivery Evidence");
-  for (const job of ["Staging Gate", "Staging E2E", "Deploy Production"]) assert.match(b, new RegExp(`- job: "${job}"\\n\\s+artifacts: true\\n\\s+optional: true`), `${job} evidence is consumed when it exists`);
-  assert.match(b, /node scripts\/git-ci\/delivery-evidence\.ts --gate gate-evidence\/staging\.json --e2e e2e-evidence\/staging-e2e\.json --deploy deploy-evidence\/evidence\.json --out delivery-evidence\/summary\.json/);
-  assert.match(b, /when: always/);
-  assert.match(b, /- delivery-evidence\//);
-  assert.doesNotMatch(b, /remote-deploy|ssh |docker|tags:|resource_group|environment:/, "no deployment, no target access");
-  assert.doesNotMatch(b, /when: manual/, "never a click");
-  assert.match(b, /stage: deploy_production/, "the last stage");
-  assert.doesNotMatch(b, /allow_failure/, "evidence is a collector, not an exception to the stage order");
-  assert.match(ci, /green Delivery Evidence means the record was written, NOT that validation or deployment succeeded/, "its role is explicit in the pipeline file");
+test("the delivery record is written by Deploy Production itself, also when it fails", () => {
+  const b = block("Deploy Production");
+  assert.match(b, /after_script:\n\s+- node scripts\/git-ci\/delivery-evidence\.ts --gate gate-evidence\/staging\.json --e2e e2e-evidence\/staging-e2e\.json --deploy deploy-evidence\/evidence\.json --out delivery-evidence\/summary\.json/);
+  assert.match(b, /when: always[\s\S]*- delivery-evidence\//);
 });
 
 test("runner routing: every job runs on the logical reach tag, none names a host", () => {

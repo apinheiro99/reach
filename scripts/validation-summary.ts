@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Run one CI validation command and always leave a compact artifact summary.
-// The summary records command identity/result only; raw command output remains in the GitLab job trace.
-import { spawnSync } from "node:child_process";
+// The summary records command identity/result only; the raw output is also kept in <gate>.log.
+import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { Buffer } from "node:buffer";
 import path from "node:path";
 import process from "node:process";
 
@@ -13,18 +14,22 @@ if (!name || command.length === 0) {
 }
 
 const started = new Date();
-const result = spawnSync(command[0] ?? "", command.slice(1), {
-  stdio: "inherit",
-  shell: false,
-  env: process.env,
-});
-const finished = new Date();
-const exitCode = result.status ?? 1;
-const status = exitCode === 0 ? "PASS" : "FAIL";
+const safe = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "validation";
 const outDir = path.resolve("ci-summary");
 mkdirSync(outDir, { recursive: true });
-
-const safe = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "validation";
+// The output is shown as it arrives and kept as a log artifact.
+const chunks: Buffer[] = [];
+const status_code = await new Promise<number>((resolve) => {
+  const child = spawn(command[0] ?? "", command.slice(1), { stdio: ["ignore", "pipe", "pipe"], shell: false, env: process.env });
+  child.stdout.on("data", (chunk: Buffer) => (chunks.push(chunk), process.stdout.write(chunk)));
+  child.stderr.on("data", (chunk: Buffer) => (chunks.push(chunk), process.stderr.write(chunk)));
+  child.on("error", () => resolve(1));
+  child.on("close", (code) => resolve(code ?? 1));
+});
+writeFileSync(path.join(outDir, `${safe}.log`), Buffer.concat(chunks));
+const finished = new Date();
+const exitCode = status_code;
+const status = exitCode === 0 ? "PASS" : "FAIL";
 const summary = {
   gate: name,
   status,

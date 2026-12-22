@@ -8,10 +8,15 @@
 # release over pinned SSH to the target of the job's GitLab environment, and deploy/prod/deploy.ts owns the transaction there.
 image: node:24-bookworm
 
+# Branch pushes only: tags and merge requests create no pipeline.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
+
 # The pipeline model is the same in every project (GitLab MCP knowledge base, ci-cd/Esteira_Modelo.md).
 # The stages ARE the delivery order; each blocking stage must pass before the next one starts:
-# precheck -> validate -> package (Build Release) -> deploy_staging -> e2e_staging (Staging Gate, Staging E2E)
-# -> release (Release Tag, Publish GitHub) -> deploy_production (Deploy Production; Rollback Production is manual; Delivery Evidence).
+# precheck -> validate -> package (Build Release) -> deploy_staging -> e2e_staging (E2E Staging)
+# -> release (Release Tag, Publish GitHub) -> deploy_production (Deploy Production; Rollback Production is manual).
 # `needs` is used only to carry artifacts and to name a job's explicit prerequisites, never to skip a stage.
 stages:
   - precheck
@@ -37,16 +42,10 @@ default:
   before_script:
     - npm ci --cache .npm --prefer-offline --no-audit --no-fund
 
+# Every branch runs validation; only main goes past it.
 .branch-push-only:
   rules:
-    # Branches only test (main, Sprint and test/* branches); everything after validation runs on main alone.
-    # To validate a work branch, push the same commit(s) through an ephemeral test/* branch.
-    - if: '$CI_COMMIT_TAG'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^test\//'
-    - when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
 
 "ci-reuse-validation":
   stage: precheck
@@ -200,7 +199,7 @@ default:
     GIT_DEPTH: "0"
   before_script: []
   needs:
-    - job: "Staging E2E"
+    - job: "E2E Staging"
       artifacts: false
   script:
     - tools/ci/release-tag.sh
@@ -290,12 +289,17 @@ default:
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
-# Independent acceptance of the running staging Server, seen from the runner: production deploys only after it passes. It reads, never deploys.
-"Staging Gate":
+# Acceptance of the running staging Server, seen from the runner, and production deploys only after it passes. It reads, never deploys:
+# first the gate (the running identity is this pipeline's release), then the blocking regression suite with real test Clients and the
+# direct Admin API, no tunnel. Every case is a regression that reached production once (scripts/git-ci/staging-e2e/cases.ts); the suite
+# removes what it creates. It shares the staging resource group, so no deploy changes the Server while it runs.
+"E2E Staging":
   extends:
     - .release-push
     - .target-staging
   stage: e2e_staging
+  resource_group: reach-staging
+  interruptible: false
   before_script:
     - npm ci --cache .npm --prefer-offline --no-audit --no-fund
   environment:
@@ -308,34 +312,12 @@ default:
       artifacts: false
   script:
     - node scripts/git-ci/staging-gate.ts --release release --service-url "http://$REACH_DEPLOY_HOST:8787" --admin-url "http://$REACH_DEPLOY_HOST:8788" --evidence gate-evidence/staging.json
-  artifacts:
-    when: always
-    expire_in: 14 days
-    paths:
-      - gate-evidence/
-
-# The blocking regression suite of the same running staging Server: real test Clients and the direct Admin API, no tunnel. Every case is a regression that reached production
-# once (scripts/git-ci/staging-e2e/cases.ts). It shares the staging resource group, so no deploy changes the Server while it runs, and a failed case stops both production deploys.
-"Staging E2E":
-  extends:
-    - .release-push
-    - .target-staging
-  stage: e2e_staging
-  resource_group: reach-staging
-  before_script:
-    - npm ci --cache .npm --prefer-offline --no-audit --no-fund
-  environment:
-    name: staging
-    action: verify
-  needs:
-    - job: "Staging Gate"
-      artifacts: false
-  script:
     - node scripts/git-ci/staging-e2e.ts --service-url "http://$REACH_DEPLOY_HOST:8787" --admin-url "http://$REACH_DEPLOY_HOST:8788" --evidence e2e-evidence/staging-e2e.json
   artifacts:
     when: always
     expire_in: 14 days
     paths:
+      - gate-evidence/
       - e2e-evidence/
 
 "Deploy Production":
@@ -348,45 +330,23 @@ default:
       artifacts: true
     - job: "Publish GitHub"
       artifacts: false
-    - job: "Staging Gate"
-      artifacts: false
-    - job: "Staging E2E"
-      artifacts: false
+    - job: "E2E Staging"
+      artifacts: true
     - job: "Release Tag"
       artifacts: true
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-
-# The one-page record of this pipeline (commit, release build id and manifest digest, STAGING gate and E2E results, PRODUCTION result and previous known-good), built from the evidence the jobs already keep.
-# It runs whatever happened upstream so a failed promotion is documented too; it reads and writes files only.
-# It is an evidence collector, never a gate: a green Delivery Evidence means the record was written, NOT that validation or deployment succeeded (read the record, or the upstream jobs).
-"Delivery Evidence":
-  stage: deploy_production
-  before_script: []
-  interruptible: false
-  needs:
-    - job: "Staging Gate"
-      artifacts: true
-      optional: true
-    - job: "Staging E2E"
-      artifacts: true
-      optional: true
-    - job: "Deploy Production"
-      artifacts: true
-      optional: true
-  script:
+  # The one-page record of this delivery (commit, release, staging results, production result), written even when the deploy fails.
+  # It records and never gates.
+  after_script:
     - node scripts/git-ci/delivery-evidence.ts --gate gate-evidence/staging.json --e2e e2e-evidence/staging-e2e.json --deploy deploy-evidence/evidence.json --out delivery-evidence/summary.json
-  rules:
-    - if: '$CI_COMMIT_TAG'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-      when: always
   artifacts:
     when: always
     expire_in: 14 days
     paths:
+      - deploy-evidence/
       - delivery-evidence/
 
 "Rollback Production":
