@@ -5,6 +5,7 @@ import { PROTOCOL_VERSION } from "@reach-mcp/shared/wire";
 import { type AdminContext, type AdminRoutes, send } from "./admin-http.ts";
 import { ADMIN_API, RAW_LOG_PREFIX } from "./admin-routes.ts";
 import { endpointCatalog } from "./endpoint-catalog.ts";
+import { releaseVersion } from "./deployment-status.ts";
 import { buildHealth } from "./health.ts";
 import { DEFAULT_LOG_LIMITS, readLogs } from "./log-reader.ts";
 import { listRawLogs, RAW_LOG_MAX_BYTES, readRawLog } from "./raw-logs.ts";
@@ -56,9 +57,9 @@ const rawLog = ({ deps }: AdminContext, res: ServerResponse, pathname: string): 
 
 /** The GET-only views: each path answers 405 to any other method. */
 const VIEWS: Record<string, (ctx: AdminContext) => unknown> = {
-  [ADMIN_API.state]: (ctx) => ({ setup_mode: !ctx.deps.config.isActive(), health: buildHealth({ ...ctx.deps, uptimeSeconds: ctx.uptimeSeconds }), reverse_proxy_warning: ctx.deps.reverseProxyWarning?.() ?? null, runtime: { admin_autosave_debounce_ms: ctx.deps.config.runtimeSettings().admin_autosave_debounce_ms, admin_refresh_interval_ms: ctx.deps.config.runtimeSettings().admin_refresh_interval_ms } }),
+  [ADMIN_API.state]: (ctx) => ({ setup_mode: !ctx.deps.config.isActive(), health: { ...buildHealth({ ...ctx.deps, uptimeSeconds: ctx.uptimeSeconds }), version: releaseVersion(ctx.deps.deploymentStatusFile, ctx.deps.serverBuild) }, reverse_proxy_warning: ctx.deps.reverseProxyWarning?.() ?? null, runtime: { admin_autosave_debounce_ms: ctx.deps.config.runtimeSettings().admin_autosave_debounce_ms, admin_refresh_interval_ms: ctx.deps.config.runtimeSettings().admin_refresh_interval_ms } }),
   [ADMIN_API.deployment]: ({ deps }) => deploymentView({ serverBuild: deps.serverBuild, ...(deps.deploymentStatusFile === undefined ? {} : { statusFile: deps.deploymentStatusFile }), ...(deps.privateDir === undefined ? {} : { privateDir: deps.privateDir }), ...(deps.logsDir === undefined ? {} : { logsDir: deps.logsDir }) }),
-  [ADMIN_API.system]: ({ deps, uptimeSeconds }) => systemView(buildHealth({ ...deps, uptimeSeconds }), [...(deps.logsDir ? [{ name: "Logs", dir: deps.logsDir }] : []), ...(deps.artifactsDir ? [{ name: "Release artifacts", dir: deps.artifactsDir }] : [])]),
+  [ADMIN_API.system]: ({ deps, uptimeSeconds }) => systemView(buildHealth({ ...deps, uptimeSeconds }), [...(deps.logsDir ? [{ name: "Logs", dir: deps.logsDir }] : []), ...(deps.artifactsDir ? [{ name: "Release artifacts", dir: deps.artifactsDir }] : [])], releaseVersion(deps.deploymentStatusFile, deps.serverBuild)),
   [ADMIN_API.logs]: logsView,
   [ADMIN_API.endpoints]: ({ deps, uptimeSeconds }) => {
     const health = buildHealth({ ...deps, uptimeSeconds });
