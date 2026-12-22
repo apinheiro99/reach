@@ -74,7 +74,7 @@ test("release tag: only after the staging suite, on delivery branches, with the 
   assert.match(b, /extends: \.release-push/);
   assert.match(b, /stage: release/);
   assert.match(b, /- job: "Staging E2E"/);
-  assert.match(b, /scripts\/git-ci\/release-tag\.sh/);
+  assert.match(b, /tools\/ci\/release-tag\.sh/);
   assert.doesNotMatch(ci, /ci-tag-|-fail/);
   assert.doesNotMatch(ci, /sslVerify|GIT_SSL_NO_VERIFY|--insecure/i);
 });
@@ -187,7 +187,8 @@ test("production delivery: the runner only transports to the environment's contr
   assert.match(block("Rollback Production"), /node scripts\/git-ci\/remote-deploy\.ts rollback /);
   assert.doesNotMatch(ci, new RegExp(["192", "168"].join("\\.") + "\\.|\\b10\\.\\d+\\.\\d+\\.\\d+|\\b172\\.(1[6-9]|2\\d|3[01])\\."), "no private network literal in the pipeline");
   assert.doesNotMatch(ci, /^\s+REACH_DEPLOY_(HOST|USER|SSH_KEY_B64|KNOWN_HOSTS): (?!\$)|StrictHostKeyChecking|ssh-keyscan/m, "target data comes from CI variables, never a literal");
-  assert.doesNotMatch(ci, /docker (build|compose|push|run)|ssh |scp /, "no deployment logic in the YAML");
+  assert.doesNotMatch(ci.replace(block("Build Release"), ""), /docker (build|compose|push|run)|ssh |scp /, "no deployment logic in the YAML: only Build Release touches images");
+  assert.match(block("Build Release"), /docker push "\$CI_REGISTRY_IMAGE:\$CI_COMMIT_SHA"[\s\S]*RELEASE_IMAGE=/, "the image is built once and its digest handed to the deploys");
 });
 
 test("the staging gate runs after Deploy Staging on the same release, on delivery branches only, and both production deploys need it", () => {

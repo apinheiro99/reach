@@ -42,7 +42,7 @@ export function deploymentView(deps: { statusFile?: string; privateDir?: string;
 
 export function systemView(health: HealthSnapshot, directories: { name: string; dir: string }[]) {
   return {
-    server: { build: health.server_build, commit: health.repository_commit, uptime_seconds: health.uptime_seconds, config_active: health.config_active },
+    server: { build: health.server_build, version: health.version, commit: health.repository_commit, uptime_seconds: health.uptime_seconds, config_active: health.config_active },
     storage: directories.flatMap(({ name, dir }) => storageOf(name, dir) ?? []),
     services: { http: health.status === "ok", websocket: health.config_active, connected_clients: health.clients.connected },
     environment: { node: process.version, platform: `${process.platform} ${process.arch}`, cpus: os.availableParallelism(), memory_bytes: os.totalmem() },

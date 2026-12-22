@@ -1,6 +1,6 @@
 # Baseline CI: every validation job is blocking. Validation logic lives in package.json scripts.
 # Every validation job publishes a compact always-on summary artifact, including on failure.
-# Release tag vYYYY.MM.NNNNNN (the build id production shows): created only after staging passed, before production.
+# Release tag vYYYY.MM.NNNNNN, sequential (tools/ci/release-tag.sh): created only after staging passed; production shows it.
 # GitLab requirement: allow CI_JOB_TOKEN to push to this same repository.
 # GitHub publication: after a green default-branch pipeline, the "Publish GitHub" job pushes the exact tested commit and its green tag with the protected CI key when PUBLISH_GITHUB is "true" (otherwise the job reports it skipped); a publication failure blocks Deploy Production.
 # Delivery: the release is built only from a passing default-branch or Sprint-branch pipeline. Both deploy it to staging; the default branch deploys
@@ -156,9 +156,17 @@ default:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH =~ /^feature\/sprint-/'
 
+# The only build of the delivery: the verified release and its image, pushed once; staging and production pull that digest.
 "Build Release":
   extends: .release-push
   stage: package
+  services:
+    - docker:29-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_TLS_CERTDIR: /certs
+    DOCKER_CERT_PATH: /certs/client
   needs:
     - "Public Release Check"
     - "Lint"
@@ -170,16 +178,23 @@ default:
     - "Package Check"
     - "Release Build"
   script:
-    # The release identity is the version the green tag job gives this very pipeline (same grammar as .ci-tag), so the footer shows the Git tag.
+    - apt-get update -qq && apt-get install -qq -y --no-install-recommends docker.io >/dev/null
     - VERSION="v$(date -u -d "$CI_PIPELINE_CREATED_AT" +%Y.%m).$(printf "%06d" "$CI_PIPELINE_IID")"
     - node scripts/release.ts build --build-id "$VERSION" --repository-commit "$CI_COMMIT_SHA" --out release
     - node scripts/release.ts verify --out release
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - node deploy/prod/build-image.ts --release release --tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+    - echo "RELEASE_IMAGE=$(docker image inspect --format '{{index .RepoDigests 0}}' "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA")" > image.env
   artifacts:
     expire_in: 14 days
     paths:
       - release/
+    reports:
+      dotenv: image.env
 
-# The tag is the build id of the release that passed staging. Sprint-branch candidates are tagged too: they reach production.
+# The next sequential release number, given to the commit that passed staging: production shows it and the image gets it as a tag.
+# Sprint-branch candidates are tagged too: they reach production.
 "Release Tag":
   extends: .release-push
   stage: release
@@ -191,7 +206,7 @@ default:
     - job: "Staging E2E"
       artifacts: false
   script:
-    - scripts/git-ci/release-tag.sh
+    - tools/ci/release-tag.sh
   artifacts:
     reports:
       dotenv: release.env
@@ -341,6 +356,8 @@ default:
       artifacts: false
     - job: "Staging E2E"
       artifacts: false
+    - job: "Release Tag"
+      artifacts: true
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
@@ -352,10 +369,10 @@ default:
     - .deploy-release
     - .production
   needs:
+    - job: "Release Tag"
+      artifacts: true
     - job: "Build Release"
       artifacts: true
-    - job: "Release Tag"
-      artifacts: false
     - job: "Staging Gate"
       artifacts: false
     - job: "Staging E2E"

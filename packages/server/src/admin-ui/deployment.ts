@@ -41,10 +41,10 @@ function latestActionsCard(dep) {
 function releaseCard(dep, build) {
   const s = dep.status;
   const rows = !s.available ? [] : [
-    UI.row({ icon: "box", title: "Current version", aside: s.current.build_id }),
+    UI.row({ icon: "box", title: "Current version", aside: s.current.release_tag || s.current.build_id }),
     UI.row({ icon: "layers", title: "Commit", aside: s.current.repository_commit.slice(0, 7) }),
     UI.row({ icon: "clock", title: "Deployed", aside: ago(Date.parse(s.current.deployed_at)) }),
-    UI.row({ icon: "refresh", title: "Previous version", aside: s.previous ? s.previous.build_id : "None" }),
+    UI.row({ icon: "refresh", title: "Previous version", aside: s.previous ? s.previous.release_tag || s.previous.build_id : "None" }),
     UI.row({ icon: s.verification.ok ? "check-circle" : "alert", title: "Verification", aside: s.verification.ok ? UI.pill("Passed", "ok", "check") : UI.pill("Failed", "warn") })];
   return UI.card({ icon: "refresh", title: "Automatic Update", subtitle: "Automatic server updates and version management", children: [...deploymentFacts(dep, build), ...rows] });
 }

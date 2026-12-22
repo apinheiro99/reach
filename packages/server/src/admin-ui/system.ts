@@ -77,7 +77,7 @@ async function renderSystem(view) {
     const facts = (rows) => UI.el("div", {}, ...rows.map(([icon, title, aside]) => UI.row({ icon, title, aside })));
     const identity = UI.card({ children: [UI.el("div", { className: "sy-top" },
       UI.el("div", { className: "sy-brand" }, UI.el("img", { src: "/admin/assets/reach-logo.png", alt: "" }), UI.el("div", {}, UI.el("h2", { textContent: "REACH MCP Server" }), UI.el("p", { textContent: "Self-hosted MCP server for project orchestration and access control." }))),
-      facts([["layers", "Version", s.build], ["box", "Commit", s.commit ? s.commit.slice(0, 7) : "Not exposed"], ["clock", "Uptime", formatUptime(s.uptime_seconds)], ["check-circle", "Configuration", s.config_active ? "Active" : "Setup mode"]]))] });
+      facts([["layers", "Version", s.version], ["box", "Commit", s.commit ? s.commit.slice(0, 7) : "Not exposed"], ["clock", "Uptime", formatUptime(s.uptime_seconds)], ["check-circle", "Configuration", s.config_active ? "Active" : "Setup mode"]]))] });
 
     const storage = UI.card({ icon: "folder", title: "Storage", subtitle: "Directories the Server was configured with", children: d.storage.length
       ? d.storage.map((x) => { const used = x.total_bytes - x.free_bytes, pct = x.total_bytes ? (used / x.total_bytes) * 100 : 0;

@@ -15,6 +15,7 @@ const KEY = "PRIVATE-KEY-MARKER";
 const env = {
   REACH_DEPLOY_HOST: "target.example", REACH_DEPLOY_USER: "deployer", REACH_DEPLOY_ROOT: "/srv/reach", REACH_DEPLOY_SSH_KEY_B64: Buffer.from(KEY).toString("base64"),
   REACH_DEPLOY_KNOWN_HOSTS: "/pinned/known_hosts", REACH_PRIVATE_PATH: "/srv/reach/private", REACH_ADMIN_BIND: "127.0.0.1", REACH_ADMIN_ALLOW_FROM: "127.0.0.1,203.0.113.0/24", CI_PIPELINE_IID: "42",
+  RELEASE_IMAGE: "registry.example/reach@sha256:abc", CI_REGISTRY: "registry.example", CI_REGISTRY_USER: "ci", CI_REGISTRY_PASSWORD: "$REGISTRY-STDIN",
 };
 const REMOTE = "/tmp/reach-deploy.AbCd1234";
 
@@ -47,7 +48,10 @@ test("a deploy uses pinned SSH, runs the target's controller with the pipeline o
     assert.ok(!args.includes(KEY) && !args.includes(env.REACH_DEPLOY_SSH_KEY_B64), "the key is never an argument");
   }
   const controller = r.ssh().find((c) => c.includes("deploy.ts"))!;
-  assert.ok(controller.startsWith(`cd '${REMOTE}' && sudo -n bash scripts/deploy/install-host.sh '/srv/reach' && sudo -n node deploy/prod/deploy.ts 'deploy' '--state' '/srv/reach/state'`));
+  assert.match(controller, /'--image' 'registry\.example\/reach@sha256:abc'/);
+  assert.doesNotMatch(controller, /REGISTRY-STDIN|--release-tag/, "the password travels on stdin; staging has no release tag yet");
+  assert.match(controller, /docker logout 'registry\.example'/);
+  assert.ok(controller.startsWith(`cd '${REMOTE}' && sudo -n bash scripts/deploy/install-host.sh '/srv/reach' </dev/null && sudo -n docker login -u 'ci' --password-stdin 'registry.example' && { sudo -n node deploy/prod/deploy.ts 'deploy' '--state' '/srv/reach/state'`));
   assert.match(controller, /'--tunnel-binary' '\/srv\/reach\/bin\/tunnel-client' '--tunnel-dir' '\/srv\/reach\/tunnel'/);
   assert.match(controller, /'--order' '42'/);
   assert.ok(controller.includes(`'--release' '${REMOTE}/release'`));

@@ -748,3 +748,24 @@ test("a server-only (direct access) installation records tunnel off, and compose
   assert.deepEqual([status.tunnel, status.verification.checks.map((c: Untrusted) => c.name).includes("smoke-tunnel-ready")], ["off", false]);
   assert.ok(statSync(path.join(state, "status")).isDirectory(), "the directory exists before docker would bind-mount it");
 });
+
+test("a registry image is pulled, never built; the release tag becomes a second tag, the running image and the shown version", async () => {
+  const w = world();
+  const calls: string[] = [];
+  const composed: string[] = [];
+  const commit = "c".repeat(40);
+  const deps: Deps = {
+    ...w.deps,
+    run: (_cmd, args, env) => (args[0] === "compose" ? composed.push(env.REACH_IMAGE!) : calls.push(args.join(" "))),
+    http: async (url) => (url.endsWith("/release/manifest") ? { status: 200, body: JSON.stringify({ release: { build_id: "v-image", repository_commit: commit } }) } : { status: 401, body: "", challenge: "Bearer" }),
+    probe: () => true,
+  };
+  const state = path.join(base, "state-registry");
+  const image = "registry.example:5000/group/reach@sha256:abc";
+  const tagged = "registry.example:5000/group/reach:v2026.12.000007";
+  const result = await deploy(opts(w, release("v-image", commit), state, { image, releaseTag: "v2026.12.000007" }), deps);
+  assert.equal(result.exit, 0, JSON.stringify(result.evidence));
+  assert.deepEqual(calls, [`pull ${image}`, `tag ${image} ${tagged}`, `push ${tagged}`]);
+  assert.deepEqual(composed, [tagged]);
+  assert.equal(JSON.parse(readFileSync(path.join(state, "status", "server-status.json"), "utf8")).current.release_tag, "v2026.12.000007");
+});
