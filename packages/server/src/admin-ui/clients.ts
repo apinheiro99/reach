@@ -42,6 +42,7 @@ const matchesSearch = (c, text) => !text || [c.display_name, c.client_id, c.mach
 async function renderClients(view) {
   const ui = { search: "", filter: "all", data: null, editing: false, timer: 0 };
   let serverBuild = "";
+  let serverVersion = "";
   let serverProtocol = "";
   const stats = UI.el("div", {});
   const tableHost = UI.el("div", {});
@@ -99,8 +100,8 @@ async function renderClients(view) {
     const name = UI.identity({ badgeImageSrc: "/admin/assets/reach-logo.png", title: nameInput, subtitle: c.machine_uuid && c.machine_uuid !== c.client_id ? "UUID " + c.machine_uuid : "" });
     const detail = (text, tone) => { const d = UI.el("div", { className: "cl-detail", textContent: text }); if (tone) d.dataset.tone = tone; return d; };
     const conn = UI.el("div", { className: "cl-conn" }, UI.el("div", { className: "cl-conn-state" }, UI.pill(label, tone, icon)),
-      state === "incompatible" ? detail("Protocol " + (c.protocol_version ?? "missing") + " (build " + c.client_build + ") is not accepted by this Server (protocol " + serverProtocol + ", build " + serverBuild + "): update it to manage it again", "warn") : "",
-      detail((c.online ? "Connected · " + (c.connected_since ? since(c.connected_since) : "—") : "Last seen " + (c.last_seen ? ago(c.last_seen) : "—")) + (c.client_build && state !== "incompatible" ? " · build " + c.client_build : "")),
+      state === "incompatible" ? detail("Protocol " + (c.protocol_version ?? "missing") + " (build " + c.client_build + ") is not accepted by this Server (protocol " + serverProtocol + ", build " + serverBuild + ", version " + serverVersion + "): update it to manage it again", "warn") : "",
+      detail((c.online ? "Connected · " + (c.connected_since ? since(c.connected_since) : "—") : "Last seen " + (c.last_seen ? ago(c.last_seen) : "—")) + (c.client_build && state !== "incompatible" ? " · version " + c.client_version : "")),
       c.policy_refusal ? detail(refusalText(c.policy_refusal), "bad") : "",
       c.current_update ? detail(currentUpdateText(c.current_update), "warn") : "",
       c.last_update_result ? detail(lastUpdateText(c.last_update_result, !!c.current_update), c.last_update_result.state === "failed" ? "bad" : "ok") : "");
@@ -145,6 +146,7 @@ async function renderClients(view) {
     if (!r.ok) { say("error", "The Server did not answer"); return; }
     ui.data = r.json;
     serverBuild = r.json.server_build;
+    serverVersion = r.json.server_version || serverBuild;
     serverProtocol = r.json.server_protocol;
     draw();
   }
