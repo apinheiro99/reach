@@ -57,7 +57,7 @@ test("Projects: the config view carries policies and status facts but never a ke
 test("System: only facts the Server knows; storage is the configured directories; nothing is invented", async () => {
   const rt = await start({ artifacts: true });
   const system = await rt.get("/admin/api/system");
-  assert.deepEqual(system.server, { build: "v2026.11.000042", commit: "abcdef1234567890", uptime_seconds: 90, config_active: false });
+  assert.deepEqual(system.server, { build: "v2026.11.000042", version: "v2026.11.000042", commit: "abcdef1234567890", uptime_seconds: 90, config_active: false });
   assert.deepEqual(system.storage.map((s: { name: string }) => s.name), ["Release artifacts"], "a directory that does not exist is not reported (logs are created on first write)");
   assert.ok(system.storage[0].total_bytes > 0 && system.storage[0].free_bytes <= system.storage[0].total_bytes);
   assert.ok(!("tunnel" in system) && !("update" in system), "no tunnel or update telemetry is fabricated");
