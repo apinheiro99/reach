@@ -100,7 +100,7 @@ async function refreshVersion() {
   autosaveDebounceMs = r.json.runtime.admin_autosave_debounce_ms;
   if (r.json.runtime.admin_refresh_interval_ms !== refreshMs) { refreshMs = r.json.runtime.admin_refresh_interval_ms; arm(); }
   const h = r.json.health;
-  document.getElementById("version-text").textContent = h.server_build;
+  document.getElementById("version-text").textContent = h.version;
   document.getElementById("version").dataset.state = h.status === "ok" ? "ok" : "";
 }
 const every = (fn) => { pollFn = fn; arm(); };

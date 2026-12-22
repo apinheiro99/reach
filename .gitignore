@@ -20,3 +20,8 @@ ci-summary/
 .idea/
 .vscode/
 .npm/
+
+# CI test split work directories
+ci-plan/
+ci-results/
+ci-history/

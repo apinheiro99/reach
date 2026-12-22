@@ -62,7 +62,13 @@ export function remoteDeploy(request: Request, env: Record<string, string | unde
     controller.push("--private-path", need("REACH_PRIVATE_PATH"), "--admin-bind", need("REACH_ADMIN_BIND"), "--admin-allow-from", need("REACH_ADMIN_ALLOW_FROM"));
     controller.push(...(request.tunnelOff ? ["--tunnel", "off"] : ["--tunnel-binary", `${root}/bin/tunnel-client`, "--tunnel-dir", `${root}/tunnel`]));
   }
-  if (request.command === "deploy") controller.push("--order", need("CI_PIPELINE_IID"));
+  // The image was built and pushed once by "Build Release": the target only pulls it. Only production has a release tag (it follows staging).
+  let registry: { server: string; user: string; pass: string } | undefined;
+  if (request.command === "deploy") {
+    controller.push("--order", need("CI_PIPELINE_IID"), "--image", need("RELEASE_IMAGE"));
+    if (env.RELEASE_TAG) controller.push("--release-tag", env.RELEASE_TAG);
+    registry = { server: need("CI_REGISTRY"), user: need("CI_REGISTRY_USER"), pass: need("CI_REGISTRY_PASSWORD") };
+  }
 
   const local = mkdtempSync(path.join(tmpdir(), "reach-remote-"));
   try {
@@ -86,7 +92,17 @@ export function remoteDeploy(request: Request, env: Record<string, string | unde
       if (releaseDir !== undefined) controller.push("--release", `${dir}/${path.basename(releaseDir)}`);
       if (request.command !== "status") controller.push("--evidence", `${dir}/evidence.json`);
       const install = request.command === "status" ? "" : `sudo -n bash scripts/deploy/install-host.sh ${quote(root)} && `;
-      const { status } = ssh(`cd ${quote(dir)} && ${install}sudo -n node deploy/prod/deploy.ts ${controller.map(quote).join(" ")}`);
+      const run_controller = `sudo -n node deploy/prod/deploy.ts ${controller.map(quote).join(" ")}`;
+      let remote = `cd ${quote(dir)} && ${install}${run_controller}`;
+      let io: Parameters<Run>[2];
+      if (registry !== undefined) {
+        // The job's short-lived registry password travels on stdin and is forgotten by the target when the command ends.
+        const stdinFile = path.join(local, "registry");
+        writeFileSync(stdinFile, registry.pass, { mode: 0o600 });
+        io = { stdinFile };
+        remote = `cd ${quote(dir)} && ${install.replace(" && ", " </dev/null && ")}sudo -n docker login -u ${quote(registry.user)} --password-stdin ${quote(registry.server)} && { ${run_controller}; rc=$?; sudo -n docker logout ${quote(registry.server)}; exit $rc; }`;
+      }
+      const { status } = ssh(remote, io);
       if (request.evidence !== undefined) {
         // A refused or interrupted command writes no evidence: the controller's exit status stays the result.
         const evidence = ssh(`cat ${quote(`${dir}/evidence.json`)}`, { capture: true });

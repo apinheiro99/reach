@@ -66,11 +66,15 @@ export type Options = {
   privatePath?: string;
   containerUid?: number;
   deployerGid?: number;
+  /** The registry image of the release, built once elsewhere: it is pulled. Without it (a manual installation) the image is built here. */
+  image?: string;
+  /** The sequential release number (vYYYY.MM.NNNNNN): what the installation shows, and a second tag of the same image. */
+  releaseTag?: string;
   /** Monotonic pipeline sequence of the candidate. */
   order?: number;
 };
 /** `release_sha256` (digest of the release manifest) is recorded on every deploy so a rollback and the evidence can name the exact artifact; a record written before it existed simply lacks it. */
-type DeploymentRecord = { build_id: string; repository_commit: string; image: string; private_path: string | null; deployed_at: string | null; release_sha256?: string };
+type DeploymentRecord = { build_id: string; repository_commit: string; image: string; private_path: string | null; deployed_at: string | null; release_sha256?: string; release_tag?: string };
 type State = { schema_version: number; current: DeploymentRecord | null; previous: DeploymentRecord | null; deployment_order?: number; legacy?: { config?: string; proposal?: string } | null };
 
 const text = (v: unknown): v is string => typeof v === "string" && v !== "";
@@ -130,12 +134,12 @@ const readState = (dir: string): State => {
 function writeStatusAtomic(opts: Options, state: { current: DeploymentRecord; previous: DeploymentRecord | null; deployment_order?: number }, verification: { at: string; checks: Check[] }) {
   const dir = path.join(opts.state, STATUS_DIR);
   mkdirSync(dir, { recursive: true });
-  const record = (d: DeploymentRecord) => ({ build_id: d.build_id, repository_commit: d.repository_commit, image: d.image, deployed_at: d.deployed_at, private_path: d.private_path, ...(d.release_sha256 === undefined ? {} : { release_sha256: d.release_sha256 }) });
+  const record = (d: DeploymentRecord) => ({ build_id: d.build_id, repository_commit: d.repository_commit, image: d.image, deployed_at: d.deployed_at, private_path: d.private_path, ...(d.release_sha256 === undefined ? {} : { release_sha256: d.release_sha256 }), ...(d.release_tag === undefined ? {} : { release_tag: d.release_tag }) });
   const status = {
     schema_version: 1,
     tunnel: opts.serverOnly ? "off" : "secure-mcp-tunnel",
     current: record(state.current),
-    previous: state.previous === null ? null : { build_id: state.previous.build_id, repository_commit: state.previous.repository_commit },
+    previous: state.previous === null ? null : { build_id: state.previous.build_id, repository_commit: state.previous.repository_commit, ...(state.previous.release_tag === undefined ? {} : { release_tag: state.previous.release_tag }) },
     ...(state.deployment_order === undefined ? {} : { deployment_order: state.deployment_order }),
     verification: { at: verification.at, ok: verification.checks.every((c) => c.ok), checks: verification.checks.map(({ name, ok }) => ({ name, ok })) },
   };
@@ -424,10 +428,11 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     const problems = verifyRelease(opts.release as string);
     if (problems.length > 0) throw new Error(`release is not verified, nothing is deployed:\n${problems.join("\n")}`);
     const { release } = JSON.parse(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME), "utf8"));
-    const image = `${opts.imageRepo}:${release.build_id}`;
+    const repository = opts.image?.replace(/@.*$/, "").replace(/:[^:/]*$/, "");
+    const image = opts.image === undefined ? `${opts.imageRepo}:${release.build_id}` : opts.releaseTag === undefined ? opts.image : `${repository}:${opts.releaseTag}`;
     // The same release directory has the same manifest bytes in every environment: this digest in the STAGING and PRODUCTION evidence proves one artifact was promoted, never rebuilt.
     const release_sha256 = createHash("sha256").update(readFileSync(path.join(opts.release as string, SERVED_DIR, MANIFEST_NAME))).digest("hex");
-    const candidate: DeploymentRecord = { build_id: release.build_id, repository_commit: release.repository_commit, image, private_path: opts.privatePath as string, deployed_at: null, release_sha256 };
+    const candidate: DeploymentRecord = { build_id: release.build_id, repository_commit: release.repository_commit, image, private_path: opts.privatePath as string, deployed_at: null, release_sha256, ...(opts.releaseTag === undefined ? {} : { release_tag: opts.releaseTag }) };
     const state = readState(opts.state);
     const previousGood = state.current;
     assertNewer(opts, state);
@@ -436,7 +441,14 @@ export async function deploy(opts: Options, deps: Deps = defaultDeps()) {
     let outcome: { ok: boolean; checks: Check[] };
     try {
       if (!opts.serverOnly) assertInputFiles(opts);
-      buildImage({ releaseDir: opts.release as string, tag: image, docker: opts.docker });
+      if (opts.image === undefined) buildImage({ releaseDir: opts.release as string, tag: image, docker: opts.docker });
+      else {
+        deps.run(opts.docker, ["pull", opts.image], {});
+        if (image !== opts.image) {
+          deps.run(opts.docker, ["tag", opts.image, image], {});
+          deps.run(opts.docker, ["push", image], {});
+        }
+      }
       apply(deps, opts, candidate);
       outcome = await verify(deps, opts, candidate);
     } catch (error) {
@@ -513,7 +525,8 @@ export function parseArgs(argv: string[]): Options {
     if (!/^[1-9][0-9]*$/.test(flags.order)) throw new Error("--order must be a positive integer");
     return { order: Number(flags.order) };
   };
-  if (command === "deploy") return { command, ...opts, release: path.resolve(need("release")), ...tunnel(), ...policy(), ...order() };
+  const built = () => ({ ...(flags.image === undefined ? {} : { image: flags.image }), ...(flags["release-tag"] === undefined ? {} : { releaseTag: flags["release-tag"] }) });
+  if (command === "deploy") return { command, ...opts, release: path.resolve(need("release")), ...built(), ...tunnel(), ...policy(), ...order() };
   if (command === "rollback") return { command, ...opts, ...tunnel(), ...policy() };
   if (command === "status") return { command, ...opts };
   throw new Error("usage: deploy.ts deploy|rollback|status --state <dir> ... | bootstrap --private-path <dir> --deployer-gid <gid>");
