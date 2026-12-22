@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
+// @ts-expect-error plain JavaScript shared pipeline configuration
+import testConfig, { proofNames } from "../tools/ci/test-config.mjs";
 
 const ci = readFileSync(new URL("../.gitlab-ci.yml", import.meta.url), "utf8");
 
@@ -16,7 +18,7 @@ function block(name: string): string {
   return lines.slice(start, end).join("\n");
 }
 
-const validationJobs = ["Public Release Check", "Lint", "Type Check: Root", "Type Check: Shared", "Type Check: Client", "Type Check: Server", "Tests: Repository 1/3", "Tests: Repository 2/3", "Tests: Repository 3/3", "Tests: Shared", "Tests: Client", "Tests: Server", "Package Check", "Release Build", "Release Check 1/3", "Release Check 2/3", "Release Check 3/3"];
+const validationJobs = ["Public Release Check", "Lint", "Type Check: Root", "Type Check: Shared", "Type Check: Client", "Type Check: Server", "Package Check", "Release Build"];
 
 test("heavy validation runs only on main, Sprint delivery branches and explicit test/* branches", () => {
   const rules = block(".branch-push-only");
@@ -26,39 +28,31 @@ test("heavy validation runs only on main, Sprint delivery branches and explicit 
   assert.match(rules, /\^test\\\//);
   assert.match(rules, /- when: never/);
   assert.doesNotMatch(rules, /\^feat\\\/|\^fix\\\//, "ordinary work branches do not trigger heavy validation");
+  assert.match(block(".validate"), /extends: \.branch-push-only/);
   for (const job of validationJobs) {
     const b = block(job);
-    assert.match(b, /- \.branch-push-only/, `${job} must reuse the branch-push rules`);
-    assert.match(b, /- \.validation-summary/, `${job} must publish the always-on summary artifact`);
+    assert.match(b, /extends: \.validate/, `${job} must reuse the validation template`);
     assert.match(b, /node scripts\/validation-summary\.ts "/, `${job} must run through the summary wrapper`);
     assert.doesNotMatch(b, /allow_failure/, `${job} must stay blocking`);
-    assert.match(b, /stage: validate/);
   }
 });
 
-test("repository validation shards every root test exactly once", () => {
-  const jobs = ["Tests: Repository 1/3", "Tests: Repository 2/3", "Tests: Repository 3/3"];
-  const text = jobs.map(block).join("\n");
-  const files = readdirSync(new URL(".", import.meta.url)).filter((f) => f.endsWith(".test.ts")).sort();
-  for (const file of files) {
-    const escaped = file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    assert.equal((text.match(new RegExp(escaped, "g")) ?? []).length, 1, `${file} belongs to exactly one repository shard`);
-  }
+test("every test is run by the shared split: all files, and each release proof once", () => {
+  assert.match(block("test-plan"), /node tools\/ci\/test-split\.mjs plan/);
+  assert.match(block("Tests"), /strategy: depend/);
+  assert.match(block("Tests"), /needs: \["test-plan", "Release Build"\]/);
+  const files = testConfig.groups.unit.list();
+  for (const file of readdirSync(new URL(".", import.meta.url)).filter((f) => f.endsWith(".test.ts"))) assert.ok(files.includes(`tests/${file}`), `${file} is listed`);
+  const source = readFileSync(new URL("./release/release-build.test.ts", import.meta.url), "utf8");
+  const declared = source.match(/^\s*(test|it)(\.\w+)?\(/gm) ?? [];
+  assert.equal(proofNames().length, declared.length, "a release proof declared another way would be silently skipped");
 });
 
-test("release validation builds once and fans the same artifact out to three independent proof jobs", () => {
+test("release validation builds once and the proofs reuse that artifact", () => {
   const build = block("Release Build");
-  assert.match(build, /scripts\/release\.ts build/);
+  assert.equal((ci.match(/--out \.release-test/g) ?? []).length, 1, "validation builds the expensive release once");
   assert.match(build, /- \.release-test\//);
-  assert.equal((build.match(/scripts\/release\.ts build/g) ?? []).length, 1, "validation builds the expensive release once before fan-out");
-  for (const job of ["Release Check 1/3", "Release Check 2/3", "Release Check 3/3"]) assert.doesNotMatch(block(job), /scripts\/release\.ts build/, `${job} reuses the prebuilt release`);
-  for (const job of ["Release Check 1/3", "Release Check 2/3", "Release Check 3/3"]) {
-    const b = block(job);
-    assert.match(b, /job: "Release Build"/);
-    assert.match(b, /artifacts: true/);
-    assert.match(b, /REACH_RELEASE_TEST_OUT/);
-    assert.match(b, /--test-name-pattern=/);
-  }
+  assert.deepEqual(testConfig.groups.release.needs, ["Release Build"]);
 });
 
 test("type checking is split across root and the three workspaces", () => {
@@ -68,8 +62,8 @@ test("type checking is split across root and the three workspaces", () => {
   }
 });
 
-test("the shared summary template publishes ci-summary on success and failure", () => {
-  const b = block(".validation-summary");
+test("the validation template publishes ci-summary on success and failure", () => {
+  const b = block(".validate");
   assert.match(b, /when: always/);
   assert.match(b, /expire_in: 14 days/);
   assert.match(b, /- ci-summary\//);
@@ -78,7 +72,7 @@ test("the shared summary template publishes ci-summary on success and failure", 
 test("release tag: only after the staging suite, on delivery branches, with the job token and no result tags", () => {
   const b = block("Release Tag");
   assert.match(b, /extends: \.release-push/);
-  assert.match(b, /stage: tag/);
+  assert.match(b, /stage: release/);
   assert.match(b, /- job: "Staging E2E"/);
   assert.match(b, /scripts\/git-ci\/release-tag\.sh/);
   assert.doesNotMatch(ci, /ci-tag-|-fail/);
@@ -93,8 +87,8 @@ test("CI has no dependency on any external project", () => {
 
 test("production delivery: the release job needs every validation job; the default branch deploys automatically and Sprint branches through Deploy Candidate, while Task branches stop after validation", () => {
   const release = block("Build Release");
-  for (const job of validationJobs) assert.match(release, new RegExp(`- "${job}"`), `Build Release must need ${job}`);
-  assert.match(release, /stage: release/);
+  for (const job of [...validationJobs, "Tests"]) assert.match(release, new RegExp(`- "${job}"`), `Build Release must need ${job}`);
+  assert.match(release, /stage: package/);
   assert.match(release, /VERSION="v\$\(date -u -d "\$CI_PIPELINE_CREATED_AT" \+%Y\.%m\)\.\$\(printf "%06d" "\$CI_PIPELINE_IID"\)"/, "the release version is the release tag");
   assert.match(release, /--build-id "\$VERSION" --repository-commit "\$CI_COMMIT_SHA"/, "the release identity is the Git tag version");
   assert.match(release, /extends: \.release-push/);
@@ -142,18 +136,18 @@ function needsOf(job: string): string[] {
 }
 
 test("the delivery order is exactly these stages, and every job sits in the stage that names its step", () => {
-  assert.deepEqual(stageList(), ["validate", "release", "deploy_staging", "verify_staging", "e2e_staging", "tag", "publish", "deploy_production", "evidence"]);
+  assert.deepEqual(stageList(), ["precheck", "validate", "package", "deploy_staging", "e2e_staging", "release", "deploy_production"]);
   const expected: Record<string, string> = {
-    "Release Tag": "tag",
-    "Build Release": "release",
-    "Publish GitHub": "publish",
+    "Release Tag": "release",
+    "Build Release": "package",
+    "Publish GitHub": "release",
     "Deploy Staging": "deploy_staging",
-    "Staging Gate": "verify_staging",
+    "Staging Gate": "e2e_staging",
     "Staging E2E": "e2e_staging",
     "Deploy Production": "deploy_production",
     "Deploy Candidate": "deploy_production",
     "Rollback Production": "deploy_production",
-    "Delivery Evidence": "evidence",
+    "Delivery Evidence": "deploy_production",
   };
   for (const job of validationJobs) expected[job] = "validate";
   for (const [job, stage] of Object.entries(expected)) assert.equal(stageOf(job), stage, `${job} belongs to ${stage}`);
@@ -253,7 +247,7 @@ test("the delivery record is built after the gates and the production deploy, ru
   assert.match(b, /- delivery-evidence\//);
   assert.doesNotMatch(b, /remote-deploy|ssh |docker|tags:|resource_group|environment:/, "no deployment, no target access");
   assert.doesNotMatch(b, /when: manual/, "never a click");
-  assert.match(b, /stage: evidence/, "the last stage");
+  assert.match(b, /stage: deploy_production/, "the last stage");
   assert.doesNotMatch(b, /allow_failure/, "evidence is a collector, not an exception to the stage order");
   assert.match(ci, /green Delivery Evidence means the record was written, NOT that validation or deployment succeeded/, "its role is explicit in the pipeline file");
 });
@@ -264,17 +258,17 @@ test("runner routing: every job runs on the logical reach tag, none names a host
 });
 
 const gitgateConfig = JSON.parse(readFileSync(new URL("../.gitgate.json", import.meta.url), "utf8")) as Record<string, unknown>;
-const publishScript = readFileSync(new URL("../scripts/git-ci/publish-github.sh", import.meta.url), "utf8");
+const publishScript = readFileSync(new URL("../tools/ci/publish-github.sh", import.meta.url), "utf8");
 
 test("GitHub publication is CI-owned: after the release tag, default branch only, skipped unless enabled", () => {
   const b = block("Publish GitHub");
-  assert.match(b, /stage: publish/);
+  assert.match(b, /stage: release/);
   assert.match(b, /\$CI_COMMIT_TAG'\n\s+when: never/, "never for a tag pipeline");
   assert.match(b, /\$CI_PIPELINE_SOURCE == "push" && \$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH'\n/);
   assert.doesNotMatch(b, /feature\/|when: manual|allow_failure|tags:/);
-  assert.match(b, /REACH_PUBLISH_GITHUB" != "true"/);
+  assert.match(b, /PUBLISH_GITHUB" != "true"/);
   assert.match(b, /- job: "Release Tag"/);
-  assert.match(b, /scripts\/git-ci\/publish-github\.sh/);
+  assert.match(b, /tools\/ci\/publish-github\.sh/);
 });
 
 test("the publish script: pinned host, no force, nothing hardcoded", () => {
@@ -300,12 +294,10 @@ test("GitGate is governance-only for REACH: no mirror or publication, branch and
   assert.ok(gitgateConfig["branch_prefix"]);
 });
 
-test("jobs that run a real Client get the CI-only machine id prerequisite from one shared template, and no other job does", () => {
-  const tpl = block(".real-client-tests");
-  assert.match(tpl, /- npm ci( [^\n]*)?\n\s+- node scripts\/git-ci\/ensure-machine-id\.ts/);
-  for (const job of ["Tests: Repository 1/3", "Tests: Repository 2/3", "Tests: Repository 3/3", "Tests: Shared", "Tests: Client", "Tests: Server", "Release Check 1/3", "Release Check 2/3", "Release Check 3/3"]) assert.match(block(job), /- \.real-client-tests/, `${job} runs real Clients`);
-  for (const job of ["Public Release Check", "Lint", "Type Check: Root", "Type Check: Shared", "Type Check: Client", "Type Check: Server", "Package Check", "Release Build"]) assert.doesNotMatch(block(job), /real-client-tests/);
-  assert.doesNotMatch(ci, /machine-id\.ts[\s\S]*machine-id\.ts/, "the prerequisite is wired once, not copied per job");
+test("only the test groups get the CI-only machine id prerequisite", () => {
+  assert.deepEqual(testConfig.groups.unit.setup, ["node scripts/git-ci/ensure-machine-id.ts"]);
+  assert.deepEqual(testConfig.groups.release.setup, ["node scripts/git-ci/ensure-machine-id.ts"]);
+  assert.doesNotMatch(ci, /machine-id\.ts/, "the prerequisite lives in the test configuration");
   const prod = readFileSync(new URL("../packages/client/src/machine-identity.ts", import.meta.url), "utf8");
   assert.doesNotMatch(prod, /process\.env|hostname|randomUUID|CI_MACHINE_ID/, "production resolution has no environment, hostname or CI fallback");
 });

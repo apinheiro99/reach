@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 
-const SCRIPT = path.join(import.meta.dirname, "..", "scripts", "git-ci", "publish-github.sh");
+const SCRIPT = path.join(import.meta.dirname, "..", "tools", "ci", "publish-github.sh");
 const TAG = "v2026.11.000042";
 const IDENTITY = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" };
 
@@ -30,7 +30,7 @@ function scene() {
   const sha = git(work, "rev-parse", "HEAD");
   git(work, "tag", TAG, sha);
   git(work, "push", "origin", "main", `refs/tags/${TAG}`);
-  const env = { PATH: process.env.PATH ?? "", CI_COMMIT_SHA: sha, CI_PIPELINE_CREATED_AT: "2026-11-23T10:00:00Z", CI_PIPELINE_IID: "42", GITHUB_SSH_KEY_B64: "eA==", REACH_GITHUB_REPOSITORY: github };
+  const env = { PATH: process.env.PATH ?? "", CI_COMMIT_SHA: sha, CI_PIPELINE_CREATED_AT: "2026-11-23T10:00:00Z", CI_PIPELINE_IID: "42", GITHUB_SSH_KEY_B64: "eA==", GITHUB_REPOSITORY: github, RELEASE_TAG: TAG };
   const run = (extra: Record<string, string> = {}) => spawnSync("bash", [SCRIPT], { cwd: work, encoding: "utf8", env: { ...env, ...extra } });
   return { github, work, sha, run };
 }
