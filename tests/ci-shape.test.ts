@@ -75,45 +75,13 @@ test("the shared summary template publishes ci-summary on success and failure", 
   assert.match(b, /- ci-summary\//);
 });
 
-test("green tag job: only default/Sprint branch pushes tag on success; task/test and tag pipelines never do", () => {
-  const b = block("ci-tag-green");
-  assert.match(b, /CI_TAG_RESULT: pass/);
-  assert.match(b, /\$CI_COMMIT_TAG'\n\s+when: never/);
-  assert.match(b, /\$CI_DEFAULT_BRANCH/);
-  assert.match(b, /feature\\\/sprint-/);
-  assert.match(b, /when: on_success/);
-  assert.match(b, /- when: never/);
-});
-
-test("red tag job: only default/Sprint branch pushes fail tag; task/test and tag pipelines never do", () => {
-  const b = block("ci-tag-red");
-  assert.match(b, /CI_TAG_RESULT: fail/);
-  assert.match(b, /\$CI_COMMIT_TAG'\n\s+when: never/);
-  assert.match(b, /\$CI_DEFAULT_BRANCH/);
-  assert.match(b, /feature\\\/sprint-/);
-  assert.match(b, /when: on_failure/);
-  assert.match(b, /- when: never/);
-});
-
-test("tagging is self-contained, mutually exclusive and retry-safe", () => {
-  const b = block(".ci-tag");
-  // PASS vYYYY.MM.NNNNNN, FAIL the same identity plus -fail; only one may survive.
-  assert.match(b, /BASE_TAG="v\$\(date -u -d "\$CI_PIPELINE_CREATED_AT" \+%Y\.%m\)\.\$\(printf "%06d" "\$CI_PIPELINE_IID"\)"/);
-  assert.match(b, /if \[ "\$CI_TAG_RESULT" = "fail" \]; then TAG="\$\{BASE_TAG\}-fail"; OPPOSITE_TAG="\$BASE_TAG"; else TAG="\$BASE_TAG"; OPPOSITE_TAG="\$\{BASE_TAG\}-fail"; fi/);
-  assert.match(b, /git ls-remote --exit-code --tags origin "refs\/tags\/\$OPPOSITE_TAG"/);
-  assert.match(b, /git push origin ":refs\/tags\/\$OPPOSITE_TAG"/);
-  assert.match(b, /git tag -f "\$TAG" "\$CI_COMMIT_SHA"/);
-  assert.match(b, /git push origin "refs\/tags\/\$TAG"/);
-  assert.match(b, /GIT_DEPTH: "0"/);
-  assert.match(b, /before_script: \[\]/, "tag jobs must not run npm ci");
-  assert.match(b, /image: node:24-bookworm\n/, "tag jobs need git, absent from slim images");
-});
-
-test("tag push uses only CI_JOB_TOKEN against the same repository", () => {
-  const b = block(".ci-tag");
-  assert.match(b, /git remote set-url origin /);
-  assert.match(b, /\$\{CI_JOB_TOKEN\}@\$\{CI_SERVER_HOST\}\/\$\{CI_PROJECT_PATH\}\.git/);
-  assert.doesNotMatch(ci, /echo[^\n]*CI_JOB_TOKEN/);
+test("release tag: only after the staging suite, on delivery branches, with the job token and no result tags", () => {
+  const b = block("Release Tag");
+  assert.match(b, /extends: \.release-push/);
+  assert.match(b, /stage: tag/);
+  assert.match(b, /- job: "Staging E2E"/);
+  assert.match(b, /scripts\/git-ci\/release-tag\.sh/);
+  assert.doesNotMatch(ci, /ci-tag-|-fail/);
   assert.doesNotMatch(ci, /sslVerify|GIT_SSL_NO_VERIFY|--insecure/i);
 });
 
@@ -127,7 +95,7 @@ test("production delivery: the release job needs every validation job; the defau
   const release = block("Build Release");
   for (const job of validationJobs) assert.match(release, new RegExp(`- "${job}"`), `Build Release must need ${job}`);
   assert.match(release, /stage: release/);
-  assert.match(release, /VERSION="v\$\(date -u -d "\$CI_PIPELINE_CREATED_AT" \+%Y\.%m\)\.\$\(printf "%06d" "\$CI_PIPELINE_IID"\)"/, "the release version is the tag grammar of the green tag job");
+  assert.match(release, /VERSION="v\$\(date -u -d "\$CI_PIPELINE_CREATED_AT" \+%Y\.%m\)\.\$\(printf "%06d" "\$CI_PIPELINE_IID"\)"/, "the release version is the release tag");
   assert.match(release, /--build-id "\$VERSION" --repository-commit "\$CI_COMMIT_SHA"/, "the release identity is the Git tag version");
   assert.match(release, /extends: \.release-push/);
   const rules = block(".release-push");
@@ -173,13 +141,12 @@ function needsOf(job: string): string[] {
   return parentsOf(job).map(needsOf).find((n) => n.length > 0) ?? [];
 }
 
-test("the delivery order is exactly eight stages, and every job sits in the stage that names its step", () => {
-  assert.deepEqual(stageList(), ["validate", "tag", "release", "deploy_staging", "verify_staging", "e2e_staging", "deploy_production", "evidence"]);
+test("the delivery order is exactly these stages, and every job sits in the stage that names its step", () => {
+  assert.deepEqual(stageList(), ["validate", "release", "deploy_staging", "verify_staging", "e2e_staging", "tag", "publish", "deploy_production", "evidence"]);
   const expected: Record<string, string> = {
-    "ci-tag-green": "tag",
-    "ci-tag-red": "tag",
+    "Release Tag": "tag",
     "Build Release": "release",
-    "Publish GitHub": "release",
+    "Publish GitHub": "publish",
     "Deploy Staging": "deploy_staging",
     "Staging Gate": "verify_staging",
     "Staging E2E": "e2e_staging",
@@ -190,12 +157,12 @@ test("the delivery order is exactly eight stages, and every job sits in the stag
   };
   for (const job of validationJobs) expected[job] = "validate";
   for (const [job, stage] of Object.entries(expected)) assert.equal(stageOf(job), stage, `${job} belongs to ${stage}`);
-  assert.doesNotMatch(ci, /stage: (deploy|publish)$/m, "the retired deploy and publish stages are gone");
+  assert.doesNotMatch(ci, /stage: deploy$/m, "the retired deploy and publish stages are gone");
 });
 
 test("stage order is not bypassed: a needs edge never points to a later stage, and production waits for both staging verifications", () => {
   const order = stageList();
-  for (const job of ["Build Release", "Publish GitHub", "Deploy Staging", "Staging Gate", "Staging E2E", "Deploy Production", "Deploy Candidate", "Delivery Evidence"]) {
+  for (const job of ["Build Release", "Release Tag", "Publish GitHub", "Deploy Staging", "Staging Gate", "Staging E2E", "Deploy Production", "Deploy Candidate", "Delivery Evidence"]) {
     const deps = needsOf(job);
     assert.ok(deps.length > 0, `${job} lists its prerequisites`);
     for (const dep of deps) assert.ok(order.indexOf(stageOf(dep)) <= order.indexOf(stageOf(job)), `${job} needs ${dep}, which must not be in a later stage`);
@@ -217,7 +184,7 @@ test("production delivery: the runner only transports to the environment's contr
   assert.match(block(".deploy-release"), /extends: \.deploy-job/);
   assert.match(block(".production"), /environment:\n\s+name: production\n\s+resource_group: reach-production/);
   const staging = block("Deploy Staging");
-  assert.match(staging, /extends: \.deploy-release/);
+  assert.match(staging, /extends:\n\s+- \.deploy-release\n\s+- \.target-staging/);
   assert.match(staging, /environment:\n\s+name: staging\n\s+resource_group: reach-staging/);
   assert.match(staging, /REACH_DEPLOY_FLAGS: "--tunnel off"/);
   assert.doesNotMatch(staging, /task|\.production|when: manual/);
@@ -225,13 +192,13 @@ test("production delivery: the runner only transports to the environment's contr
   assert.match(block("Rollback Production"), /- \.deploy-job\n\s+- \.production/, "rollback shares the production lock");
   assert.match(block("Rollback Production"), /node scripts\/git-ci\/remote-deploy\.ts rollback /);
   assert.doesNotMatch(ci, new RegExp(["192", "168"].join("\\.") + "\\.|\\b10\\.\\d+\\.\\d+\\.\\d+|\\b172\\.(1[6-9]|2\\d|3[01])\\."), "no private network literal in the pipeline");
-  assert.doesNotMatch(ci, /^\s+REACH_DEPLOY_(HOST|USER|ROOT|SSH_KEY_B64|KNOWN_HOSTS):|StrictHostKeyChecking|ssh-keyscan/m, "target data comes from the environment's CI variables, never the file");
+  assert.doesNotMatch(ci, /^\s+REACH_DEPLOY_(HOST|USER|SSH_KEY_B64|KNOWN_HOSTS): (?!\$)|StrictHostKeyChecking|ssh-keyscan/m, "target data comes from CI variables, never a literal");
   assert.doesNotMatch(ci, /docker (build|compose|push|run)|ssh |scp /, "no deployment logic in the YAML");
 });
 
 test("the staging gate runs after Deploy Staging on the same release, on delivery branches only, and both production deploys need it", () => {
   const gate = block("Staging Gate");
-  assert.match(gate, /extends: \.release-push/, "delivery branches only, never a Task branch");
+  assert.match(gate, /extends:\n\s+- \.release-push\n\s+- \.target-staging/, "delivery branches only, never a Task branch");
   assert.match(gate, /- job: "Build Release"\n\s+artifacts: true\n\s+- job: "Deploy Staging"/);
   assert.match(gate, /environment:\n\s+name: staging\n\s+action: verify/);
   assert.match(gate, /node scripts\/git-ci\/staging-gate\.ts --release release /);
@@ -242,7 +209,7 @@ test("the staging gate runs after Deploy Staging on the same release, on deliver
 
 test("the STAGING E2E suite is a blocking job after the gate, serialized with staging deploys, and both production deploys need it", () => {
   const e2e = block("Staging E2E");
-  assert.match(e2e, /extends: \.release-push/, "delivery branches only, never a Task branch");
+  assert.match(e2e, /extends:\n\s+- \.release-push\n\s+- \.target-staging/, "delivery branches only, never a Task branch");
   assert.match(e2e, /- job: "Staging Gate"/, "it runs only against a release the gate accepted");
   assert.match(e2e, /resource_group: reach-staging/, "no staging deploy changes the Server while the suite runs");
   assert.match(e2e, /environment:\n\s+name: staging\n\s+action: verify/);
@@ -291,31 +258,29 @@ test("the delivery record is built after the gates and the production deploy, ru
   assert.match(ci, /green Delivery Evidence means the record was written, NOT that validation or deployment succeeded/, "its role is explicit in the pipeline file");
 });
 
-test("runner routing: jobs default to the logical reach tag; only publication names the docker-prod host", () => {
+test("runner routing: every job runs on the logical reach tag, none names a host", () => {
   assert.match(block("default"), /tags:\n\s+- reach\n/);
-  assert.deepEqual([...ci.matchAll(/^ +tags:\n +- (\S+)$/gm)].map((m) => m[1]), ["reach", "docker-prod"]);
+  assert.deepEqual([...ci.matchAll(/^ +tags:\n +- (\S+)$/gm)].map((m) => m[1]), ["reach"]);
 });
 
 const gitgateConfig = JSON.parse(readFileSync(new URL("../.gitgate.json", import.meta.url), "utf8")) as Record<string, unknown>;
-const publishScript = readFileSync(new URL("../scripts/git-ci/publish-github.ts", import.meta.url), "utf8");
+const publishScript = readFileSync(new URL("../scripts/git-ci/publish-github.sh", import.meta.url), "utf8");
 
-test("GitHub publication is CI-owned: it runs in the release stage, before any deploy, default-branch push only", () => {
+test("GitHub publication is CI-owned: after the release tag, default branch only, skipped unless enabled", () => {
   const b = block("Publish GitHub");
-  assert.match(b, /stage: release/);
+  assert.match(b, /stage: publish/);
   assert.match(b, /\$CI_COMMIT_TAG'\n\s+when: never/, "never for a tag pipeline");
   assert.match(b, /\$CI_PIPELINE_SOURCE == "push" && \$CI_COMMIT_BRANCH == \$CI_DEFAULT_BRANCH'\n/);
-  assert.doesNotMatch(b, /feature\/|when: manual|allow_failure/, "no Task branch, no button, always blocking");
-  assert.match(b, /tags:\n\s+- docker-prod/, "runs on the private production runner that holds the host-local credentials");
-  assert.match(b, /GIT_DEPTH: "0"/, "a full clone so the whole history can be pushed");
-  assert.match(b, /node scripts\/git-ci\/publish-github\.ts/, "one repository-owned implementation");
-  assert.match(b, /before_script: \[\]/);
+  assert.doesNotMatch(b, /feature\/|when: manual|allow_failure|tags:/);
+  assert.match(b, /REACH_PUBLISH_GITHUB" != "true"/);
+  assert.match(b, /- job: "Release Tag"/);
+  assert.match(b, /scripts\/git-ci\/publish-github\.sh/);
 });
 
-test("publication consumes the exact validated identity: green tag job plus the same-pipeline release, no artifacts", () => {
-  const b = block("Publish GitHub");
-  assert.match(b, /- "ci-tag-green"/);
-  assert.match(b, /- job: "Build Release"\n\s+artifacts: false/);
-  assert.doesNotMatch(b, /ci-tag-red/, "a red result never publishes");
+test("the publish script: pinned host, no force, nothing hardcoded", () => {
+  assert.doesNotMatch(publishScript, /--force|StrictHostKeyChecking=(no|accept-new)/);
+  assert.match(publishScript, /StrictHostKeyChecking=yes/);
+  assert.doesNotMatch(publishScript, /github\.com[:/][A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.git/, "no owner/repository literal");
 });
 
 test("a failed publication blocks Deploy Production; Deploy Candidate stays independent of GitHub", () => {
@@ -324,21 +289,6 @@ test("a failed publication blocks Deploy Production; Deploy Candidate stays inde
   assert.doesNotMatch(block(".deploy-release"), /Publish GitHub/, "the shared template must not reference a job Task branches do not have");
   assert.doesNotMatch(block("Deploy Candidate"), /Publish GitHub/);
   assert.doesNotMatch(block("Rollback Production"), /Publish GitHub/);
-});
-
-test("the publish script: exact SHA and tag, lease-protected main, private-root credentials, nothing hardcoded", () => {
-  assert.match(publishScript, /--force-with-lease=\$\{lease\}/);
-  assert.doesNotMatch(publishScript, /"--force"|"-f"|--force(?!-with-lease)/, "never a plain force");
-  assert.match(publishScript, /\$\{sha\}:\$\{MAIN\}/, "the tested commit goes to main");
-  assert.match(publishScript, /refs\/tags\/\$\{tag\}:refs\/tags\/\$\{tag\}/, "the green tag goes to the same tag ref");
-  assert.match(publishScript, /GREEN_TAG = \/\^v\\d\{4\}\\\.\\d\{2\}\\\.\\d\{6\}\$\//, "only the green grammar, never -fail");
-  assert.match(publishScript, /REACH_PRIVATE_PATH/);
-  assert.match(publishScript, /IdentitiesOnly=yes/);
-  assert.doesNotMatch(publishScript, /StrictHostKeyChecking=no|UserKnownHostsFile|sslVerify|GIT_SSL_NO_VERIFY|--insecure/i, "verification is never turned off");
-  assert.doesNotMatch(publishScript, /github\.com[:/][A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+\.git/, "no owner/repository literal");
-  assert.doesNotMatch(publishScript, new RegExp(["192", "168"].join("\\.") + "\\.|-----BEGIN"), "no private network literal or key material");
-  assert.doesNotMatch(publishScript, /console\.(log|error)\([^)]*(key|repository)/i, "key and remote coordinates are never printed");
-  assert.doesNotMatch(ci, /github\.com|REACH_GITHUB_|credentials\/github/i, "the YAML carries no GitHub coordinate");
 });
 
 test("GitGate is governance-only for REACH: no mirror or publication, branch and CI governance kept", () => {

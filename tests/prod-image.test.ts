@@ -85,7 +85,7 @@ test("Compose runs a built image and mounts exactly ONE private directory at /re
   assert.doesNotMatch(yaml, /^\s*build:/m, "Compose never builds from source");
   assert.match(yaml, /image: \$\{REACH_IMAGE:\?/);
   assert.match(yaml, /restart: unless-stopped/);
-  assert.match(yaml, /container_name: \$\{REACH_CONTAINER_NAME:-reach-server\}/, "the container has the clean name reach-server by default");
+  assert.match(yaml, /container_name: \$\{REACH_CONTAINER_NAME:-reach\}/, "the container has the project name by default");
   const volumes = [...yaml.matchAll(/^\s+- (\$\{REACH_[A-Z_]+:\?[^}]*\}:[^\s]+)$/gm)].map((m) => m[1]!.replace(/\$\{(REACH_[A-Z_]+):\?[^}]*\}/, "$1"));
   assert.deepEqual(volumes, ["REACH_PRIVATE_PATH:/reach-private", "REACH_STATUS_PATH:/reach-deployment:ro"], "one Server persistence mount plus the controller status directory, read-only; no legacy config, proposal or log mounts");
   assert.equal((yaml.match(/^\s+- \$\{REACH_[A-Z_]+:\?/gm) ?? []).length, 2, "no other mount");

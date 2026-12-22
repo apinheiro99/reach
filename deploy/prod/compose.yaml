@@ -4,14 +4,14 @@
 # replaced by container-local storage. Variables come from the root .env (copy .env.example): docker compose --env-file .env -f deploy/prod/compose.yaml up -d
 # This file is the Server alone (a direct-access installation). An installation reached through the Secure MCP Tunnel adds compose.tunnel.yaml:
 #   docker compose --env-file .env -f deploy/prod/compose.yaml -f deploy/prod/compose.tunnel.yaml up -d
-# The container is named reach-server (override with REACH_CONTAINER_NAME); the Compose project name stays the controller's.
+# The container is named reach (override with REACH_CONTAINER_NAME); the Compose project name stays the controller's.
 # Two published ports: 8787 serves MCP, Client WSS, health and the public release downloads and is published on all host addresses by
 # default so Client machines can reach it (REACH_BIND narrows it); 8788 serves only the Web UI and admin API and has no login of its own: the operator
 # must set REACH_ADMIN_BIND (the host address it is published on) and REACH_ADMIN_ALLOW_FROM (the direct peers the Server admits); neither
 # has a default. Nothing else listens.
 services:
   reach-server:
-    container_name: ${REACH_CONTAINER_NAME:-reach-server}
+    container_name: ${REACH_CONTAINER_NAME:-reach}
     image: ${REACH_IMAGE:?set REACH_IMAGE to the tag produced by build-image.ts}
     restart: unless-stopped
     volumes:
