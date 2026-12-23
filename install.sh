@@ -14,9 +14,14 @@ state="${REACH_STATE_PATH:-}"
 if [ -z "$state" ]; then
   if [ -d /srv/reach-deploy/state ]; then state=/srv/reach-deploy/state; else state="$HOME/.local/state/reach-deploy"; fi
 fi
-# The Admin plane has no login: by default only this host reaches it (the peer it sees is the Docker bridge).
+# The Admin plane has no login. By default it is published on this host's loopback only, so the publication is the limit;
+# publishing it anywhere else needs an explicit list of who may reach it.
 admin_bind="${REACH_ADMIN_BIND:-127.0.0.1}"
-admin_allow="${REACH_ADMIN_ALLOW_FROM:-172.16.0.0/12}"
+admin_allow="${REACH_ADMIN_ALLOW_FROM:-}"
+if [ -z "$admin_allow" ]; then
+  [ "$admin_bind" = 127.0.0.1 ] || { echo "set REACH_ADMIN_ALLOW_FROM: the Admin plane has no login" >&2; exit 1; }
+  admin_allow=0.0.0.0/0
+fi
 
 npm ci --no-audit --no-fund
 release="$(mktemp -d)"
