@@ -21,6 +21,8 @@
 
 </div>
 
+> **Install it with your AI agent.** Copy [one prompt](#install-it-with-your-ai-agent) into Claude Code, Codex or any coding agent and it installs REACH for you.
+
 ---
 
 ## The idea in one paragraph
@@ -330,18 +332,29 @@ See **[SECURITY.md](SECURITY.md)**.
 ### 1. Run the Server
 
 ```bash
-git clone https://github.com/apinheiro99/reach-mcp.git
-cd reach-mcp
-npm ci
-npm run validate          # secret scan, lint, typecheck, tests, package check
+git clone https://github.com/apinheiro99/reach.git
+cd reach
+./install.sh
+```
 
-node scripts/release.ts build --build-id local --repository-commit "$(git rev-parse HEAD)" --out release
-node scripts/release.ts verify --out release
-node deploy/prod/build-image.ts --release release --tag reach-server:local
+`install.sh` reuses the private directory if it exists (`$REACH_PRIVATE_PATH`, `/projects/reach-private` or `/srv/reach-private`) and creates it from zero if it does not (asks for `sudo` once). It runs the Server without the tunnel, with the Admin screens on `http://127.0.0.1:8788`; set `REACH_ADMIN_BIND` and `REACH_ADMIN_ALLOW_FROM` to reach them from elsewhere.
 
-sudo node deploy/prod/deploy.ts bootstrap --private-path /srv/reach-private --deployer-gid <gid>
-node deploy/prod/deploy.ts deploy --release release --state /srv/reach-deploy/state \
-  --private-path /srv/reach-private --admin-bind <addr> --admin-allow-from <cidr> --tunnel off
+### Install it with your AI agent
+
+Paste into Claude Code, Codex or any agent with terminal access:
+
+```text
+Install REACH MCP from https://github.com/apinheiro99/reach
+
+- Read README.md, SECURITY.md and docs/architecture.md first.
+- Check Node.js 24+, npm, Git and Docker, then run ./install.sh. It reuses my private
+  directory if there is one and creates it if not; never delete or overwrite it.
+- Do not disable tests, TLS or security checks.
+- Verify Server health and that the Admin UI loads.
+- Install a Client with the Server's own /install.sh or /install.ps1. Confirm it is
+  Pending and tell me to Enable it - never bypass that approval.
+- Do not create or guess OpenAI tunnel credentials; give me the official steps instead.
+- Finish only after a safe read-only REACH tool call succeeds, and report every command run.
 ```
 
 Node.js 24+ and Docker are required. The private root holds keys, credentials and state, and never enters the repository or the image.
@@ -374,27 +387,7 @@ The tunnel routes **`/mcp` only** — the Admin plane is never exposed. Setup de
 
 Any other MCP client that can reach the service plane (for example Claude Code on the same network) can use the same endpoint over Streamable HTTP with the MCP bearer token.
 
-<details>
-<summary><b>Install it with a coding agent</b></summary>
 
-Paste into Claude Code, Codex or another agent with terminal access:
-
-```text
-Install and validate REACH MCP from https://github.com/apinheiro99/reach-mcp
-
-- Read README.md, SECURITY.md and docs/architecture.md before changing anything.
-- Verify Node.js 24+, npm, Git and Docker.
-- Run npm ci and npm run validate. Do not disable tests, TLS or security checks.
-- Build and verify a release, build the image, prepare a private root outside the repo,
-  and deploy with the repository's own controller and --tunnel off.
-- Verify Server health and that the Admin UI loads.
-- Install a Client with the Server's own /install.sh or /install.ps1. Confirm it is
-  Pending and tell me to Enable it — never bypass that approval.
-- Do not create or guess OpenAI tunnel credentials; give me the official steps instead.
-- Finish only after a safe read-only REACH tool call succeeds, and report every command run.
-```
-
-</details>
 
 ---
 
@@ -431,7 +424,7 @@ reach-mcp/
 
 ## Why I built it
 
-REACH is part of a broader platform for **agentic software delivery and self-hosted AI infrastructure**, alongside retrieval ([RAG MCP](https://github.com/apinheiro99/rag-mcp)) and workflow governance ([NOMOS](https://github.com/apinheiro99/nomos)).
+REACH is part of a broader platform for **agentic software delivery and self-hosted AI infrastructure**, alongside retrieval ([RAG MCP](https://github.com/apinheiro99/rag)) and workflow governance ([NOMOS](https://github.com/apinheiro99/nomos)).
 
 It started from a simple question:
 
