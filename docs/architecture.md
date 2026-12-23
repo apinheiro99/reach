@@ -48,7 +48,7 @@ REACH gives AI clients such as ChatGPT controlled access to explicitly authorize
 - **Bounded operations.** Reads, searches, command output, timeouts and request lifetimes are limited.
 - **Human approval for AI-proposed configuration.**
 - **KISS / YAGNI.** No speculative event bus, generic policy engine, Vault/KMS layer or distributed scheduler.
-- **Runtime independence.** REACH must not depend on Atlas, GitGate, SCOPE, NOMOS or another unrelated project to run, build or release.
+- **Runtime independence.** REACH must not depend on another unrelated project to run, build or release.
 
 ---
 
