@@ -152,8 +152,8 @@ export const verifyPrivilegedExec = (serverKey: string, claims: PrivilegedExecCl
 export const publicKeyFingerprint = (publicKey: string): string => `ed25519:${createHash("sha256").update(Buffer.from(publicKey, "base64url")).digest("hex")}`;
 
 /**
- * The Machine UUID: one stable, NON-secret, application-neutral identifier of an OS machine, so every system of the ecosystem
- * (REACH, GitGate, RAG, Bridge, ...) derives the same value for the same machine. Specification, with no application label or salt:
+ * The Machine UUID: one stable, NON-secret, application-neutral identifier of an OS machine, so every system
+ * on that machine derives the same value for the same machine. Specification, with no application label or salt:
  *   1. native id = Linux /etc/machine-id, or Windows SMBIOS Win32_ComputerSystemProduct.UUID;
  *   2. canonical form = the id trimmed, surrounding braces and every "-" removed, lowercased; it must be exactly 32 hex digits;
  *   3. digest = SHA-256 of the 32 ASCII bytes of the canonical form; keep the first 16 bytes;
